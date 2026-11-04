@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Nami Desk</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <aside class="sidebar">
+        <div class="brand">Nami Desk</div>
+        <button id="new-chat" class="quiet">New chat</button>
+        <label class="field-label" for="model">Model</label>
+        <select id="model">
+          <option value="gemini-router">Gemini Router</option>
+          <option value="openrouter">OpenRouter</option>
+        </select>
+        <div class="workspace">
+          <span class="field-label">Workspace</span>
+          <span id="workspace-path" class="path">No workspace selected</span>
+          <button id="choose-workspace" class="quiet">Choose folder</button>
+        </div>
+        <div class="sidebar-bottom">
+          <button id="settings" class="quiet">Settings</button>
+          <span id="key-state" class="status">Checking key…</span>
+        </div>
+      </aside>
+      <section class="conversation">
+        <header><span id="connection-state">Ready</span></header>
+        <div id="messages" class="messages" aria-live="polite"></div>
+        <form id="composer" class="composer">
+          <textarea id="draft" rows="2" placeholder="Tell Nami what to work on"></textarea>
+          <button id="send" type="submit">Send</button>
+        </form>
+      </section>
+    </main>
+    <dialog id="settings-dialog">
+      <form id="key-form" method="dialog">
+        <h1>Gateway key</h1>
+        <p>Your key stays in Windows Credential Manager. Nami Desk only calls the Nami Gateway routers.</p>
+        <input id="gateway-key" type="password" autocomplete="off" placeholder="nmn_…" />
+        <div class="dialog-actions"><button value="cancel" class="quiet">Close</button><button id="save-key" value="default">Save key</button></div>
+      </form>
+    </dialog>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

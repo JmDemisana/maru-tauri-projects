@@ -1,0 +1,22 @@
+[package]
+name = "nami-desk"
+version = "0.1.0"
+description = "A Nami Gateway-only desktop agent"
+authors = ["Maru"]
+edition = "2024"
+
+[lib]
+name = "nami_desk"
+crate-type = ["cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+directories = "6"
+keyring = "3.6"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }

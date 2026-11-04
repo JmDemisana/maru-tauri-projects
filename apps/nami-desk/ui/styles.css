@@ -1,0 +1,35 @@
+:root { color-scheme: dark; font-family: "Segoe UI", system-ui, sans-serif; background: #16181d; color: #eef1f5; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 860px; min-height: 600px; }
+button, select, textarea, input { font: inherit; }
+button { border: 0; border-radius: 7px; padding: 9px 12px; background: #3678d8; color: #fff; cursor: pointer; }
+button:hover { background: #4b89e5; }
+button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid #78aaff; outline-offset: 2px; }
+.shell { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
+.sidebar { padding: 18px 14px; display: flex; flex-direction: column; gap: 12px; border-right: 1px solid #30343c; background: #1d2026; }
+.brand { font-size: 18px; font-weight: 650; letter-spacing: -.2px; margin: 2px 4px 12px; }
+.quiet { background: transparent; border: 1px solid #3b414b; color: #dce1e9; text-align: left; }
+.quiet:hover { background: #292e37; }
+.field-label { color: #aab3c2; font-size: 12px; font-weight: 600; margin: 10px 4px -5px; }
+select, input, textarea { width: 100%; border: 1px solid #3b414b; background: #20242b; color: #f2f4f7; border-radius: 7px; padding: 9px; }
+.workspace { display: grid; gap: 8px; }
+.path { font: 12px ui-monospace, Consolas, monospace; color: #c3cad4; overflow-wrap: anywhere; padding: 0 4px; }
+.sidebar-bottom { margin-top: auto; display: grid; gap: 10px; }
+.status { font-size: 12px; color: #aab3c2; padding: 0 4px; }
+.conversation { display: grid; grid-template-rows: 54px 1fr auto; min-height: 100vh; }
+header { border-bottom: 1px solid #30343c; display: flex; align-items: center; padding: 0 24px; font-size: 13px; color: #b7c0cf; }
+.messages { overflow-y: auto; padding: 28px max(6vw, 36px); display: grid; align-content: start; gap: 22px; }
+.empty { color: #aab3c2; max-width: 520px; line-height: 1.55; }
+.message { max-width: 850px; white-space: pre-wrap; line-height: 1.55; }
+.message .role { display: block; color: #9eabbf; font-size: 11px; font-weight: 700; margin-bottom: 5px; }
+.message.user { margin-left: auto; max-width: min(680px, 85%); padding: 12px 15px; background: #252b35; border-radius: 12px; }
+.message.user .role { display: none; }
+.composer { padding: 18px max(6vw, 36px) 24px; border-top: 1px solid #30343c; display: flex; gap: 10px; align-items: end; }
+textarea { min-height: 52px; resize: vertical; line-height: 1.4; }
+#send { min-width: 76px; }
+dialog { width: min(480px, calc(100vw - 40px)); background: #1d2026; color: #eef1f5; border: 1px solid #454c58; border-radius: 12px; padding: 0; }
+dialog::backdrop { background: rgba(0, 0, 0, .55); }
+dialog form { padding: 22px; display: grid; gap: 14px; }
+dialog h1 { margin: 0; font-size: 18px; }
+dialog p { margin: 0; color: #b7c0cf; font-size: 13px; line-height: 1.5; }
+.dialog-actions { display: flex; justify-content: end; gap: 8px; margin-top: 4px; }
