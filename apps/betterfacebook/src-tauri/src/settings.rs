@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -82,6 +84,26 @@ pub fn profile_webview_dir(account_id: &str) -> PathBuf {
     }
 }
 
+fn is_valid_account_id(id: &str) -> bool {
+    id.strip_prefix("account-")
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
+}
+
+pub fn wipe_profile(id: &str) -> Result<(), String> {
+    if !is_valid_account_id(id) {
+        return Err("Invalid account profile ID".to_string());
+    }
+    let mut dir = profile_webview_dir(id);
+    if id == "account-1" {
+        dir.push("EBWebView");
+    }
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not clear the account session: {e}")),
+    }
+}
+
 pub fn settings_file_path() -> PathBuf {
     let dir = config_dir_early();
     let _ = fs::create_dir_all(&dir);
@@ -94,6 +116,9 @@ pub fn load_early() -> BetterFacebookSettings {
         return BetterFacebookSettings::default();
     };
     let mut cfg: BetterFacebookSettings = serde_json::from_str(&raw).unwrap_or_default();
+    let mut seen = HashSet::new();
+    cfg.accounts
+        .retain(|account| is_valid_account_id(&account.id) && seen.insert(account.id.clone()));
     if cfg.accounts.is_empty() {
         cfg.accounts.push(AccountProfile {
             id: "account-1".to_string(),
@@ -109,6 +134,11 @@ pub fn load_early() -> BetterFacebookSettings {
 
 pub fn save_early(settings: &BetterFacebookSettings) -> Result<(), String> {
     let path = settings_file_path();
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let raw = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path, raw).map_err(|e| e.to_string())
+    if let Err(error) = fs::write(&temp, raw).and_then(|()| fs::rename(&temp, &path)) {
+        let _ = fs::remove_file(temp);
+        return Err(error.to_string());
+    }
+    Ok(())
 }

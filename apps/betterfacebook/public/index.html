@@ -276,6 +276,10 @@
       align-items: center;
       justify-content: space-between;
     }
+    #menu-error {
+      color: var(--danger);
+      font-size: 14px;
+    }
     .sheet-title-row h1 {
       font-size: 24px;
       font-weight: 700;
@@ -575,6 +579,7 @@
     }
     .ios-switch input:checked + .ios-track { background: var(--blue); }
     .ios-switch input:checked + .ios-track::before { transform: translateX(20px); }
+    .ios-switch input:focus-visible + .ios-track { outline: 2px solid var(--blue); outline-offset: 2px; }
 
     .logout-bar-btn {
       width: 100%;
@@ -689,6 +694,7 @@
           <h1 id="sheet-heading">Menu</h1>
           <button class="pill-action" id="btn-close-menu">Done</button>
         </div>
+        <p id="menu-error" role="alert" hidden></p>
 
         <!-- Profile & Isolated Account Switcher -->
         <div class="ios-card">
@@ -814,6 +820,13 @@
   <script>
     (() => {
       const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
+      const routeButtons = document.querySelectorAll('.tab-btn[data-route]');
+      const columnButtons = document.querySelectorAll('#cols-control .ios-seg-btn');
+      const preferenceBoxes = document.querySelectorAll('input[type="checkbox"][data-cfg]');
+      const autoplayBox = document.getElementById('chk-autoplay');
+      const logoutBtn = document.getElementById('btn-logout');
+      const accountsDrawer = document.getElementById('accounts-drawer');
+      const profileMeta = new Map();
 
       // Suppress browser right-click context menu on sidebar & Menu UI
       document.addEventListener('contextmenu', (e) => {
@@ -838,38 +851,55 @@
       let menuOpen = false;
       let currentRouteKey = 'home';
       let isAuth = false;
-      let logoutArmed = false;
+      let logoutTimer = null;
+      let accountsDirty = true;
+      let activeRename = null;
+      let accountActionPending = false;
+      let pendingPreferences = {};
+      let savingPreferences = null;
+      let preferencesSave = null;
 
       function loadCachedProfileMeta(accountId) {
-        try {
-          const raw = localStorage.getItem('bf_meta_' + accountId);
-          return raw ? JSON.parse(raw) : {};
-        } catch {
-          return {};
+        if (!profileMeta.has(accountId)) {
+          let meta = {};
+          try {
+            const stored = JSON.parse(localStorage.getItem('bf_meta_' + accountId));
+            if (stored && typeof stored.avatarUrl === 'string') meta.avatarUrl = stored.avatarUrl;
+            if (stored && typeof stored.userName === 'string') meta.userName = stored.userName;
+          } catch {}
+          profileMeta.set(accountId, meta);
         }
+        return profileMeta.get(accountId);
       }
 
       function saveCachedProfileMeta(accountId, patch) {
+        const meta = loadCachedProfileMeta(accountId);
+        if (Object.entries(patch).every(([key, value]) => meta[key] === value)) return false;
+        Object.assign(meta, patch);
         try {
-          const prev = loadCachedProfileMeta(accountId);
-          localStorage.setItem('bf_meta_' + accountId, JSON.stringify(Object.assign(prev, patch)));
+          localStorage.setItem('bf_meta_' + accountId, JSON.stringify(meta));
         } catch {}
+        return true;
       }
-
-      invoke('get_settings')
-        ?.then((loaded) => {
-          if (loaded) {
-            cfg = Object.assign(cfg, loaded);
-            render();
-          }
-        })
-        .catch(() => {});
 
       window.__shellApplySettings = (next) => {
         if (!next) return;
-        cfg = Object.assign(cfg, next);
-        render();
+        next = { ...cfg, ...next };
+        const accountsChanged = next.activeAccountId !== cfg.activeAccountId ||
+          next.accounts.length !== cfg.accounts.length ||
+          next.accounts.some((account, index) =>
+            account.id !== cfg.accounts[index].id || account.name !== cfg.accounts[index].name
+          );
+        cfg = next;
+        renderPreferences();
+        if (accountsChanged) {
+          renderProfileAvatars();
+          invalidateAccountsDrawer();
+        }
       };
+      if (!window.__BF_INITIAL_SETTINGS__) {
+        invoke('get_settings')?.then(window.__shellApplySettings).catch(() => {});
+      }
 
       window.__shellSyncState = ({
         routeKey,
@@ -883,25 +913,28 @@
         if (typeof isLight === 'boolean') {
           document.documentElement.classList.toggle('light', isLight);
         }
-        if (typeof authFlag === 'boolean') {
+        const authChanged = typeof authFlag === 'boolean' && authFlag !== isAuth;
+        if (authChanged) {
           isAuth = authFlag;
           document.body.classList.toggle('auth-mode', isAuth);
         }
 
-        if (avatarUrl || userName) {
+        let profileChanged = false;
+        if (!isAuth && (avatarUrl || userName)) {
           const patch = {};
           if (avatarUrl) patch.avatarUrl = avatarUrl;
           if (userName) patch.userName = userName;
-          saveCachedProfileMeta(cfg.activeAccountId || 'account-1', patch);
-          renderProfileAvatars();
+          profileChanged = saveCachedProfileMeta(cfg.activeAccountId, patch);
         }
+        if (authChanged || profileChanged) renderProfileAvatars();
+        if (profileChanged) invalidateAccountsDrawer();
 
         setBadge('badge-msgs', unreadMsgs || 0);
         setBadge('badge-notifs', unreadNotifs || 0);
 
-        if (routeKey !== undefined && !menuOpen) {
+        if (routeKey !== undefined && currentRouteKey !== routeKey) {
           currentRouteKey = routeKey;
-          syncActiveTab();
+          if (!menuOpen) syncActiveTab();
         }
       };
 
@@ -913,58 +946,113 @@
       window.__shellOpenAccountSwitcher = () => {
         isAuth = true;
         document.body.classList.add('auth-mode');
-        menuOpen = true;
-        document.getElementById('accounts-drawer').classList.add('open');
+        reflectMenuOpen(true);
+        accountsDrawer.classList.add('open');
         document.getElementById('sheet-heading').textContent = 'Switch Account';
-        renderMenuState();
+        renderProfileAvatars();
+        renderAccountsDrawer();
       };
 
       window.__shellOverlayClosed = () => {
-        menuOpen = false;
-        renderMenuState();
+        reflectMenuOpen(false);
       };
 
       function setBadge(id, count) {
         const el = document.getElementById(id);
         if (!el) return;
-        if (count > 0) {
-          el.textContent = count > 99 ? '99+' : String(count);
-          el.classList.add('visible');
-        } else {
-          el.textContent = '';
-          el.classList.remove('visible');
+        const label = count > 0 ? (count > 99 ? '99+' : String(count)) : '';
+        if (el.textContent !== label) el.textContent = label;
+        el.classList.toggle('visible', !!label);
+      }
+
+      function resetLogoutConfirmation() {
+        clearTimeout(logoutTimer);
+        logoutTimer = null;
+        logoutBtn.classList.remove('armed');
+        logoutBtn.textContent = 'Log Out';
+      }
+
+      function reflectMenuOpen(open) {
+        menuOpen = open;
+        resetLogoutConfirmation();
+        if (!open) {
+          document.getElementById('sheet-heading').textContent = 'Menu';
+          showMenuError('');
         }
+        renderMenuState();
+        if (open) renderAccountsDrawer();
       }
 
       function setMenuOpen(open) {
-        menuOpen = open;
-        logoutArmed = false;
-        if (!open) {
-          document.getElementById('sheet-heading').textContent = 'Menu';
-        }
-        renderMenuState();
+        reflectMenuOpen(open);
         invoke('set_overlay_open', { open })?.catch(() => {});
       }
 
       function renderMenuState() {
         document.getElementById('menu-pane').classList.toggle('open', menuOpen);
         document.getElementById('btn-menu').classList.toggle('active', menuOpen);
-        const lb = document.getElementById('btn-logout');
-        lb.classList.remove('armed');
-        lb.textContent = 'Log Out';
         syncActiveTab();
       }
 
       function syncActiveTab() {
-        document.querySelectorAll('.tab-btn[data-route]').forEach((btn) => {
+        routeButtons.forEach((btn) => {
           const match = !menuOpen && btn.getAttribute('data-route') === currentRouteKey;
           btn.classList.toggle('active', match);
         });
       }
 
-      function persist() {
-        render();
-        invoke('save_settings', { settings: cfg })?.catch(() => {});
+      function showMenuError(message) {
+        const error = document.getElementById('menu-error');
+        error.hidden = !message;
+        error.textContent = message;
+      }
+
+      function persist(patch) {
+        showMenuError('');
+        Object.assign(pendingPreferences, patch);
+        renderPreferences();
+        preferencesSave ??= flushPreferences();
+      }
+
+      async function flushPreferences() {
+        while (Object.keys(pendingPreferences).length) {
+          savingPreferences = pendingPreferences;
+          pendingPreferences = {};
+          try {
+            const next = await invoke('save_settings', { settings: { ...cfg, ...savingPreferences } });
+            if (next) {
+              window.__shellApplySettings(next);
+            } else {
+              showMenuError('Could not save preferences.');
+            }
+          } catch {
+            showMenuError('Could not save preferences.');
+          } finally {
+            savingPreferences = null;
+            renderPreferences();
+          }
+        }
+        preferencesSave = null;
+      }
+
+      async function runAccountAction(command, args, errorMessage) {
+        if (accountActionPending) return;
+        accountActionPending = true;
+        showMenuError('');
+        try {
+          await preferencesSave;
+          const request = invoke(command, args);
+          if (!request) {
+            showMenuError(errorMessage);
+            return;
+          }
+          window.__shellApplySettings(await request);
+          return true;
+        } catch {
+          showMenuError(errorMessage);
+        } finally {
+          accountActionPending = false;
+        }
       }
 
       function applyAvatarElement(wrapEl, imgEl, initialEl, photoUrl, fallbackText) {
@@ -973,6 +1061,7 @@
           imgEl.onload = () => wrapEl.classList.add('has-photo');
           imgEl.onerror = () => wrapEl.classList.remove('has-photo');
           if (imgEl.getAttribute('src') !== photoUrl) {
+            wrapEl.classList.remove('has-photo');
             imgEl.src = photoUrl;
           } else if (imgEl.complete && imgEl.naturalWidth > 0) {
             wrapEl.classList.add('has-photo');
@@ -1017,24 +1106,27 @@
         );
       }
 
-      function render() {
-        renderProfileAvatars();
-
-        const cols = Number(cfg.feedColumns) || 1;
-        document.querySelectorAll('#cols-control .ios-seg-btn').forEach((b) => {
+      function renderPreferences() {
+        const preferences = { ...cfg, ...savingPreferences, ...pendingPreferences };
+        const cols = Number(preferences.feedColumns) || 1;
+        columnButtons.forEach((b) => {
           b.classList.toggle('active', Number(b.getAttribute('data-cols')) === cols);
         });
 
-        document.querySelectorAll('input[type="checkbox"][data-cfg]').forEach((box) => {
-          box.checked = !!cfg[box.getAttribute('data-cfg')];
+        preferenceBoxes.forEach((box) => {
+          box.checked = !!preferences[box.getAttribute('data-cfg')];
         });
-        document.getElementById('chk-autoplay').checked = !cfg.blockAutoplay;
+        autoplayBox.checked = !preferences.blockAutoplay;
+      }
 
+      function invalidateAccountsDrawer() {
+        accountsDirty = true;
         renderAccountsDrawer();
-        renderMenuState();
       }
 
       function renderAccountsDrawer() {
+        if (!accountsDirty || activeRename || !menuOpen || !accountsDrawer.classList.contains('open')) return;
+        accountsDirty = false;
         const list = document.getElementById('accounts-list');
         list.replaceChildren();
 
@@ -1057,6 +1149,8 @@
           av.className = 'acc-avatar-sm';
           if (accMeta.avatarUrl) {
             const im = document.createElement('img');
+            im.alt = '';
+            im.decoding = 'async';
             im.src = accMeta.avatarUrl;
             im.onerror = () => {
               av.textContent = (shownTitle.trim()[0] || 'P').toUpperCase();
@@ -1080,7 +1174,7 @@
             const sw = document.createElement('button');
             sw.className = 'pill-action primary';
             sw.textContent = 'Switch';
-            sw.onclick = () => invoke('switch_account', { accountId: acc.id });
+            sw.onclick = () => runAccountAction('switch_account', { accountId: acc.id }, 'Could not switch accounts.');
             actions.appendChild(sw);
           }
 
@@ -1088,29 +1182,36 @@
           ren.className = 'pill-action';
           ren.textContent = 'Rename';
           ren.onclick = () => {
+            if (activeRename || accountActionPending) return;
             const inp = document.createElement('input');
             inp.type = 'text';
+            inp.setAttribute('aria-label', 'Account name');
             inp.value = slotLabel;
             inp.style.cssText =
               'height:30px;background:var(--bg-surface);border:1px solid var(--blue);border-radius:8px;color:var(--text);padding:0 8px;font-size:13.5px;width:150px;outline:none';
             nameEl.replaceWith(inp);
+            activeRename = inp;
             inp.focus();
             inp.select();
-            const done = async () => {
+            const finish = async (save) => {
+              inp.onblur = null;
+              inp.onkeydown = null;
               const v = inp.value.trim();
-              if (v && v !== acc.name) {
-                const updated = await invoke('rename_account', { accountId: acc.id, name: v }).catch(
-                  () => null
-                );
-                if (updated) cfg = updated;
+              if (save && v && v !== slotLabel) {
+                inp.disabled = true;
+                await runAccountAction('rename_account', { accountId: acc.id, name: v }, 'Could not rename the account.');
               }
-              render();
+              inp.replaceWith(nameEl);
+              activeRename = null;
+              renderAccountsDrawer();
             };
             inp.onkeydown = (ev) => {
-              if (ev.key === 'Enter') done();
-              if (ev.key === 'Escape') render();
+              if (ev.isComposing || !['Enter', 'Escape'].includes(ev.key)) return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              finish(ev.key === 'Enter');
             };
-            inp.onblur = done;
+            inp.onblur = () => finish(true);
           };
           actions.appendChild(ren);
 
@@ -1119,13 +1220,7 @@
             rm.className = 'pill-action';
             rm.style.color = 'var(--danger)';
             rm.textContent = 'Remove';
-            rm.onclick = async () => {
-              const updated = await invoke('remove_account', { accountId: acc.id }).catch(() => null);
-              if (updated) {
-                cfg = updated;
-                render();
-              }
-            };
+            rm.onclick = () => runAccountAction('remove_account', { accountId: acc.id }, 'Could not remove the account.');
             actions.appendChild(rm);
           }
 
@@ -1134,100 +1229,81 @@
         });
       }
 
-      document.querySelectorAll('.tab-btn[data-url]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          currentRouteKey = btn.getAttribute('data-route') || 'home';
-          menuOpen = false;
-          renderMenuState();
-          invoke('navigate_fb', { url: btn.getAttribute('data-url') });
-        });
+      function navigate(url, routeKey = '') {
+        currentRouteKey = routeKey;
+        if (menuOpen) reflectMenuOpen(false);
+        else syncActiveTab();
+        invoke('navigate_fb', { url })?.catch(() => {});
+      }
+
+      function toggleAccountsDrawer() {
+        if (accountsDrawer.classList.toggle('open')) renderAccountsDrawer();
+      }
+
+      routeButtons.forEach((btn) => {
+        btn.addEventListener('click', () => navigate(btn.dataset.url, btn.dataset.route));
       });
 
       document.querySelectorAll('.shortcut-tile[data-jump]').forEach((tile) => {
-        tile.addEventListener('click', () => {
-          currentRouteKey = tile.getAttribute('data-route') || '';
-          menuOpen = false;
-          renderMenuState();
-          invoke('navigate_fb', { url: tile.getAttribute('data-jump') });
-        });
+        tile.addEventListener('click', () => navigate(tile.dataset.jump, tile.dataset.route));
       });
 
       document.getElementById('go-my-profile').onclick = () => {
         if (isAuth) {
-          document.getElementById('accounts-drawer').classList.toggle('open');
-          return;
+          toggleAccountsDrawer();
+        } else {
+          navigate('https://www.facebook.com/me/');
         }
-        currentRouteKey = '';
-        menuOpen = false;
-        renderMenuState();
-        invoke('navigate_fb', { url: 'https://www.facebook.com/me/' });
       };
 
       document.getElementById('search-form').addEventListener('submit', (e) => {
         e.preventDefault();
         const q = document.getElementById('search-input').value.trim();
         if (!q) return;
-        currentRouteKey = '';
-        menuOpen = false;
-        renderMenuState();
-        invoke('navigate_fb', {
-          url: `https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}`,
-        });
+        navigate(`https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}`);
       });
 
       document.getElementById('btn-menu').onclick = () => setMenuOpen(!menuOpen);
       document.getElementById('btn-close-menu').onclick = () => setMenuOpen(false);
 
-      document.getElementById('btn-toggle-accounts').onclick = () => {
-        document.getElementById('accounts-drawer').classList.toggle('open');
-      };
+      document.getElementById('btn-toggle-accounts').onclick = toggleAccountsDrawer;
 
       document.getElementById('btn-prefs-toggle').onclick = () => {
         document.getElementById('prefs-accordion').classList.toggle('expanded');
       };
 
-      document.querySelectorAll('#cols-control .ios-seg-btn').forEach((btn) => {
+      columnButtons.forEach((btn) => {
         btn.onclick = () => {
-          cfg.feedColumns = Number(btn.getAttribute('data-cols')) || 1;
-          persist();
+          persist({ feedColumns: Number(btn.getAttribute('data-cols')) || 1 });
         };
       });
 
-      document.querySelectorAll('input[type="checkbox"][data-cfg]').forEach((box) => {
+      preferenceBoxes.forEach((box) => {
         box.onchange = () => {
-          cfg[box.getAttribute('data-cfg')] = box.checked;
-          persist();
+          persist({ [box.getAttribute('data-cfg')]: box.checked });
         };
       });
 
-      document.getElementById('chk-autoplay').onchange = (e) => {
-        cfg.blockAutoplay = !e.target.checked;
-        persist();
+      autoplayBox.onchange = (e) => {
+        persist({ blockAutoplay: !e.target.checked });
       };
 
       document.getElementById('add-account-form').addEventListener('submit', (e) => {
         e.preventDefault();
         const name = document.getElementById('new-account-name').value.trim();
-        invoke('add_account', { name });
+        runAccountAction('add_account', { name }, 'Could not add an account.');
       });
 
-      const logoutBtn = document.getElementById('btn-logout');
       logoutBtn.onclick = () => {
-        if (!logoutArmed) {
-          logoutArmed = true;
+        if (accountActionPending) return;
+        if (logoutTimer === null) {
           logoutBtn.classList.add('armed');
           logoutBtn.textContent = 'Tap Again to Log Out';
-          setTimeout(() => {
-            logoutArmed = false;
-            logoutBtn.classList.remove('armed');
-            logoutBtn.textContent = 'Log Out';
-          }, 4000);
+          logoutTimer = setTimeout(resetLogoutConfirmation, 4000);
           return;
         }
-        try {
-          localStorage.removeItem('bf_meta_' + (cfg.activeAccountId || 'account-1'));
-        } catch {}
-        invoke('logout_current_fb');
+        resetLogoutConfirmation();
+        runAccountAction('logout_current_fb', undefined, 'Could not log out.');
       };
 
       document.addEventListener('keydown', (e) => {
@@ -1240,7 +1316,9 @@
         }
       });
 
-      render();
+      renderProfileAvatars();
+      renderPreferences();
+      renderMenuState();
     })();
   </script>
 </body>

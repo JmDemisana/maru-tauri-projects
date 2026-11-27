@@ -25,6 +25,20 @@
         ],
         "deny": []
       }
+    },
+    {
+      "identifier": "facebook-commands",
+      "description": "Allow the embedded Facebook page to use its navigation and UI integration",
+      "commands": {
+        "allow": [
+          "get_settings",
+          "set_overlay_open",
+          "report_stats",
+          "open_external_url",
+          "toggle_main_fullscreen"
+        ],
+        "deny": []
+      }
     }
   ]
 }

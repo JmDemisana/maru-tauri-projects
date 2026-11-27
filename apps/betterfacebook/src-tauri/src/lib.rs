@@ -1,7 +1,8 @@
 pub mod settings;
 
 use settings::{
-    load_early, profile_webview_dir, save_early, AccountProfile, BetterFacebookSettings,
+    load_early, profile_webview_dir, save_early, wipe_profile, AccountProfile,
+    BetterFacebookSettings,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -13,8 +14,8 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::{NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder},
     window::WindowBuilder,
-    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, Theme,
-    Url, WebviewUrl, WindowEvent,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Rect, State,
+    Theme, Url, WebviewUrl, WindowEvent,
 };
 use tauri_plugin_opener::OpenerExt;
 
@@ -40,6 +41,9 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 static IS_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
 static IS_AUTH_SCREEN: AtomicBool = AtomicBool::new(false);
+static IS_LIGHT: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "windows")]
+static BLOCK_ADS: AtomicBool = AtomicBool::new(true);
 static ADS_BLOCKED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 struct AppState {
@@ -169,7 +173,7 @@ fn relayout_webviews(app: &AppHandle) {
     let Some(win) = app.get_window("main") else {
         return;
     };
-    if win.is_minimized().unwrap_or(false) {
+    if IS_SUSPENDED.load(Ordering::SeqCst) || win.is_minimized().unwrap_or(false) {
         return;
     };
     let Ok(phys) = win.inner_size() else {
@@ -183,17 +187,21 @@ fn relayout_webviews(app: &AppHandle) {
     let sidebar_phys = ((SIDEBAR_WIDTH_LOGICAL * scale).round() as u32).min(phys.width);
     let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
     let auth_screen = IS_AUTH_SCREEN.load(Ordering::SeqCst);
+    let bounds = |left, width| Rect {
+        position: PhysicalPosition::new(left as i32, 0).into(),
+        size: PhysicalSize::new(width, phys.height).into(),
+    };
 
     if let Some(shell) = app.get_webview("shell") {
-        if overlay_open {
-            let _ = shell.set_position(PhysicalPosition::new(0i32, 0i32));
-            let _ = shell.set_size(PhysicalSize::new(phys.width, phys.height));
-            let _ = shell.show();
-        } else if auth_screen {
+        if auth_screen && !overlay_open {
             let _ = shell.hide();
         } else {
-            let _ = shell.set_position(PhysicalPosition::new(0i32, 0i32));
-            let _ = shell.set_size(PhysicalSize::new(sidebar_phys, phys.height));
+            let width = if overlay_open {
+                phys.width
+            } else {
+                sidebar_phys
+            };
+            let _ = shell.set_bounds(bounds(0, width));
             let _ = shell.show();
         }
     }
@@ -201,14 +209,9 @@ fn relayout_webviews(app: &AppHandle) {
     if let Some(fb) = app.get_webview("fb") {
         if overlay_open {
             let _ = fb.hide();
-        } else if auth_screen {
-            let _ = fb.set_position(PhysicalPosition::new(0i32, 0i32));
-            let _ = fb.set_size(PhysicalSize::new(phys.width, phys.height));
-            let _ = fb.show();
         } else {
-            let fb_w = phys.width.saturating_sub(sidebar_phys);
-            let _ = fb.set_position(PhysicalPosition::new(sidebar_phys as i32, 0i32));
-            let _ = fb.set_size(PhysicalSize::new(fb_w, phys.height));
+            let left = if auth_screen { 0 } else { sidebar_phys };
+            let _ = fb.set_bounds(bounds(left, phys.width - left));
             let _ = fb.show();
         }
     }
@@ -335,24 +338,35 @@ fn configure_webview2_native_ux(webview: &Webview) {
 fn configure_webview2_native_ux(_webview: &Webview) {}
 
 #[cfg(target_os = "windows")]
+const TRACKER_DOMAINS: &[&str] = &[
+    "doubleclick.net",
+    "googleadservices.com",
+    "googlesyndication.com",
+    "google-analytics.com",
+    "fbthirdpartypixel.com",
+];
+
+#[cfg(target_os = "windows")]
 fn is_blocked_external_ad_uri(uri: &str) -> bool {
-    let lower = uri.to_ascii_lowercase();
-    if lower.contains("ipc.localhost") || lower.contains("tauri.localhost") {
+    let Ok(url) = Url::parse(uri) else {
         return false;
-    }
-    lower.contains("doubleclick.net/")
-        || lower.contains("googleadservices.com/")
-        || lower.contains("googlesyndication.com/")
-        || lower.contains("google-analytics.com/")
-        || lower.contains("fbthirdpartypixel.com/")
-        || lower.contains("://an.facebook.com/")
+    };
+    let Some(host) = url
+        .host_str()
+        .filter(|_| matches!(url.scheme(), "https" | "http"))
+    else {
+        return false;
+    };
+    host == "an.facebook.com"
+        || TRACKER_DOMAINS.iter().any(|domain| {
+            host == *domain || host.strip_suffix(*domain).is_some_and(|p| p.ends_with('.'))
+        })
 }
 
 #[cfg(target_os = "windows")]
 fn install_webview2_network_blocker(webview: &Webview) {
     use webview2_com::{
-        take_pwstr,
-        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        take_pwstr, Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         WebResourceRequestedEventHandler,
     };
     use windows::core::{HSTRING, PWSTR};
@@ -364,17 +378,11 @@ fn install_webview2_network_blocker(webview: &Webview) {
         };
         let env = wv.environment();
 
-        // Filter strictly external 3rd-party ad trackers; never intercept internal Facebook/Messenger XHRs or E2EE frames
-        let filters = [
-            "*://*.doubleclick.net/*",
-            "*://*.googleadservices.com/*",
-            "*://*.googlesyndication.com/*",
-            "*://*.google-analytics.com/*",
-            "*://*.fbthirdpartypixel.com/*",
-            "*://an.facebook.com/*",
-        ];
-
-        for pattern in filters {
+        for pattern in TRACKER_DOMAINS
+            .iter()
+            .flat_map(|domain| [format!("*://{domain}/*"), format!("*://*.{domain}/*")])
+            .chain(std::iter::once("*://an.facebook.com/*".to_string()))
+        {
             let f = HSTRING::from(pattern);
             let _ = core.AddWebResourceRequestedFilter(&f, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
         }
@@ -385,6 +393,9 @@ fn install_webview2_network_blocker(webview: &Webview) {
 
         let _ = core.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                if !BLOCK_ADS.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
                 let Some(args) = args else {
                     return Ok(());
                 };
@@ -448,10 +459,6 @@ fn set_fb_suspended(app: &AppHandle, suspend: bool) {
             }
         });
     }
-
-    if suspend {
-        trim_process_working_set();
-    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -490,6 +497,21 @@ fn restart_into_profile(app: &AppHandle, wipe_profile_id: Option<&str>) -> Resul
     Ok(())
 }
 
+fn save_and_restart(
+    app: &AppHandle,
+    current: &BetterFacebookSettings,
+    next: &BetterFacebookSettings,
+    wipe_profile_id: Option<&str>,
+) -> Result<(), String> {
+    save_early(next)?;
+    if let Err(error) = restart_into_profile(app, wipe_profile_id) {
+        save_early(current)
+            .map_err(|restore| format!("{error}. Settings restore failed: {restore}"))?;
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn broadcast_settings(app: &AppHandle, settings: &BetterFacebookSettings) {
     if let Ok(json) = serde_json::to_string(settings) {
         if let Some(fb) = app.get_webview("fb") {
@@ -516,14 +538,32 @@ fn save_settings(
     state: State<'_, AppState>,
     settings: BetterFacebookSettings,
 ) -> Result<BetterFacebookSettings, String> {
-    let mut cleaned = settings;
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Failed to lock settings".to_string())?;
+    let mut cleaned = BetterFacebookSettings {
+        active_account_id: guard.active_account_id.clone(),
+        accounts: guard.accounts.clone(),
+        ..settings
+    };
     cleaned.feed_columns = cleaned.feed_columns.clamp(1, 3);
     save_early(&cleaned)?;
-    if let Ok(mut guard) = state.settings.lock() {
-        *guard = cleaned.clone();
-    }
+    *guard = cleaned.clone();
+    drop(guard);
+    #[cfg(target_os = "windows")]
+    BLOCK_ADS.store(cleaned.block_ads, Ordering::Relaxed);
     broadcast_settings(&app, &cleaned);
     Ok(cleaned)
+}
+
+fn close_overlay(app: &AppHandle) {
+    if OVERLAY_OPEN.swap(false, Ordering::SeqCst) {
+        relayout_webviews(app);
+        if let Some(shell) = app.get_webview("shell") {
+            let _ = shell.eval("window.__shellOverlayClosed?.();");
+        }
+    }
 }
 
 #[tauri::command]
@@ -533,12 +573,7 @@ fn navigate_fb(app: AppHandle, url: String) -> Result<(), String> {
         open_in_default_browser(&app, &parsed);
         return Ok(());
     }
-    if OVERLAY_OPEN.swap(false, Ordering::SeqCst) {
-        relayout_webviews(&app);
-        if let Some(shell) = app.get_webview("shell") {
-            let _ = shell.eval("window.__shellOverlayClosed?.();");
-        }
-    }
+    close_overlay(&app);
     if let Some(fb) = app.get_webview("fb") {
         if let Ok(escaped) = serde_json::to_string(parsed.as_str()) {
             let _ = fb.eval(&format!(
@@ -554,12 +589,7 @@ fn navigate_fb(app: AppHandle, url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn fb_history_action(app: AppHandle, action: String) -> Result<(), String> {
-    if OVERLAY_OPEN.swap(false, Ordering::SeqCst) {
-        relayout_webviews(&app);
-        if let Some(shell) = app.get_webview("shell") {
-            let _ = shell.eval("window.__shellOverlayClosed?.();");
-        }
-    }
+    close_overlay(&app);
     if let Some(fb) = app.get_webview("fb") {
         let js = match action.as_str() {
             "back" => "window.history.back();",
@@ -604,13 +634,11 @@ fn report_stats(
         relayout_webviews(&app);
     }
 
-    let light = if auth {
-        false
-    } else {
-        is_light.unwrap_or(false)
-    };
-    if let Some(win) = app.get_window("main") {
-        let _ = win.set_theme(Some(if light { Theme::Light } else { Theme::Dark }));
+    let light = !auth && is_light.unwrap_or(false);
+    if IS_LIGHT.swap(light, Ordering::Relaxed) != light {
+        if let Some(win) = app.get_window("main") {
+            let _ = win.set_theme(Some(if light { Theme::Light } else { Theme::Dark }));
+        }
     }
 
     if let Some(shell) = app.get_webview("shell") {
@@ -634,38 +662,36 @@ fn get_stats() -> usize {
 }
 
 #[tauri::command]
-fn add_account(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    name: String,
-) -> Result<(), String> {
+fn add_account(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<(), String> {
+    let current = state
+        .settings
+        .lock()
+        .map_err(|_| "Failed to lock settings".to_string())?;
     let label = if name.trim().is_empty() {
-        let count = state.settings.lock().map(|g| g.accounts.len() + 1).unwrap_or(2);
-        format!("Account {count}")
+        format!("Account {}", current.accounts.len() + 1)
     } else {
         name.trim().to_string()
     };
 
-    let stamp = SystemTime::now()
+    let mut stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis())
         .unwrap_or(2);
-    let new_id = format!("account-{stamp}");
-
-    let mut next = state
-        .settings
-        .lock()
-        .map_err(|_| "Failed to lock settings".to_string())?
-        .clone();
+    let new_id = loop {
+        let id = format!("account-{stamp}");
+        if current.accounts.iter().all(|a| a.id != id) {
+            break id;
+        }
+        stamp += 1;
+    };
+    let mut next = current.clone();
 
     next.accounts.push(AccountProfile {
         id: new_id.clone(),
         name: label,
     });
     next.active_account_id = new_id;
-    save_early(&next)?;
-
-    restart_into_profile(&app, None)
+    save_and_restart(&app, &current, &next, None)
 }
 
 #[tauri::command]
@@ -679,18 +705,20 @@ fn rename_account(
     if trimmed.is_empty() {
         return Err("Account name cannot be empty".to_string());
     }
-    let mut next = state
+    let mut guard = state
         .settings
         .lock()
-        .map_err(|_| "Failed to lock settings".to_string())?
-        .clone();
-    if let Some(acc) = next.accounts.iter_mut().find(|a| a.id == account_id) {
-        acc.name = trimmed.to_string();
-    }
+        .map_err(|_| "Failed to lock settings".to_string())?;
+    let mut next = guard.clone();
+    let acc = next
+        .accounts
+        .iter_mut()
+        .find(|a| a.id == account_id)
+        .ok_or_else(|| "Account profile not found".to_string())?;
+    acc.name = trimmed.to_string();
     save_early(&next)?;
-    if let Ok(mut guard) = state.settings.lock() {
-        *guard = next.clone();
-    }
+    *guard = next.clone();
+    drop(guard);
     broadcast_settings(&app, &next);
     Ok(next)
 }
@@ -701,24 +729,22 @@ fn switch_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<(), String> {
-    let mut next = state
+    let current = state
         .settings
         .lock()
-        .map_err(|_| "Failed to lock settings".to_string())?
-        .clone();
+        .map_err(|_| "Failed to lock settings".to_string())?;
 
-    if !next.accounts.iter().any(|a| a.id == account_id) {
+    if !current.accounts.iter().any(|a| a.id == account_id) {
         return Err("Account profile not found".to_string());
     }
-    if next.active_account_id == account_id {
-        OVERLAY_OPEN.store(false, Ordering::SeqCst);
-        relayout_webviews(&app);
+    if current.active_account_id == account_id {
+        close_overlay(&app);
         return Ok(());
     }
 
+    let mut next = current.clone();
     next.active_account_id = account_id;
-    save_early(&next)?;
-    restart_into_profile(&app, None)
+    save_and_restart(&app, &current, &next, None)
 }
 
 #[tauri::command]
@@ -727,38 +753,33 @@ fn remove_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<BetterFacebookSettings, String> {
-    let mut next = state
+    let mut guard = state
         .settings
         .lock()
-        .map_err(|_| "Failed to lock settings".to_string())?
-        .clone();
+        .map_err(|_| "Failed to lock settings".to_string())?;
+    let mut next = guard.clone();
 
+    if !next.accounts.iter().any(|a| a.id == account_id) {
+        return Err("Account profile not found".to_string());
+    }
     if next.accounts.len() <= 1 {
-        return Err("Keep at least one account slot, or use Log Out to clear this session.".to_string());
+        return Err(
+            "Keep at least one account slot, or use Log Out to clear this session.".to_string(),
+        );
     }
 
     let was_active = next.active_account_id == account_id;
     next.accounts.retain(|a| a.id != account_id);
     if was_active {
         next.active_account_id = next.accounts[0].id.clone();
-    }
-    save_early(&next)?;
-
-    if was_active {
-        restart_into_profile(&app, Some(&account_id))?;
+        save_and_restart(&app, &guard, &next, Some(&account_id))?;
         return Ok(next);
     }
-
-    let dir = profile_webview_dir(&account_id).join("EBWebView");
-    let _ = std::fs::remove_dir_all(dir);
-    if account_id != "account-1" {
-        let _ = std::fs::remove_dir_all(profile_webview_dir(&account_id));
-    }
-
-    if let Ok(mut guard) = state.settings.lock() {
-        *guard = next.clone();
-    }
+    save_early(&next)?;
+    *guard = next.clone();
+    drop(guard);
     broadcast_settings(&app, &next);
+    wipe_profile(&account_id)?;
     Ok(next)
 }
 
@@ -768,7 +789,7 @@ fn logout_current_fb(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         .settings
         .lock()
         .map(|g| g.active_account_id.clone())
-        .unwrap_or_else(|_| "account-1".to_string());
+        .map_err(|_| "Failed to lock settings".to_string())?;
     restart_into_profile(&app, Some(&active_id))
 }
 
@@ -799,7 +820,7 @@ fn trim_memory(app: AppHandle) {
     if let Some(fb) = app.get_webview("fb") {
         let _ = fb.eval("window.__bfOnSuspend?.();");
     }
-    trim_process_working_set();
+    std::thread::spawn(trim_process_working_set);
 }
 
 #[tauri::command]
@@ -821,15 +842,15 @@ pub fn run() {
 
     if let Some(idx) = args.iter().position(|a| a == "--wipe-profile") {
         if let Some(wipe_id) = args.get(idx + 1) {
-            let eb_dir = profile_webview_dir(wipe_id).join("EBWebView");
-            let _ = std::fs::remove_dir_all(&eb_dir);
-            if wipe_id != "account-1" {
-                let _ = std::fs::remove_dir_all(profile_webview_dir(wipe_id));
+            if let Err(error) = wipe_profile(wipe_id) {
+                eprintln!("Could not clear BetterFacebook's profile: {error}");
             }
         }
     }
 
     let initial_settings = load_early();
+    #[cfg(target_os = "windows")]
+    BLOCK_ADS.store(initial_settings.block_ads, Ordering::Relaxed);
     let active_profile_dir = profile_webview_dir(&initial_settings.active_account_id);
     let _ = std::fs::create_dir_all(&active_profile_dir);
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &active_profile_dir);
@@ -872,15 +893,19 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon().cloned() {
                 let show_item =
                     MenuItem::with_id(app, "show", "Show Facebook", true, None::<&str>)?;
-                let settings_item =
-                    MenuItem::with_id(app, "settings", "Settings & Preferences", true, None::<&str>)?;
+                let settings_item = MenuItem::with_id(
+                    app,
+                    "settings",
+                    "Settings & Preferences",
+                    true,
+                    None::<&str>,
+                )?;
                 let messenger_item =
                     MenuItem::with_id(app, "messenger", "Open Messenger", true, None::<&str>)?;
                 let ram_item =
                     MenuItem::with_id(app, "trim_ram", "Free Up Memory", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
-                let quit_item =
-                    MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
                 let menu = Menu::with_items(
                     app,
@@ -905,22 +930,15 @@ pub fn run() {
                             restore_and_focus_main(app);
                             if let Some(shell) = app.get_webview("shell") {
                                 let _ = shell.eval("window.__shellOpenSettings?.();");
+                                let _ = shell.set_focus();
                             }
                         }
                         "messenger" => {
-                            OVERLAY_OPEN.store(false, Ordering::SeqCst);
                             restore_and_focus_main(app);
-                            if let Some(fb) = app.get_webview("fb") {
-                                if let Ok(url) = Url::parse(MESSENGER_URL) {
-                                    let _ = fb.navigate(url);
-                                }
-                            }
+                            let _ = navigate_fb(app.clone(), MESSENGER_URL.to_string());
                         }
                         "trim_ram" => {
-                            if let Some(fb) = app.get_webview("fb") {
-                                let _ = fb.eval("window.__bfOnSuspend?.();");
-                            }
-                            trim_process_working_set();
+                            trim_memory(app.clone());
                         }
                         "quit" => {
                             QUITTING.store(true, Ordering::SeqCst);
@@ -969,7 +987,9 @@ pub fn run() {
             let shell_init_json =
                 serde_json::to_string(&initial_settings).unwrap_or_else(|_| "{}".to_string());
             let shell_builder = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
-                .initialization_script(format!("window.__BF_INITIAL_SETTINGS__ = {shell_init_json};"));
+                .initialization_script(format!(
+                    "window.__BF_INITIAL_SETTINGS__ = {shell_init_json};"
+                ));
 
             let shell_webview = window.add_child(
                 shell_builder,
@@ -1068,6 +1088,7 @@ pub fn run() {
                         relayout_webviews(&app_for_events);
                     }
                 }
+                WindowEvent::ScaleFactorChanged { .. } => relayout_webviews(&app_for_events),
                 _ => {}
             });
 

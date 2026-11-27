@@ -345,10 +345,16 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "Allow BetterFacebook settings, window chrome controls, external links, translation, and RAM controls",
+          "description": "Allow BetterFacebook shell navigation, settings, multi-account management, external links, and RAM controls",
           "type": "string",
           "const": "default-commands",
-          "markdownDescription": "Allow BetterFacebook settings, window chrome controls, external links, translation, and RAM controls"
+          "markdownDescription": "Allow BetterFacebook shell navigation, settings, multi-account management, external links, and RAM controls"
+        },
+        {
+          "description": "Allow the embedded Facebook page to use its navigation and UI integration",
+          "type": "string",
+          "const": "facebook-commands",
+          "markdownDescription": "Allow the embedded Facebook page to use its navigation and UI integration"
         },
         {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",

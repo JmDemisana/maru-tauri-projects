@@ -19,30 +19,37 @@
 
   let cfg = Object.assign({}, DEFAULT_SETTINGS, window.__BF_INITIAL_SETTINGS__ || {});
   let blockedCount = 0;
-  let prevColsSetting = Number(cfg.feedColumns) || 1;
+  let booted = false;
+  let receivedSettings = false;
 
   invoke('get_settings')
     ?.then((loaded) => {
-      if (loaded && typeof loaded === 'object') {
-        cfg = Object.assign({}, DEFAULT_SETTINGS, loaded);
-        prevColsSetting = Number(cfg.feedColumns) || 1;
-        syncDataAttributes();
-        locateAndScanFeed();
-        scheduleMasonryLayout(true);
-      }
+      if (!receivedSettings) window.__bfApplySettings(loaded);
     })
     .catch(() => {});
 
   window.__bfApplySettings = (next) => {
     if (!next || typeof next !== 'object') return;
-    const nextCols = Number(next.feedColumns) || 1;
-    const colsChanged = nextCols !== prevColsSetting;
-    prevColsSetting = nextCols;
+    receivedSettings = true;
+    const previous = cfg;
     cfg = Object.assign({}, DEFAULT_SETTINGS, next);
-    syncDataAttributes();
-    locateAndScanFeed();
-    scheduleMasonryLayout(colsChanged);
-    syncAuthPersonalization();
+    if (!booted) return;
+
+    const filterChanged = cfg.blockAds !== previous.blockAds || cfg.hideSuggested !== previous.hideSuggested ||
+      cfg.hideReels !== previous.hideReels || cfg.hideStories !== previous.hideStories;
+    const columnsChanged = cfg.feedColumns !== previous.feedColumns;
+    if (cfg.blockAutoplay !== previous.blockAutoplay) {
+      const updateVideo = cfg.blockAutoplay ? limitVideoPreload : restoreVideoPreload;
+      watchedFeedEl?.querySelectorAll('video').forEach(updateVideo);
+    }
+    if (filterChanged || columnsChanged) {
+      syncDataAttributes();
+      if (filterChanged && (cfg.blockAds || cfg.hideReels || cfg.hideSuggested)) {
+        document.querySelectorAll('[data-bf-hidden]').forEach(countHiddenUnit);
+      }
+      scheduleMasonryLayout(columnsChanged);
+    }
+    if (isAuthScreen()) syncAuthPersonalization();
   };
 
   window.__bfOnSuspend = () => {
@@ -51,31 +58,31 @@
     });
   };
 
+  let navigationId = 0;
   window.__bfSpaNavigate = (targetUrl) => {
+    const requestId = ++navigationId;
+    let parsed;
     try {
-      const parsed = new URL(targetUrl, location.origin);
-      const wantPath = parsed.pathname;
-      const wantSearch = parsed.search;
-      if (location.pathname === wantPath && location.search === wantSearch) return;
+      parsed = new URL(targetUrl, location.origin);
+    } catch {
+      return;
+    }
+    const before = location.href;
+    if (parsed.href === before) return;
 
-      if (!wantSearch) {
-        const banner = document.querySelector('div[role="banner"]');
-        if (banner) {
-          const candidates = banner.querySelectorAll('a[href]');
-          for (const a of candidates) {
-            try {
-              const u = new URL(a.href, location.origin);
-              if (u.pathname === wantPath && !u.search) {
-                a.click();
-                setTimeout(pushRouteAndStats, 220);
-                return;
-              }
-            } catch {}
-          }
-        }
+    if (parsed.origin === location.origin && !parsed.search && !parsed.hash) {
+      const links = document.querySelectorAll('div[role="banner"] a[href]');
+      for (const link of links) {
+        if (link.href !== parsed.href) continue;
+        link.click();
+        // The link may have rendered before Facebook attached its navigation handler.
+        setTimeout(() => {
+          if (requestId === navigationId && location.href === before) location.href = parsed.href;
+        }, 500);
+        return;
       }
-    } catch {}
-    window.location.href = targetUrl;
+    }
+    location.href = parsed.href;
   };
 
   // ── 1. Passive GraphQL Ad Sniffer (Home Feed text responses only) ──────────
@@ -94,28 +101,49 @@
       if (this.__bfIsGraphql && cfg.blockAds && isHomeFeedPage()) {
         this.addEventListener('load', function () {
           try {
+            if (document.hidden || !cfg.blockAds || !isHomeFeedPage()) return;
             if (this.responseType && this.responseType !== 'text') return;
             const txt = this.responseText;
             if (!txt || (!txt.includes('"SPONSORED"') && !txt.includes('"sponsored_data":{'))) {
               return;
             }
-            const lines = txt.split('\n');
-            for (const line of lines) {
-              if (
-                line.includes('"category":"SPONSORED"') ||
-                (line.includes('"sponsored_data":{') && !line.includes('"sponsored_data":null'))
-              ) {
-                for (const m of line.matchAll(/"post_id":"(\d{8,})"/g)) knownSponsoredIds.add(m[1]);
-                for (const m of line.matchAll(/"ad_id":"(\d{6,})"/g)) knownSponsoredIds.add(m[1]);
-              }
+            for (const line of txt.split('\n')) {
+              if (!line.includes('"SPONSORED"') && !line.includes('"sponsored_data":{')) continue;
+              collectSponsoredIds(line);
             }
-            scheduleScan();
           } catch {}
-        });
+        }, { once: true });
       }
       return origSend.apply(this, args);
     };
   } catch {}
+
+  function collectSponsoredIds(line) {
+    let data;
+    try {
+      data = JSON.parse(line.replace(/^\s*for\s*\(;;\);/, ''));
+    } catch {
+      return;
+    }
+
+    const pending = [data];
+    while (pending.length > 0) {
+      const node = pending.pop();
+      if (!node || typeof node !== 'object') continue;
+      if (node.category === 'SPONSORED' || node.sponsored_data || node.is_sponsored === true) {
+        for (const value of [node.post_id, node.story?.post_id, node.ad_id, node.sponsored_data?.ad_id]) {
+          if (typeof value !== 'string' || !/^\d{6,}$/.test(value) || knownSponsoredIds.has(value)) continue;
+          knownSponsoredIds.add(value);
+          if (knownSponsoredIds.size > 2048) knownSponsoredIds.delete(knownSponsoredIds.values().next().value);
+          sponsoredIdsDirty = true;
+        }
+      }
+      for (const child of Object.values(node)) {
+        if (child && typeof child === 'object') pending.push(child);
+      }
+    }
+    if (sponsoredIdsDirty) scheduleScan();
+  }
 
   // ── 2. External Link & Redirect-Shim Router ────────────────────────────────
   const TRACKING_PARAMS = [
@@ -413,6 +441,8 @@
   // ── 4. Video Autoplay & Preload Blocker ────────────────────────────────────
   let lastUserGestureAt = 0;
   let lastClickedArea = null;
+  const playingVideos = new Set();
+  const limitedVideos = new WeakMap();
 
   function recordGesture(e) {
     if (!e.isTrusted) return;
@@ -433,39 +463,66 @@
   }
 
   document.addEventListener('pointerdown', recordGesture, true);
-  document.addEventListener('mousedown', recordGesture, true);
   document.addEventListener(
     'keydown',
     (e) => {
-      if (e.isTrusted && (e.key === ' ' || e.key === 'Enter')) {
-        lastUserGestureAt = Date.now();
-      }
+      if (e.key === ' ' || e.key === 'Enter') recordGesture(e);
     },
     true
   );
 
+  function limitVideoPreload(video) {
+    if (video.dataset.bfAllowed === '1') return;
+    if (!limitedVideos.has(video)) {
+      limitedVideos.set(video, [video.getAttribute('preload'), video.getAttribute('autoplay')]);
+    }
+    if (video.preload !== 'none') video.preload = 'none';
+    if (video.autoplay) video.autoplay = false;
+  }
+
+  function restoreVideoPreload(video) {
+    const saved = limitedVideos.get(video);
+    if (!saved) return;
+    const [preload, autoplay] = saved;
+    if (video.preload === 'none') {
+      if (preload === null) video.removeAttribute('preload');
+      else video.setAttribute('preload', preload);
+    }
+    if (autoplay !== null && !video.autoplay) video.setAttribute('autoplay', autoplay);
+    limitedVideos.delete(video);
+  }
+
+  function shouldBlockVideo(video) {
+    if (!cfg.blockAutoplay || video.srcObject || isStoriesViewer() || video.dataset.bfAllowed === '1') return false;
+    const recentGesture = Date.now() - lastUserGestureAt < 1600;
+    if (recentGesture && (!lastClickedArea || lastClickedArea.contains(video) || video.closest('[role="dialog"]'))) {
+      video.dataset.bfAllowed = '1';
+      return false;
+    }
+    return true;
+  }
+
   const nativeMediaPlay = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function (...args) {
-    if (this.tagName === 'VIDEO' && cfg.blockAutoplay && !isStoriesViewer()) {
-      const recentGesture = Date.now() - lastUserGestureAt < 1600;
-      const allowedByClick =
-        recentGesture &&
-        (!lastClickedArea ||
-          lastClickedArea.contains?.(this) ||
-          this.closest?.('[role="dialog"]') !== null);
-
-      if (this.dataset.bfAllowed !== '1' && !allowedByClick) {
-        try {
-          this.preload = 'none';
-          this.autoplay = false;
-          this.pause();
-        } catch {}
-        return Promise.resolve();
-      }
-      this.dataset.bfAllowed = '1';
+    if (this.tagName === 'VIDEO' && shouldBlockVideo(this)) {
+      limitVideoPreload(this);
+      return Promise.resolve();
     }
     return nativeMediaPlay.apply(this, args);
   };
+
+  document.addEventListener('play', (event) => {
+    const video = event.target;
+    if (video.tagName !== 'VIDEO') return;
+    if (watchedFeedEl?.contains(video) && shouldBlockVideo(video)) {
+      limitVideoPreload(video);
+      video.pause();
+    } else {
+      playingVideos.add(video);
+    }
+  }, true);
+  document.addEventListener('pause', (event) => playingVideos.delete(event.target), true);
+  document.addEventListener('ended', (event) => playingVideos.delete(event.target), true);
 
   // ── 5. Route, Auth, Story Viewer & Edge-to-Edge Detection ──────────────────
   function isAuthScreen() {
@@ -492,16 +549,16 @@
     return false;
   }
 
-  function isMessengerPage() {
+  function isMessengerPage(auth = isAuthScreen()) {
     return (
-      !isAuthScreen() &&
+      !auth &&
       (location.hostname.includes('messenger.com') || location.pathname.startsWith('/messages'))
     );
   }
 
   function isStoriesViewer() {
     const p = location.pathname;
-    return !isAuthScreen() && (p === '/stories' || p.startsWith('/stories/'));
+    return (p === '/stories' || p.startsWith('/stories/')) && !isAuthScreen();
   }
 
   function isImmersiveViewer() {
@@ -515,17 +572,17 @@
     );
   }
 
-  function isHomeFeedPage() {
+  function isHomeFeedPage(auth) {
     const p = location.pathname;
     return (
       (p === '/' || p === '') &&
       !location.hostname.includes('messenger.com') &&
-      !isAuthScreen()
+      !(auth ?? isAuthScreen())
     );
   }
 
-  function currentRouteKey() {
-    if (isAuthScreen()) return 'auth';
+  function currentRouteKey(auth = isAuthScreen()) {
+    if (auth) return 'auth';
     const p = location.pathname;
     if (location.hostname.includes('messenger.com') || p.startsWith('/messages')) return 'messenger';
     if (p.startsWith('/notifications')) return 'notifications';
@@ -608,16 +665,15 @@
     }
   }
 
-  function syncDataAttributes() {
+  function syncDataAttributes(auth = isAuthScreen()) {
     const root = document.documentElement;
     if (!root) return;
-    const auth = isAuthScreen();
     const cols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
 
     root.setAttribute('data-bf-shell', auth ? '0' : '1');
     root.setAttribute('data-bf-auth', auth ? '1' : '0');
-    root.setAttribute('data-bf-home', isHomeFeedPage() ? '1' : '0');
-    root.setAttribute('data-bf-messenger', isMessengerPage() ? '1' : '0');
+    root.setAttribute('data-bf-home', isHomeFeedPage(auth) ? '1' : '0');
+    root.setAttribute('data-bf-messenger', isMessengerPage(auth) ? '1' : '0');
     root.setAttribute('data-bf-cols', String(cols));
     root.setAttribute('data-bf-ads', cfg.blockAds ? '1' : '0');
     root.setAttribute('data-bf-suggested', cfg.hideSuggested ? '1' : '0');
@@ -639,6 +695,7 @@
       html[data-bf-shell="1"],
       html[data-bf-shell="1"] body,
       html[data-bf-shell="1"] [id^="mount_"],
+      html[data-bf-shell="1"] [data-bf-header-root="1"],
       html[data-bf-shell="1"] .__fb-dark-mode,
       html[data-bf-shell="1"] .__fb-light-mode {
         --header-height: 0px !important;
@@ -675,17 +732,33 @@
         display: none !important;
       }
 
-      html[data-bf-reels="1"] a[href="/reel/"],
-      html[data-bf-reels="1"] a[href*="/reels/"],
-      html[data-bf-reels="1"] [aria-label="Reels"][role="region"],
-      html[data-bf-reels="1"] [aria-label="Reels and short videos"] {
+      html[data-bf-home="1"][data-bf-reels="1"] [aria-label="Reels"][role="region"],
+      html[data-bf-home="1"][data-bf-reels="1"] [aria-label="Reels and short videos"] {
         display: none !important;
       }
 
-      html[data-bf-stories="1"] [aria-label="Stories"][role="region"],
-      html[data-bf-stories="1"] [data-pagelet="Stories"],
-      html[data-bf-stories="1"] [data-bf-stories-box="1"] {
+      html[data-bf-home="1"][data-bf-stories="1"] [aria-label="Stories"][role="region"],
+      html[data-bf-home="1"][data-bf-stories="1"] [data-pagelet="Stories"],
+      html[data-bf-home="1"][data-bf-stories="1"] [data-bf-stories-box="1"] {
         display: none !important;
+      }
+
+      html[data-bf-messenger="1"] [data-bf-edge-frame="1"] {
+        --header-height: 0px !important;
+        margin: 0 !important;
+        border-radius: 0 !important;
+        height: 100vh !important;
+        max-height: 100vh !important;
+      }
+      html[data-bf-messenger="1"] [data-bf-edge-structure="1"] {
+        padding: 0 !important;
+        gap: 0 !important;
+      }
+      html[data-bf-messenger="1"] [data-bf-edge-divider="1"] {
+        border-left: 1px solid rgba(255, 255, 255, 0.08) !important;
+      }
+      html[data-bf-messenger="1"].__fb-light-mode [data-bf-edge-divider="1"] {
+        border-left-color: rgba(0, 0, 0, 0.1) !important;
       }
 
       /* ── Multi-Column Masonry Feed (2 & 3 Columns) on Home ── */
@@ -786,29 +859,8 @@
   }
 
   // ── 6. Edge-to-Edge Layout Engine (Messenger & Full-Height Subpages) ───────
-  let hadMessengerStyles = false;
-
-  function clearMessengerEdgeStyles() {
-    if (!hadMessengerStyles) return;
-    hadMessengerStyles = false;
-    document.querySelectorAll('[data-bf-edge]').forEach((el) => {
-      el.removeAttribute('data-bf-edge');
-      el.style.removeProperty('margin');
-      el.style.removeProperty('padding');
-      el.style.removeProperty('gap');
-      el.style.removeProperty('border-radius');
-      el.style.removeProperty('height');
-      el.style.removeProperty('min-height');
-      el.style.removeProperty('max-height');
-      el.style.removeProperty('border-left');
-    });
-  }
-
-  function enforceEdgeToEdgeLayout() {
-    if (isAuthScreen()) {
-      clearMessengerEdgeStyles();
-      return;
-    }
+  function enforceEdgeToEdgeLayout(auth) {
+    if (auth) return;
 
     // Always force --header-height: 0px directly on ancestors of [role="main"] & [role="navigation"]
     const targets = [
@@ -821,17 +873,12 @@
       let cur = start;
       let guard = 0;
       while (cur && cur.nodeType === 1 && guard++ < 14) {
-        if (cur.style.getPropertyValue('--header-height') !== '0px') {
-          cur.style.setProperty('--header-height', '0px', 'important');
-        }
+        if (!cur.hasAttribute('data-bf-header-root')) cur.setAttribute('data-bf-header-root', '1');
         cur = cur.parentElement;
       }
     }
 
-    if (!isMessengerPage()) {
-      clearMessengerEdgeStyles();
-      return;
-    }
+    if (!isMessengerPage(auth)) return;
 
     // Messenger Edge-to-Edge: strip floating island margins/radius on full-height split panes
     // (Never touch [role="dialog"] so E2EE PIN modals & media viewers stay pristine!)
@@ -841,26 +888,18 @@
     const root = document.querySelector('[id^="mount_"]') || document.body;
     if (!root) return;
 
-    const isLight = (document.documentElement?.className || '').includes('__fb-light-mode');
-    const dividerCss = isLight
-      ? '1px solid rgba(0, 0, 0, 0.1)'
-      : '1px solid rgba(255, 255, 255, 0.08)';
-
     const queue = [{ el: root, depth: 0 }];
-    while (queue.length > 0) {
-      const { el, depth } = queue.shift();
+    const frames = new Set();
+    const structures = new Set();
+    const dividers = new Set();
+    for (let index = 0; index < queue.length; index++) {
+      const { el, depth } = queue[index];
       if (depth > 9 || !el || el.nodeType !== 1) continue;
       if (el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'banner') continue;
 
       const rect = el.getBoundingClientRect();
       if (rect.height >= vh * 0.72 && rect.top <= 68 && rect.width >= 200) {
-        hadMessengerStyles = true;
-        el.setAttribute('data-bf-edge', '1');
-        el.style.setProperty('--header-height', '0px', 'important');
-        el.style.setProperty('margin', '0px', 'important');
-        el.style.setProperty('border-radius', '0px', 'important');
-        el.style.setProperty('height', '100vh', 'important');
-        el.style.setProperty('max-height', '100vh', 'important');
+        frames.add(el);
 
         // Check if this element is purely a structural frame around full-height panes
         const visChildren = [];
@@ -871,16 +910,14 @@
         }
 
         if (visChildren.length > 0 && visChildren.every((v) => v.cr.height >= vh * 0.68)) {
-          el.style.setProperty('padding', '0px', 'important');
-          el.style.setProperty('gap', '0px', 'important');
+          structures.add(el);
 
           if (visChildren.length >= 2) {
             // Add crisp 1px split-pane dividers between side-by-side Messenger columns
             visChildren.sort((a, b) => a.cr.left - b.cr.left);
             for (let i = 1; i < visChildren.length; i++) {
               if (visChildren[i].cr.left >= visChildren[i - 1].cr.right - 24) {
-                visChildren[i].ch.setAttribute('data-bf-edge', '1');
-                visChildren[i].ch.style.setProperty('border-left', dividerCss, 'important');
+                dividers.add(visChildren[i].ch);
               }
             }
           }
@@ -895,11 +932,23 @@
         }
       }
     }
+
+    for (const [attr, elements] of [
+      ['data-bf-edge-frame', frames],
+      ['data-bf-edge-structure', structures],
+      ['data-bf-edge-divider', dividers],
+    ]) {
+      root.querySelectorAll(`[${attr}]`).forEach((el) => {
+        if (!elements.has(el)) el.removeAttribute(attr);
+      });
+      for (const el of elements) {
+        if (!el.hasAttribute(attr)) el.setAttribute(attr, '1');
+      }
+    }
   }
 
   // ── 7. Personalized Native Dark Login Screen ───────────────────────────────
-  function syncAuthPersonalization() {
-    const auth = isAuthScreen();
+  function syncAuthPersonalization(auth = isAuthScreen()) {
     let switchBtn = document.getElementById('bf-auth-switch');
 
     if (!auth) {
@@ -939,7 +988,7 @@
       switchBtn.onclick = () => invoke('set_overlay_open', { open: true })?.catch(() => {});
       document.body.appendChild(switchBtn);
     }
-    if (switchBtn) {
+    if (switchBtn && switchBtn.textContent !== `${slotName} · Switch Account`) {
       switchBtn.textContent = `${slotName} · Switch Account`;
     }
 
@@ -997,23 +1046,25 @@
       brand.style.cssText =
         "display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:18px;text-align:center;font-family:'Segoe UI Historic','Segoe UI',Helvetica,Arial,sans-serif";
       brand.innerHTML = `
-        <span style="width:48px;height:48px;border-radius:50%;background:#0866ff;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(8,102,255,0.38)">
-          <svg viewBox="0 0 36 36" width="30" height="30" fill="#ffffff">
-            <path d="M25.65 23.5l.8-5.2h-4.99v-3.38c0-1.42.7-2.81 2.93-2.81h2.27V7.68s-2.06-.35-4.03-.35c-4.11 0-6.8 2.49-6.8 7v3.97h-4.57v5.2h4.57v12.37a18.1 18.1 0 0 0 5.62 0V23.5h4.2Z"/>
-          </svg>
-        </span>
+        <svg viewBox="100 100 500 500" width="48" height="48" aria-hidden="true">
+          <path fill="#0866ff" transform="matrix(1,0,0,-1,600,350)" d="M0 0C0 138.071-111.929 250-250 250-388.071 250-500 138.071-500 0-500-117.245-419.285-215.622-310.394-242.638V-76.396H-361.946V0H-310.394V32.919C-310.394 118.011-271.886 157.451-188.346 157.451-172.508 157.451-145.179 154.346-133.999 151.24V81.986C-139.9 82.607-150.148 82.918-162.881 82.918-203.874 82.918-219.713 67.39-219.713 27.018V0H-138.054L-152.082-76.396H-219.713V-248.169C-95.927-233.218 0-127.818 0 0"/>
+          <path fill="#ffffff" transform="matrix(1,0,0,-1,447.9175,426.3964)" d="M0 0 14.029 76.396H-67.63V103.415C-67.63 143.787-51.792 159.314-10.799 159.314 1.934 159.314 12.182 159.004 18.083 158.383V227.636C6.903 230.742-20.426 233.848-36.264 233.848-119.803 233.848-158.312 194.407-158.312 109.315V76.396H-209.864V0H-158.312V-166.242C-138.969-171.04-118.744-173.604-97.918-173.604-87.664-173.604-77.56-172.972-67.63-171.773V0Z"/>
+        </svg>
         <div id="bf-login-slot-title" style="font-size:13px;font-weight:600;color:#b0b3b8"></div>
       `;
       card.prepend(brand);
     }
     const slotLabel = document.getElementById('bf-login-slot-title');
-    if (slotLabel) slotLabel.textContent = `Account Slot · ${slotName}`;
+    if (slotLabel && slotLabel.textContent !== `Account Slot · ${slotName}`) {
+      slotLabel.textContent = `Account Slot · ${slotName}`;
+    }
   }
 
   // ── 8. True Gap-Filling Masonry Engine for 2 & 3 Columns ───────────────────
   let watchedFeedEl = null;
   let feedListObserver = null;
   let masonryRaf = 0;
+  let observedMasonryItems = new WeakSet();
 
   const itemResizeObserver =
     typeof ResizeObserver !== 'undefined'
@@ -1022,32 +1073,39 @@
 
   window.addEventListener('resize', () => {
     scheduleMasonryLayout(false);
-    if (isMessengerPage()) enforceEdgeToEdgeLayout();
+    if (isMessengerPage()) scheduleScan();
   });
 
+  function stopObservingMasonry() {
+    itemResizeObserver?.disconnect();
+    observedMasonryItems = new WeakSet();
+  }
+
   function teardownMasonry(feedEl) {
-    if (!feedEl) return;
-    if (feedEl.hasAttribute('data-bf-masonry')) {
-      feedEl.removeAttribute('data-bf-masonry');
-      feedEl.style.removeProperty('height');
-      feedEl._bfTotalH = 0;
-    }
+    if (!feedEl?.hasAttribute('data-bf-masonry')) return;
+    stopObservingMasonry();
+    feedEl.removeAttribute('data-bf-masonry');
+    feedEl.style.removeProperty('height');
+    feedEl._bfTotalH = 0;
     for (const ch of feedEl.children) {
-      if (ch._bfMasonryStyled) {
-        ch._bfMasonryStyled = false;
-        ch._bfW = 0;
-        ch._bfX = null;
-        ch._bfY = null;
-        ch._bfCol = null;
-        ch._bfLockedCol = null;
-        ch.style.removeProperty('position');
-        ch.style.removeProperty('top');
-        ch.style.removeProperty('left');
-        ch.style.removeProperty('width');
-        ch.style.removeProperty('max-width');
-        ch.style.removeProperty('transform');
-      }
+      clearMasonryItem(ch);
     }
+  }
+
+  function clearMasonryItem(ch) {
+    if (!ch._bfMasonryStyled) return;
+    ch._bfMasonryStyled = false;
+    ch._bfW = 0;
+    ch._bfX = null;
+    ch._bfY = null;
+    ch._bfCol = null;
+    ch._bfLockedCol = null;
+    ch.style.removeProperty('position');
+    ch.style.removeProperty('top');
+    ch.style.removeProperty('left');
+    ch.style.removeProperty('width');
+    ch.style.removeProperty('max-width');
+    ch.style.removeProperty('transform');
   }
 
   function isUnitHiddenBySettings(el) {
@@ -1060,13 +1118,18 @@
   }
 
   function scheduleMasonryLayout(resetLocks) {
-    if (resetLocks && watchedFeedEl) {
+    if (!watchedFeedEl) return;
+    if (Number(cfg.feedColumns) <= 1) {
+      teardownMasonry(watchedFeedEl);
+      return;
+    }
+    if (resetLocks) {
       for (const ch of watchedFeedEl.children) {
         ch._bfLockedCol = null;
         ch._bfLockedCols = null;
       }
     }
-    if (masonryRaf) return;
+    if (document.hidden || masonryRaf) return;
     masonryRaf = requestAnimationFrame(() => {
       masonryRaf = 0;
       layoutMasonryFeed();
@@ -1074,8 +1137,8 @@
   }
 
   function layoutMasonryFeed() {
-    const feedEl = watchedFeedEl || document.querySelector('[data-bf-feed-list="1"]');
-    if (!feedEl) return;
+    const feedEl = watchedFeedEl;
+    if (!feedEl?.isConnected || document.hidden) return;
 
     const wantCols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
     if (!isHomeFeedPage() || wantCols <= 1) {
@@ -1106,10 +1169,13 @@
     for (let i = 0; i < children.length; i++) {
       const ch = children[i];
       if (ch.nodeType !== 1) continue;
-      if (isUnitHiddenBySettings(ch)) continue;
+      if (isUnitHiddenBySettings(ch)) {
+        if (observedMasonryItems.delete(ch)) itemResizeObserver?.unobserve(ch);
+        continue;
+      }
 
-      if (itemResizeObserver && !ch._bfRoAttached) {
-        ch._bfRoAttached = true;
+      if (itemResizeObserver && !observedMasonryItems.has(ch)) {
+        observedMasonryItems.add(ch);
         itemResizeObserver.observe(ch);
       }
 
@@ -1265,8 +1331,7 @@
     return null;
   }
 
-  function locateFeedListContainer() {
-    const main = document.querySelector('[role="main"]');
+  function locateFeedListContainer(main) {
     if (!main) return null;
 
     const explicit = main.querySelector('[role="feed"]');
@@ -1322,9 +1387,7 @@
     return null;
   }
 
-  function tagFeedAndTopBars(feedEl) {
-    if (!feedEl) return;
-    const main = document.querySelector('[role="main"]');
+  function tagFeedAndTopBars(feedEl, main) {
     if (!main) return;
 
     if (feedEl.getAttribute('data-bf-feed-list') !== '1') {
@@ -1342,10 +1405,10 @@
     let parent = feedEl.parentElement;
     let guard = 0;
     while (parent && parent !== document.body && guard++ < 18) {
-      parent.setAttribute('data-bf-feed-anc', '1');
+      if (!parent.hasAttribute('data-bf-feed-anc')) parent.setAttribute('data-bf-feed-anc', '1');
       for (const sib of parent.children) {
-        if (sib !== child && !sib.contains(feedEl)) {
-          sib.setAttribute('data-bf-top-bar', '1');
+        if (sib !== child) {
+          if (!sib.hasAttribute('data-bf-top-bar')) sib.setAttribute('data-bf-top-bar', '1');
           if (sib.querySelector('a[href*="/stories/create"], [aria-label*="Create story"]')) {
             sib.setAttribute('data-bf-stories-box', '1');
           }
@@ -1450,15 +1513,7 @@
 
     if (isReelsTrayNode(unit)) return 'reels';
 
-    if (knownSponsoredIds.size > 0) {
-      const anchors = unit.querySelectorAll('a[href]');
-      for (let i = 0; i < anchors.length && i < 24; i++) {
-        const href = anchors[i].getAttribute('href') || '';
-        for (const id of knownSponsoredIds) {
-          if (href.includes(id)) return 'ad';
-        }
-      }
-    }
+    if (hasSponsoredLink(unit)) return 'ad';
 
     const labelled = unit.querySelectorAll('[aria-labelledby], use');
     for (let i = 0; i < labelled.length && i < 16; i++) {
@@ -1507,9 +1562,44 @@
     return null;
   }
 
-  function processPostUnit(rawUnit) {
-    if (!rawUnit || rawUnit.nodeType !== 1) return;
-    const unit = rawUnit.closest('[data-bf-feed-list="1"] > *') || rawUnit;
+  function hasSponsoredLink(unit) {
+    if (knownSponsoredIds.size === 0) return false;
+    const anchors = unit.querySelectorAll('a[href]');
+    for (let i = 0; i < anchors.length && i < 24; i++) {
+      const ids = (anchors[i].getAttribute('href') || '').match(/\d{6,}/g);
+      if (ids?.some((id) => knownSponsoredIds.has(id))) return true;
+    }
+    return false;
+  }
+
+  const countedUnits = new WeakSet();
+  const hydratingUnits = new Map();
+
+  function countHiddenUnit(unit) {
+    if (countedUnits.has(unit) || !isUnitHiddenBySettings(unit)) return;
+    const type = unit.getAttribute('data-bf-hidden');
+    if (!type) return;
+    countedUnits.add(unit);
+    blockedCount++;
+    queueStats();
+  }
+
+  function markHiddenUnit(unit, type) {
+    unit.setAttribute('data-bf-hidden', type);
+    unit.dataset.bfChecked = 'done';
+    finishHydratingUnit(unit);
+    countHiddenUnit(unit);
+  }
+
+  function finishHydratingUnit(unit) {
+    const watch = hydratingUnits.get(unit);
+    if (!watch) return;
+    watch.observer.disconnect();
+    clearTimeout(watch.timer);
+    hydratingUnits.delete(unit);
+  }
+
+  function processPostUnit(unit) {
     if (unit.dataset.bfChecked === 'done') return;
 
     if (isStoriesOrComposerNode(unit)) {
@@ -1518,113 +1608,66 @@
         unit.setAttribute('data-bf-stories-box', '1');
       }
       unit.dataset.bfChecked = 'done';
-      scheduleMasonryLayout(false);
+      finishHydratingUnit(unit);
       return;
     }
 
     unit.setAttribute('data-bf-feed-item', '1');
 
     if (cfg.blockAutoplay) {
-      unit.querySelectorAll('video:not([data-bf-vid-init])').forEach((v) => {
-        v.dataset.bfVidInit = '1';
-        if (v.dataset.bfAllowed !== '1') {
-          v.preload = 'none';
-          v.autoplay = false;
-        }
-      });
+      unit.querySelectorAll('video').forEach(limitVideoPreload);
     }
 
-    const onHome = isHomeFeedPage();
-    const verdict = inspectDomAdSignals(unit, onHome) || inspectReactPropsDeep(unit);
-
-    if (verdict === 'ad') {
-      unit.setAttribute('data-bf-hidden', 'ad');
-      unit.dataset.bfChecked = 'done';
-      blockedCount++;
-      scheduleMasonryLayout(false);
-      pushRouteAndStats();
-      return;
-    }
-    if (verdict === 'suggested' && onHome) {
-      unit.setAttribute('data-bf-hidden', 'suggested');
-      unit.dataset.bfChecked = 'done';
-      blockedCount++;
-      scheduleMasonryLayout(false);
-      pushRouteAndStats();
-      return;
-    }
-    if (verdict === 'reels' && onHome) {
-      unit.setAttribute('data-bf-hidden', 'reels');
-      unit.dataset.bfChecked = 'done';
-      blockedCount++;
-      scheduleMasonryLayout(false);
-      pushRouteAndStats();
+    const verdict = inspectDomAdSignals(unit, true) || inspectReactPropsDeep(unit);
+    if (verdict) {
+      markHiddenUnit(unit, verdict);
       return;
     }
 
     const textLen = (unit.textContent || '').trim().length;
     if (textLen > 45) {
       unit.dataset.bfChecked = 'done';
-    } else if (!unit.dataset.bfHydrateObs) {
-      unit.dataset.bfHydrateObs = '1';
-      let tries = 0;
-      const obs = new MutationObserver(() => {
-        tries++;
-        processPostUnit(unit);
-        scheduleMasonryLayout(false);
-        if (unit.dataset.bfChecked === 'done' || tries >= 5) obs.disconnect();
-      });
-      obs.observe(unit, { childList: true, subtree: true });
-      setTimeout(() => obs.disconnect(), 6000);
+      finishHydratingUnit(unit);
+    } else if (!hydratingUnits.has(unit)) {
+      const observer = new MutationObserver(() => queuePostUnit(unit));
+      observer.observe(unit, { childList: true, subtree: true, characterData: true });
+      const timer = setTimeout(() => finishHydratingUnit(unit), 12000);
+      hydratingUnits.set(unit, { observer, timer });
     }
-
-    scheduleMasonryLayout(false);
   }
 
-  function sweepStandaloneReelsAndAds() {
-    const main = document.querySelector('[role="main"]');
+  function sweepStandaloneReelsAndAds(main) {
     if (!main) return;
 
-    if (isHomeFeedPage()) {
-      const reelLinks = main.querySelectorAll('a[href*="/reel/"]:not([data-bf-reel-seen])');
-      reelLinks.forEach((a) => {
-        a.dataset.bfReelSeen = '1';
-        let box = a.parentElement;
-        let depth = 0;
-        while (box && box !== main && depth++ < 14) {
-          if (
-            box.parentElement?.getAttribute('data-bf-feed-list') === '1' ||
-            box.getAttribute('data-bf-top-bar') === '1'
-          ) {
-            if (isReelsTrayNode(box) && !box.hasAttribute('data-bf-hidden')) {
-              box.setAttribute('data-bf-hidden', 'reels');
-              blockedCount++;
-              scheduleMasonryLayout(false);
-              pushRouteAndStats();
-            }
-            break;
+    const reelLinks = main.querySelectorAll('a[href*="/reel/"]:not([data-bf-reel-seen])');
+    reelLinks.forEach((a) => {
+      if (watchedFeedEl?.contains(a)) return;
+      let box = a.parentElement;
+      let depth = 0;
+      while (box && box !== main && depth++ < 14) {
+        if (box.getAttribute('data-bf-top-bar') === '1') {
+          if (!box.hasAttribute('data-bf-hidden') && isReelsTrayNode(box)) {
+            markHiddenUnit(box, 'reels');
           }
-          box = box.parentElement;
+          a.dataset.bfReelSeen = '1';
+          break;
         }
-      });
-    }
+        box = box.parentElement;
+      }
+    });
 
     main
       .querySelectorAll(
         '[data-ad-rendering-role^="cta"]:not([data-bf-cta-seen]), [data-ad-rendering-role="sponsored_content"]:not([data-bf-cta-seen])'
       )
       .forEach((node) => {
-        node.dataset.bfCtaSeen = '1';
+        if (watchedFeedEl?.contains(node)) return;
         const outer =
           node.closest('[data-bf-feed-list="1"] > *, div[data-virtualized], div[aria-posinset]') ||
           node.closest('[role="article"]');
-        if (outer && !outer.hasAttribute('data-bf-hidden')) {
-          outer.setAttribute('data-bf-hidden', 'ad');
-          outer.dataset.bfChecked = 'done';
-          blockedCount++;
-          scheduleMasonryLayout(false);
-          pushRouteAndStats();
-        }
+        if (!outer) return;
+        node.dataset.bfCtaSeen = '1';
+        if (!outer.hasAttribute('data-bf-hidden')) markHiddenUnit(outer, 'ad');
       });
   }
 
@@ -1632,8 +1675,7 @@
   let cachedAvatarUrl = null;
   let cachedUserName = null;
 
-  function parseBadgeNumber(selector) {
-    const banner = document.querySelector('div[role="banner"]');
+  function parseBadgeNumber(banner, selector) {
     if (!banner) return 0;
     const nodes = banner.querySelectorAll(selector);
     for (const el of nodes) {
@@ -1649,8 +1691,10 @@
     return 0;
   }
 
-  function scrapeUserAndBadges() {
-    if (isAuthScreen()) {
+  function scrapeUserAndBadges(auth) {
+    if (auth) {
+      cachedAvatarUrl = null;
+      cachedUserName = null;
       return { unreadMsgs: 0, unreadNotifs: 0, avatarUrl: null, userName: null };
     }
 
@@ -1689,119 +1733,204 @@
     }
 
     return {
-      unreadMsgs: parseBadgeNumber('[aria-label*="Messenger" i]'),
-      unreadNotifs: parseBadgeNumber('[aria-label*="Notifications" i]'),
+      unreadMsgs: parseBadgeNumber(banner, '[aria-label*="Messenger" i]'),
+      unreadNotifs: parseBadgeNumber(banner, '[aria-label*="Notifications" i]'),
       avatarUrl: cachedAvatarUrl,
       userName: cachedUserName,
     };
   }
 
-  let scanQueued = false;
+  const pendingPosts = new Set();
+  let postTimer = 0;
+  let rescanFeedOnShow = false;
+  let sponsoredIdsDirty = false;
+
+  function queuePostUnit(unit) {
+    if (document.hidden) {
+      rescanFeedOnShow = true;
+      return;
+    }
+    pendingPosts.add(unit);
+    if (!postTimer) postTimer = setTimeout(flushPostUnits, 100);
+  }
+
+  function flushPostUnits() {
+    postTimer = 0;
+    if (document.hidden || !watchedFeedEl?.isConnected) return;
+    for (const unit of pendingPosts) {
+      if (unit.parentElement === watchedFeedEl) processPostUnit(unit);
+    }
+    pendingPosts.clear();
+    scheduleMasonryLayout(false);
+  }
+
+  function detachFeed() {
+    if (!watchedFeedEl) return;
+    feedListObserver?.disconnect();
+    feedListObserver = null;
+    teardownMasonry(watchedFeedEl);
+    for (const unit of hydratingUnits.keys()) finishHydratingUnit(unit);
+    pendingPosts.clear();
+    watchedFeedEl = null;
+    rescanFeedOnShow = false;
+  }
+
+  function observeFeed(feedEl) {
+    watchedFeedEl = feedEl;
+    feedListObserver = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const removed of mutation.removedNodes) {
+          if (removed.nodeType !== 1 || removed.parentElement === feedEl) continue;
+          pendingPosts.delete(removed);
+          finishHydratingUnit(removed);
+          if (observedMasonryItems.delete(removed)) itemResizeObserver?.unobserve(removed);
+          clearMasonryItem(removed);
+        }
+        for (const added of mutation.addedNodes) {
+          if (added.nodeType === 1 && added.parentElement === feedEl) queuePostUnit(added);
+        }
+      }
+      scheduleMasonryLayout(false);
+    });
+    feedListObserver.observe(feedEl, { childList: true });
+    for (const unit of feedEl.children) queuePostUnit(unit);
+  }
+
+  let scanTimer = 0;
+  let lastUrl = '';
+  let lastAuth = null;
+  const structureObserver = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      if ([...mutation.addedNodes, ...mutation.removedNodes].some((node) =>
+        node.nodeType === 1 && !node.id.startsWith('bf-')
+      )) {
+        scheduleScan();
+        break;
+      }
+    }
+  });
+
   function scheduleScan() {
-    if (scanQueued) return;
-    scanQueued = true;
-    setTimeout(() => {
-      scanQueued = false;
-      locateAndScanFeed();
+    if (!booted || document.hidden || scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = 0;
+      refreshPage();
     }, 180);
   }
 
-  function locateAndScanFeed() {
+  function refreshPage() {
+    if (document.hidden) return;
+    const auth = isAuthScreen();
+    const routeChanged = location.href !== lastUrl || auth !== lastAuth;
+    lastAuth = auth;
+    lastUrl = location.href;
     injectStyles();
-    syncDataAttributes();
+    if (routeChanged || !document.documentElement.hasAttribute('data-bf-shell')) syncDataAttributes(auth);
     syncViewerCloseOverlay();
-    syncAuthPersonalization();
-    enforceEdgeToEdgeLayout();
+    syncAuthPersonalization(auth);
+    enforceEdgeToEdgeLayout(auth);
 
-    if (!isHomeFeedPage()) {
-      if (watchedFeedEl) teardownMasonry(watchedFeedEl);
-      return;
-    }
-
-    const feedEl = locateFeedListContainer();
-    if (feedEl) {
-      tagFeedAndTopBars(feedEl);
-      if (feedEl !== watchedFeedEl) {
-        if (feedListObserver) feedListObserver.disconnect();
-        watchedFeedEl = feedEl;
-        feedListObserver = new MutationObserver((mutations) => {
-          for (const m of mutations) {
-            for (const added of m.addedNodes) {
-              if (added.nodeType === 1) processPostUnit(added);
-            }
+    const main = document.querySelector('[role="main"]');
+    if (!isHomeFeedPage(auth) || !main?.contains(watchedFeedEl)) detachFeed();
+    if (isHomeFeedPage(auth)) {
+      const feedEl = watchedFeedEl || locateFeedListContainer(main);
+      if (feedEl) {
+        tagFeedAndTopBars(feedEl, main);
+        if (!watchedFeedEl) observeFeed(feedEl);
+        if (rescanFeedOnShow) {
+          rescanFeedOnShow = false;
+          for (const unit of feedEl.children) queuePostUnit(unit);
+        }
+        if (sponsoredIdsDirty) {
+          sponsoredIdsDirty = false;
+          for (const unit of feedEl.children) {
+            if (!unit.hasAttribute('data-bf-hidden') && hasSponsoredLink(unit)) markHiddenUnit(unit, 'ad');
           }
-          scheduleMasonryLayout(false);
-        });
-        feedListObserver.observe(feedEl, { childList: true, subtree: false });
+        }
+        if (pendingPosts.size && !postTimer) postTimer = setTimeout(flushPostUnits, 100);
+        scheduleMasonryLayout(false);
       }
-      Array.from(feedEl.children).forEach(processPostUnit);
-      scheduleMasonryLayout(false);
+      sweepStandaloneReelsAndAds(main);
     }
 
-    sweepStandaloneReelsAndAds();
+    // Track only structural replacements around the feed or page. Ordinary React mutations
+    // inside existing posts or Messenger conversations don't schedule a page-wide pass.
+    structureObserver.disconnect();
+    let ancestor = watchedFeedEl?.parentElement || main || document.querySelector('[id^="mount_"]') || document.body;
+    while (ancestor && ancestor !== document.documentElement) {
+      structureObserver.observe(ancestor, { childList: true });
+      ancestor = ancestor.parentElement;
+    }
+    if (routeChanged) pushRouteAndStats(auth);
   }
 
-  function pushRouteAndStats() {
-    const auth = isAuthScreen();
+  let statsTimer = 0;
+  let lastReportedStats = '';
+  let lastReportAt = 0;
+
+  function queueStats() {
+    if (document.hidden || statsTimer) return;
+    statsTimer = setTimeout(() => {
+      statsTimer = 0;
+      if (!document.hidden) pushRouteAndStats();
+    }, 180);
+  }
+
+  function pushRouteAndStats(auth = isAuthScreen(), force = false) {
     const htmlCls = document.documentElement?.className || '';
     const isLight = !auth && htmlCls.includes('__fb-light-mode');
-    const meta = scrapeUserAndBadges();
-
-    invoke('report_stats', {
+    const payload = {
       adsBlocked: blockedCount,
-      routeKey: currentRouteKey(),
+      routeKey: currentRouteKey(auth),
       isLight,
       isAuth: auth,
-      unreadMsgs: meta.unreadMsgs,
-      unreadNotifs: meta.unreadNotifs,
-      avatarUrl: meta.avatarUrl,
-      userName: meta.userName,
-    })?.catch(() => {});
+      ...scrapeUserAndBadges(auth),
+    };
+    const signature = JSON.stringify(payload);
+    const now = Date.now();
+    if (!force && signature === lastReportedStats && now - lastReportAt < 15000) return;
+    const report = invoke('report_stats', payload);
+    if (!report) return;
+    lastReportedStats = signature;
+    lastReportAt = now;
+    report.catch(() => {
+      if (signature === lastReportedStats) lastReportedStats = '';
+    });
   }
 
   // ── 11. Calm Periodic Lifecycle ────────────────────────────────────────────
-  let lastUrl = location.href;
-  let lastAuth = null;
   let tick = 0;
 
   function heartbeat() {
     if (document.hidden) return;
-    if (!document.getElementById('bf-content-style')) injectStyles();
-
-    const authNow = isAuthScreen();
-    if (location.href !== lastUrl || authNow !== lastAuth) {
-      lastUrl = location.href;
-      lastAuth = authNow;
-      watchedFeedEl = null;
-      syncDataAttributes();
-      syncViewerCloseOverlay();
-      syncAuthPersonalization();
-      enforceEdgeToEdgeLayout();
-      pushRouteAndStats();
-    } else if (!document.documentElement.hasAttribute('data-bf-shell')) {
-      syncDataAttributes();
+    if (location.href !== lastUrl || (isHomeFeedPage(lastAuth) && !watchedFeedEl?.isConnected)) {
+      scheduleScan();
     }
-
-    locateAndScanFeed();
-
     if (++tick % 3 === 0) {
-      pushRouteAndStats();
+      const auth = isAuthScreen();
+      if (auth !== lastAuth || !document.getElementById('bf-content-style')) scheduleScan();
+      else if (lastUrl === location.href) pushRouteAndStats(auth, tick === 3);
     }
-
-    document.querySelectorAll('video').forEach((v) => {
-      if (v.paused) return;
-      const r = v.getBoundingClientRect();
-      if (r.bottom < -700 || r.top > window.innerHeight + 700) {
-        try { v.pause(); } catch {}
+    if (lastClickedArea && Date.now() - lastUserGestureAt >= 1600) lastClickedArea = null;
+    for (const video of playingVideos) {
+      if (video.paused || !video.isConnected) {
+        playingVideos.delete(video);
+        continue;
       }
-    });
+      if (watchedFeedEl?.contains(video) && document.pictureInPictureElement !== video) {
+        const rect = video.getBoundingClientRect();
+        if (rect.bottom < -700 || rect.top > window.innerHeight + 700) video.pause();
+      }
+    }
   }
 
   function boot() {
-    injectStyles();
-    syncDataAttributes();
-    locateAndScanFeed();
-    pushRouteAndStats();
+    booted = true;
+    refreshPage();
+    window.navigation?.addEventListener('currententrychange', scheduleScan);
+    window.addEventListener('popstate', scheduleScan);
+    window.addEventListener('hashchange', scheduleScan);
+    document.addEventListener('visibilitychange', scheduleScan);
     setInterval(heartbeat, 750);
   }
 
