@@ -54,7 +54,7 @@
   }
 
   // Let Facebook load normally if the main enhancement script fails to initialize.
-  const timeout = setTimeout(finish, 8000);
+  const timeout = setTimeout(finish, 4500);
   window.__bfFinishLoading = () => {
     const root = document.documentElement;
     if (root?.hasAttribute('data-bf-shell') && document.getElementById('bf-content-style')) {

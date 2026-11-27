@@ -1,11 +1,11 @@
 pub mod settings;
 
 use settings::{
-    load_early, profile_webview_dir, save_early, wipe_profile, AccountProfile,
-    BetterFacebookSettings,
+    ensure_e2ee_migrated, load_early, profile_webview_dir, repair_e2ee_storage, save_early,
+    wipe_profile, AccountProfile, BetterFacebookSettings,
 };
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     Mutex,
 };
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -42,6 +42,9 @@ static IS_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
 static IS_AUTH_SCREEN: AtomicBool = AtomicBool::new(false);
 static IS_LIGHT: AtomicBool = AtomicBool::new(false);
+static WEBVIEW_BROWSER_PID: AtomicU32 = AtomicU32::new(0);
+#[cfg(target_os = "windows")]
+static INSTANCE_MUTEX_HANDLE: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "windows")]
 static BLOCK_ADS: AtomicBool = AtomicBool::new(true);
 static ADS_BLOCKED_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -85,27 +88,74 @@ fn is_internal_facebook_host(host: &str) -> bool {
         || h.ends_with(".meta.com")
         || h == "fbsbx.com"
         || h.ends_with(".fbsbx.com")
-        || h == "instagram.com"
-        || h.ends_with(".instagram.com")
-        || h == "whatsapp.com"
-        || h.ends_with(".whatsapp.com")
 }
 
-fn is_messenger_context(url: &Url) -> bool {
-    if url.scheme() != "https" {
-        return false;
+fn is_facebook_web_host(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "facebook.com" | "www.facebook.com" | "web.facebook.com"
+    )
+}
+
+fn desktop_edge_user_agent() -> String {
+    let mut best_ver: Option<[u32; 4]> = None;
+    #[cfg(target_os = "windows")]
+    {
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        for key in ["ProgramFiles(x86)", "ProgramFiles"] {
+            if let Some(base) = std::env::var_os(key) {
+                dirs.push(
+                    std::path::PathBuf::from(base)
+                        .join("Microsoft")
+                        .join("EdgeWebView")
+                        .join("Application"),
+                );
+            }
+        }
+        let fallback_dir =
+            std::path::PathBuf::from(r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application");
+        if !dirs.contains(&fallback_dir) {
+            dirs.push(fallback_dir);
+        }
+
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(s) = name.to_str() else {
+                    continue;
+                };
+                if !s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                let mut parts = [0u32; 4];
+                let mut count = 0usize;
+                let mut valid = true;
+                for seg in s.split('.') {
+                    if count >= 4 {
+                        valid = false;
+                        break;
+                    }
+                    let Ok(num) = seg.parse::<u32>() else {
+                        valid = false;
+                        break;
+                    };
+                    parts[count] = num;
+                    count += 1;
+                }
+                if valid && count >= 1 && parts[0] >= 100 && best_ver.map_or(true, |cur| parts > cur)
+                {
+                    best_ver = Some(parts);
+                }
+            }
+        }
     }
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host == "messenger.com" || host.ends_with(".messenger.com") {
-        return true;
-    }
-    (host == "facebook.com" || host.ends_with(".facebook.com"))
-        && matches!(
-            url.path().split('/').nth(1),
-            Some("messages" | "secure_storage")
-        )
+    let major = best_ver.map_or(146, |v| v[0]);
+    format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0"
+    )
 }
 
 fn unwrap_and_clean_url(raw: &Url) -> Url {
@@ -225,12 +275,14 @@ fn relayout_webviews(app: &AppHandle) {
     }
 
     if let Some(fb) = app.get_webview("fb") {
+        let _ = fb.show();
         if overlay_open {
-            let _ = fb.hide();
+            // Park off-screen while keeping WebView2 visible so Messenger E2EE workers never throttle.
+            let width = phys.width.saturating_sub(sidebar_phys).max(320);
+            let _ = fb.set_bounds(bounds(phys.width, width));
         } else {
             let left = if auth_screen { 0 } else { sidebar_phys };
             let _ = fb.set_bounds(bounds(left, phys.width - left));
-            let _ = fb.show();
         }
     }
 }
@@ -243,7 +295,7 @@ fn wait_for_previous_pid(pid: u32) {
     };
     unsafe {
         if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            let _ = WaitForSingleObject(handle, 3000);
+            let _ = WaitForSingleObject(handle, 4500);
             let _ = CloseHandle(handle);
         }
     }
@@ -345,6 +397,10 @@ fn configure_webview2_native_ux(webview: &Webview) {
         let Ok(core) = controller.CoreWebView2() else {
             return;
         };
+        let mut pid = 0u32;
+        if core.BrowserProcessId(&mut pid).is_ok() && pid != 0 {
+            WEBVIEW_BROWSER_PID.store(pid, Ordering::Relaxed);
+        }
         if let Ok(settings) = core.Settings() {
             let _ = settings.SetIsStatusBarEnabled(false);
             let _ = settings.SetAreDevToolsEnabled(false);
@@ -439,47 +495,6 @@ fn install_webview2_network_blocker(webview: &Webview) {
 #[cfg(not(target_os = "windows"))]
 fn install_webview2_network_blocker(_webview: &Webview) {}
 
-#[cfg(target_os = "windows")]
-fn set_fb_suspended(app: &AppHandle, suspend: bool) {
-    use webview2_com::{
-        Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler,
-    };
-    use windows::core::Interface;
-
-    if IS_SUSPENDED.swap(suspend, Ordering::SeqCst) == suspend {
-        return;
-    }
-
-    if let Some(fb) = app.get_webview("fb") {
-        if suspend {
-            let _ = fb.eval("window.__bfOnSuspend?.();");
-        }
-        let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
-        let _ = fb.with_webview(move |wv| unsafe {
-            let controller = wv.controller();
-            if suspend {
-                let _ = controller.SetIsVisible(false);
-                if let Ok(core) = controller.CoreWebView2() {
-                    if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
-                        let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-                        let _ = core3.TrySuspend(&handler);
-                    }
-                }
-            } else {
-                if let Ok(core) = controller.CoreWebView2() {
-                    if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
-                        let _ = core3.Resume();
-                    }
-                }
-                if !overlay_open {
-                    let _ = controller.SetIsVisible(true);
-                }
-            }
-        });
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
 fn set_fb_suspended(app: &AppHandle, suspend: bool) {
     if IS_SUSPENDED.swap(suspend, Ordering::SeqCst) == suspend {
         return;
@@ -501,13 +516,71 @@ fn restore_and_focus_main(app: &AppHandle) {
     relayout_webviews(app);
 }
 
+#[cfg(target_os = "windows")]
+enum SingleInstanceOutcome {
+    Primary(Option<usize>),
+    SecondarySignaled,
+}
+
+#[cfg(target_os = "windows")]
+fn acquire_single_instance() -> SingleInstanceOutcome {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent};
+
+    unsafe {
+        let event_name = HSTRING::from("Local\\ComMaruBetterFacebookActivate");
+        let activate_event = CreateEventW(None, false, false, &event_name).ok();
+
+        let mutex_name = HSTRING::from("Local\\ComMaruBetterFacebookInstance");
+        let Ok(mutex_handle) = CreateMutexW(None, false, &mutex_name) else {
+            if let Some(ev) = activate_event {
+                let _ = CloseHandle(ev);
+            }
+            return SingleInstanceOutcome::Primary(None);
+        };
+
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Some(ev) = activate_event {
+                let _ = SetEvent(ev);
+                let _ = CloseHandle(ev);
+            }
+            let _ = CloseHandle(mutex_handle);
+            return SingleInstanceOutcome::SecondarySignaled;
+        }
+
+        INSTANCE_MUTEX_HANDLE.store(mutex_handle.0 as usize, Ordering::SeqCst);
+        SingleInstanceOutcome::Primary(activate_event.map(|ev| ev.0 as usize))
+    }
+}
+
+fn release_single_instance() {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = INSTANCE_MUTEX_HANDLE.swap(0, Ordering::SeqCst);
+        if raw != 0 {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(raw as *mut std::ffi::c_void),
+                );
+            }
+        }
+    }
+}
+
 fn restart_app(app: &AppHandle, args: &[&str]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let my_pid = std::process::id().to_string();
+    let webview_pid = WEBVIEW_BROWSER_PID.load(Ordering::Relaxed);
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--wait-pid").arg(my_pid).args(args);
+    cmd.arg("--wait-pid").arg(my_pid);
+    if webview_pid != 0 {
+        cmd.arg("--wait-webview-pid").arg(webview_pid.to_string());
+    }
+    cmd.args(args);
     cmd.spawn().map_err(|e| e.to_string())?;
     QUITTING.store(true, Ordering::SeqCst);
+    release_single_instance();
     app.exit(0);
     Ok(())
 }
@@ -520,38 +593,6 @@ fn restart_into_profile(app: &AppHandle, wipe_profile_id: Option<&str>) -> Resul
 }
 
 fn restart_messenger(app: &AppHandle) {
-    #[cfg(target_os = "windows")]
-    if let Some(fb) = app.get_webview("fb") {
-        let app = app.clone();
-        if fb
-            .with_webview(move |wv| {
-                let mut browser_pid = 0;
-                unsafe {
-                    if let Ok(core) = wv.controller().CoreWebView2() {
-                        let _ = core.BrowserProcessId(&mut browser_pid);
-                    }
-                }
-                let result = if browser_pid == 0 {
-                    restart_app(&app, &["--messenger"])
-                } else {
-                    restart_app(
-                        &app,
-                        &[
-                            "--messenger",
-                            "--wait-webview-pid",
-                            &browser_pid.to_string(),
-                        ],
-                    )
-                };
-                if let Err(error) = result {
-                    eprintln!("Could not restart Messenger: {error}");
-                }
-            })
-            .is_ok()
-        {
-            return;
-        }
-    }
     if let Err(error) = restart_app(app, &["--messenger"]) {
         eprintln!("Could not restart Messenger: {error}");
     }
@@ -628,13 +669,23 @@ fn close_overlay(app: &AppHandle) {
 
 #[tauri::command]
 fn navigate_fb(app: AppHandle, url: String) -> Result<(), String> {
-    let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
+    let mut parsed = Url::parse(&url).map_err(|e| e.to_string())?;
     if !is_allowed_in_app_url(&parsed) {
         open_in_default_browser(&app, &parsed);
         return Ok(());
     }
     close_overlay(&app);
     if let Some(fb) = app.get_webview("fb") {
+        if let Ok(cur_url) = fb.url() {
+            if let (Some(cur_host), Some(target_host)) = (cur_url.host_str(), parsed.host_str()) {
+                if is_facebook_web_host(cur_host)
+                    && is_facebook_web_host(target_host)
+                    && !cur_host.eq_ignore_ascii_case(target_host)
+                {
+                    let _ = parsed.set_host(Some(cur_host));
+                }
+            }
+        }
         if let Ok(escaped) = serde_json::to_string(parsed.as_str()) {
             let _ = fb.eval(&format!(
                 "if (window.__bfSpaNavigate) {{ window.__bfSpaNavigate({escaped}); }} else {{ window.location.href = {escaped}; }}"
@@ -895,8 +946,19 @@ fn trim_memory(app: AppHandle) {
 }
 
 #[tauri::command]
+fn repair_messenger_e2ee(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let active_id = state
+        .settings
+        .lock()
+        .map(|g| g.active_account_id.clone())
+        .map_err(|_| "Failed to lock settings".to_string())?;
+    restart_app(&app, &["--repair-e2ee", &active_id, "--messenger"])
+}
+
+#[tauri::command]
 fn quit_app(app: AppHandle) {
     QUITTING.store(true, Ordering::SeqCst);
+    release_single_instance();
     app.exit(0);
 }
 
@@ -922,6 +984,12 @@ pub fn run() {
         wait_for_previous_pid(pid);
     }
 
+    #[cfg(target_os = "windows")]
+    let activate_event_raw = match acquire_single_instance() {
+        SingleInstanceOutcome::Primary(ev) => ev,
+        SingleInstanceOutcome::SecondarySignaled => return,
+    };
+
     if let Some(idx) = args.iter().position(|a| a == "--wipe-profile") {
         if let Some(wipe_id) = args.get(idx + 1) {
             if let Err(error) = wipe_profile(wipe_id) {
@@ -930,7 +998,16 @@ pub fn run() {
         }
     }
 
+    if let Some(idx) = args.iter().position(|a| a == "--repair-e2ee") {
+        if let Some(repair_id) = args.get(idx + 1) {
+            if let Err(error) = repair_e2ee_storage(repair_id) {
+                eprintln!("Could not repair Messenger encrypted storage: {error}");
+            }
+        }
+    }
+
     let initial_settings = load_early();
+    ensure_e2ee_migrated(&initial_settings.active_account_id);
     #[cfg(target_os = "windows")]
     BLOCK_ADS.store(initial_settings.block_ads, Ordering::Relaxed);
     let active_profile_dir = profile_webview_dir(&initial_settings.active_account_id);
@@ -951,6 +1028,7 @@ pub fn run() {
     } else {
         FACEBOOK_HOME_URL
     };
+    let fb_user_agent = desktop_edge_user_agent();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -968,6 +1046,7 @@ pub fn run() {
             switch_account,
             remove_account,
             logout_current_fb,
+            repair_messenger_e2ee,
             open_external_url,
             toggle_main_fullscreen,
             trim_memory,
@@ -977,6 +1056,28 @@ pub fn run() {
             app.manage(AppState {
                 settings: Mutex::new(initial_settings.clone()),
             });
+
+            #[cfg(target_os = "windows")]
+            if let Some(raw_event) = activate_event_raw {
+                let app_for_activate = app.handle().clone();
+                std::thread::spawn(move || {
+                    use windows::Win32::Foundation::HANDLE;
+                    use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+                    let handle = HANDLE(raw_event as *mut std::ffi::c_void);
+                    loop {
+                        unsafe {
+                            let _ = WaitForSingleObject(handle, INFINITE);
+                        }
+                        if QUITTING.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let app_for_ui = app_for_activate.clone();
+                        let _ = app_for_activate.run_on_main_thread(move || {
+                            restore_and_focus_main(&app_for_ui);
+                        });
+                    }
+                });
+            }
 
             if let Some(icon) = app.default_window_icon().cloned() {
                 let show_item =
@@ -997,6 +1098,13 @@ pub fn run() {
                     true,
                     None::<&str>,
                 )?;
+                let repair_e2ee_item = MenuItem::with_id(
+                    app,
+                    "repair_e2ee",
+                    "Repair Encrypted Chats",
+                    true,
+                    None::<&str>,
+                )?;
                 let ram_item =
                     MenuItem::with_id(app, "trim_ram", "Free Up Memory", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
@@ -1009,6 +1117,7 @@ pub fn run() {
                         &settings_item,
                         &messenger_item,
                         &restart_messenger_item,
+                        &repair_e2ee_item,
                         &ram_item,
                         &sep,
                         &quit_item,
@@ -1034,11 +1143,20 @@ pub fn run() {
                             let _ = navigate_fb(app.clone(), MESSENGER_URL.to_string());
                         }
                         "restart_messenger" => restart_messenger(app),
+                        "repair_e2ee" => {
+                            let active_id = current_settings(app).active_account_id;
+                            if let Err(error) =
+                                restart_app(app, &["--repair-e2ee", &active_id, "--messenger"])
+                            {
+                                eprintln!("Could not repair encrypted chats: {error}");
+                            }
+                        }
                         "trim_ram" => {
                             trim_memory(app.clone());
                         }
                         "quit" => {
                             QUITTING.store(true, Ordering::SeqCst);
+                            release_single_instance();
                             app.exit(0);
                         }
                         _ => {}
@@ -1101,6 +1219,7 @@ pub fn run() {
             let app_for_load = app.handle().clone();
 
             let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
+                .user_agent(&fb_user_agent)
                 .background_color(Color(24, 25, 26, 255))
                 .initialization_script(build_inject_bundle(&initial_settings))
                 .on_navigation(move |target| {
@@ -1117,26 +1236,33 @@ pub fn run() {
                         open_in_default_browser(&app_for_new_win, &target);
                         return NewWindowResponse::Deny;
                     }
-                    let path_lower = target.path().to_ascii_lowercase();
-                    let is_popup = path_lower.contains("call")
-                        || path_lower.contains("rtc")
-                        || path_lower.contains("oauth")
-                        || path_lower.contains("login")
-                        || path_lower.contains("checkpoint")
-                        || features.size().is_some();
-
-                    if target.as_str() != "about:blank" && !is_popup {
-                        if let Some(fb) = app_for_new_win.get_webview("fb") {
-                            // Messenger account flows can use unsized popups and communicate
-                            // through the WindowProxy returned to their opener.
-                            if fb.url().is_ok_and(|url| is_messenger_context(&url)) {
-                                return NewWindowResponse::Allow;
-                            }
-                            let _ = fb.navigate(target);
-                        }
-                        return NewWindowResponse::Deny;
+                    if target.as_str() == "about:blank" || features.size().is_some() {
+                        return NewWindowResponse::Allow;
                     }
-                    NewWindowResponse::Allow
+                    let path_lower = target.path().to_ascii_lowercase();
+                    let host_lower = target.host_str().unwrap_or("").to_ascii_lowercase();
+                    let is_popup_route = [
+                        "call",
+                        "rtc",
+                        "oauth",
+                        "login",
+                        "checkpoint",
+                        "secure_storage",
+                        "e2ee",
+                        "consent",
+                        "accountscenter",
+                        "auth",
+                        "recover",
+                        "two_step",
+                    ]
+                    .iter()
+                    .any(|kw| path_lower.contains(kw) || host_lower.contains(kw));
+
+                    if is_popup_route {
+                        return NewWindowResponse::Allow;
+                    }
+                    let _ = navigate_fb(app_for_new_win.clone(), target.to_string());
+                    NewWindowResponse::Deny
                 })
                 .on_page_load(move |webview, payload| {
                     if payload.event() == PageLoadEvent::Finished
@@ -1177,6 +1303,9 @@ pub fn run() {
                             let _ = w.hide();
                         }
                         set_fb_suspended(&app_for_events, true);
+                    } else {
+                        QUITTING.store(true, Ordering::SeqCst);
+                        release_single_instance();
                     }
                 }
                 WindowEvent::Resized(_) => {

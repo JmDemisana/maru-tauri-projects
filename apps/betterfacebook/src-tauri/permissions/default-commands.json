@@ -19,6 +19,7 @@
           "switch_account",
           "remove_account",
           "logout_current_fb",
+          "repair_messenger_e2ee",
           "open_external_url",
           "toggle_main_fullscreen",
           "trim_memory",
@@ -35,6 +36,7 @@
           "get_settings",
           "set_overlay_open",
           "report_stats",
+          "repair_messenger_e2ee",
           "open_external_url",
           "toggle_main_fullscreen"
         ],

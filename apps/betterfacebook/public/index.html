@@ -849,6 +849,14 @@
               </div>
               <span class="ios-switch"><input type="checkbox" data-cfg="closeToTray" /><span class="ios-track"></span></span>
             </label>
+
+            <div class="ios-row" style="cursor:default">
+              <div>
+                <div class="ios-row-title">Repair Encrypted Chats</div>
+                <div class="ios-row-sub">Fix personal chats stuck loading and re-ask for your PIN (keeps you signed in)</div>
+              </div>
+              <button class="pill-action" id="btn-repair-e2ee" type="button">Repair</button>
+            </div>
           </div>
         </div>
 
@@ -1353,6 +1361,10 @@
         runAccountAction('add_account', { name }, 'Could not add an account.');
       });
 
+      document.getElementById('btn-repair-e2ee').onclick = () => {
+        runAccountAction('repair_messenger_e2ee', undefined, 'Could not repair encrypted chats.');
+      };
+
       logoutBtn.onclick = () => {
         if (accountActionPending) return;
         if (logoutTimer === null) {
@@ -1366,6 +1378,11 @@
       };
 
       document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === ',' && !e.repeat) {
+          e.preventDefault();
+          if (menuOpen) setMenuOpen(false);
+          else window.__shellOpenSettings();
+        }
         if (e.key === 'Escape' && menuOpen) setMenuOpen(false);
         if (e.altKey && e.key === 'ArrowLeft') invoke('fb_history_action', { action: 'back' });
         if (e.altKey && e.key === 'ArrowRight') invoke('fb_history_action', { action: 'forward' });

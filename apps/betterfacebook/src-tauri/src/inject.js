@@ -58,31 +58,65 @@
     });
   };
 
-  let navigationId = 0;
-  window.__bfSpaNavigate = (targetUrl) => {
-    const requestId = ++navigationId;
+  function isFacebookWebHost(host) {
+    return /^(?:www\.|web\.)?facebook\.com$/i.test(String(host || ''));
+  }
+
+  function normalizeFbUrl(targetUrl) {
     let parsed;
     try {
       parsed = new URL(targetUrl, location.origin);
     } catch {
+      return null;
+    }
+    if (isFacebookWebHost(location.hostname) && isFacebookWebHost(parsed.hostname)) {
+      parsed.hostname = location.hostname;
+    }
+    return parsed;
+  }
+
+  function normPath(pathname) {
+    return (pathname || '/').replace(/\/+$/, '') || '/';
+  }
+
+  let navigationId = 0;
+  window.__bfSpaNavigate = (targetUrl) => {
+    const requestId = ++navigationId;
+    const parsed = normalizeFbUrl(targetUrl);
+    if (!parsed) return;
+
+    const before = location.href;
+    const targetPath = normPath(parsed.pathname);
+    if (
+      parsed.origin === location.origin &&
+      targetPath === normPath(location.pathname) &&
+      parsed.search === location.search &&
+      parsed.hash === location.hash
+    ) {
+      if (isHomeFeedPage()) window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
-    const before = location.href;
-    if (parsed.href === before) return;
 
-    if (parsed.origin === location.origin && !parsed.search && !parsed.hash) {
-      const links = document.querySelectorAll('div[role="banner"] a[href]');
+    if (parsed.origin === location.origin && !parsed.hash) {
+      const links = document.querySelectorAll(
+        '[data-bf-masthead="1"] a[href], div[role="banner"] a[href], [role="navigation"] a[href]'
+      );
       for (const link of links) {
-        if (link.href !== parsed.href) continue;
+        const rawHref = link.getAttribute('href');
+        if (!rawHref || rawHref === '#' || link.hasAttribute('aria-haspopup')) continue;
+        const linkUrl = normalizeFbUrl(link.href || rawHref);
+        if (!linkUrl || linkUrl.origin !== location.origin) continue;
+        if (normPath(linkUrl.pathname) !== targetPath) continue;
+        if (parsed.search ? linkUrl.search !== parsed.search : linkUrl.search) continue;
         link.click();
         // The link may have rendered before Facebook attached its navigation handler.
         setTimeout(() => {
-          if (requestId === navigationId && location.href === before) location.href = parsed.href;
-        }, 500);
+          if (requestId === navigationId && location.href === before) location.assign(parsed.href);
+        }, 420);
         return;
       }
     }
-    location.href = parsed.href;
+    location.assign(parsed.href);
   };
 
   // ── 1. Passive GraphQL Ad Sniffer (Home Feed text responses only) ──────────
@@ -242,6 +276,11 @@
   document.addEventListener(
     'keydown',
     (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === ',' && !e.repeat) {
+        e.preventDefault();
+        invoke('set_overlay_open', { open: true })?.catch(() => {});
+        return;
+      }
       if (e.key === 'F11' && !e.repeat) {
         e.preventDefault();
         invoke('toggle_main_fullscreen')?.catch(() => {});
@@ -435,7 +474,9 @@
   document.addEventListener('mousedown', (e) => {
     if (ctxMenuEl && !ctxMenuEl.contains(e.target)) closeContextMenu();
   });
-  window.addEventListener('scroll', closeContextMenu, true);
+  window.addEventListener('scroll', () => {
+    if (ctxMenuEl) closeContextMenu();
+  }, { capture: true, passive: true });
   window.addEventListener('blur', closeContextMenu);
 
   // ── 4. Video Autoplay & Preload Blocker ────────────────────────────────────
@@ -493,9 +534,20 @@
   }
 
   function shouldBlockVideo(video) {
-    if (!cfg.blockAutoplay || video.srcObject || isStoriesViewer() || video.dataset.bfAllowed === '1') return false;
+    if (
+      !cfg.blockAutoplay ||
+      video.srcObject ||
+      isStoriesViewer() ||
+      isMessengerPage() ||
+      location.pathname.startsWith('/reel/') ||
+      location.pathname.startsWith('/videos/') ||
+      video.dataset.bfAllowed === '1' ||
+      video.closest('[role="dialog"]')
+    ) {
+      return false;
+    }
     const recentGesture = Date.now() - lastUserGestureAt < 1600;
-    if (recentGesture && (!lastClickedArea || lastClickedArea.contains(video) || video.closest('[role="dialog"]'))) {
+    if (recentGesture && (!lastClickedArea || lastClickedArea.contains(video))) {
       video.dataset.bfAllowed = '1';
       return false;
     }
@@ -612,7 +664,7 @@
         if (history.length > 1) {
           history.back();
         } else {
-          window.__bfSpaNavigate('https://www.facebook.com/');
+          window.__bfSpaNavigate(`${location.origin}/`);
         }
       }
     }, 160);
@@ -701,8 +753,9 @@
         --header-height: 0px !important;
       }
 
-      /* Keep Facebook top web navbar offscreen so SPA links & badge counters remain live */
-      html[data-bf-shell="1"] div[role="banner"] {
+      /* Keep Facebook's global top web navbar offscreen so SPA links & badge counters remain live,
+         while never hiding Messenger's inline E2EE PIN / Secure Storage restore banners */
+      html[data-bf-shell="1"] [data-bf-masthead="1"] {
         position: fixed !important;
         top: -220px !important;
         height: 0px !important;
@@ -778,8 +831,6 @@
         --header-height: 0px !important;
         margin: 0 !important;
         border-radius: 0 !important;
-        height: 100vh !important;
-        max-height: 100vh !important;
       }
       html[data-bf-messenger="1"] [data-bf-edge-structure="1"] {
         padding: 0 !important;
@@ -792,7 +843,56 @@
         border-left-color: rgba(0, 0, 0, 0.1) !important;
       }
 
+      #bf-e2ee-helper {
+        position: fixed;
+        top: 14px;
+        right: 16px;
+        z-index: 2147483644;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        max-width: calc(100vw - 32px);
+        padding: 9px 12px;
+        border-radius: 10px;
+        background: #242526;
+        color: #e4e6eb;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+        font: 500 13px 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
+      }
+      html.__fb-light-mode #bf-e2ee-helper {
+        background: #ffffff;
+        color: #050505;
+        border-color: rgba(0, 0, 0, 0.12);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+      }
+      #bf-e2ee-helper button.bf-e2ee-repair {
+        border: none;
+        border-radius: 7px;
+        padding: 6px 11px;
+        background: #0866ff;
+        color: #ffffff;
+        font: 600 12.5px inherit;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      #bf-e2ee-helper button.bf-e2ee-repair:hover { filter: brightness(1.08); }
+      #bf-e2ee-helper button.bf-e2ee-repair:disabled { opacity: 0.65; cursor: progress; }
+      #bf-e2ee-helper button.bf-e2ee-dismiss {
+        border: none;
+        background: transparent;
+        color: inherit;
+        opacity: 0.7;
+        font-size: 14px;
+        line-height: 1;
+        padding: 4px;
+        cursor: pointer;
+      }
+      #bf-e2ee-helper button.bf-e2ee-dismiss:hover { opacity: 1; }
+
       /* ── Multi-Column Masonry Feed (2 & 3 Columns) on Home ── */
+      html[data-bf-home="1"][data-bf-cols="2"] [role="main"],
+      html[data-bf-home="1"][data-bf-cols="3"] [role="main"],
       html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-anc="1"],
       html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-anc="1"] {
         width: 100% !important;
@@ -849,7 +949,114 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
-  // ── 6. Edge-to-Edge Layout Engine (Messenger & Full-Height Subpages) ───────
+  // ── 6. Edge-to-Edge Layout Engine, Masthead Scope & E2EE Stuck Helper ──────
+  const MODAL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+
+  function syncMastheadBanner(auth = isAuthScreen()) {
+    const banners = document.querySelectorAll('div[role="banner"]');
+    for (const banner of banners) {
+      const insideContent =
+        auth || !!banner.closest(`[role="main"], ${MODAL}, [role="complementary"]`);
+      if (insideContent) {
+        if (banner.hasAttribute('data-bf-masthead')) banner.removeAttribute('data-bf-masthead');
+      } else if (banner.getAttribute('data-bf-masthead') !== '1') {
+        banner.setAttribute('data-bf-masthead', '1');
+      }
+    }
+  }
+
+  let e2eeStuckSince = 0;
+  let e2eeHelperDismissedPath = '';
+
+  function removeE2eeHelper() {
+    document.getElementById('bf-e2ee-helper')?.remove();
+  }
+
+  function syncE2eeStuckHelper(auth = isAuthScreen()) {
+    if (!isMessengerPage(auth)) {
+      e2eeStuckSince = 0;
+      e2eeHelperDismissedPath = '';
+      removeE2eeHelper();
+      return;
+    }
+
+    const curPath = location.pathname;
+    if (e2eeHelperDismissedPath && e2eeHelperDismissedPath === curPath) {
+      removeE2eeHelper();
+      return;
+    }
+
+    const main = document.querySelector('[role="main"]');
+    const onE2eePath = curPath.includes('/messages/e2ee');
+    const hasDialog = Array.from(document.querySelectorAll(MODAL)).some(
+      (el) => el.getClientRects().length > 0
+    );
+    const hasLoader = !!main?.querySelector(
+      '[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'
+    );
+    const hasMessages = !!main?.querySelector(
+      '[data-scope="messages_table"], [aria-label*="Messages in conversation" i] [role="row"], [role="row"], [role="gridcell"]'
+    );
+
+    if (hasDialog || hasMessages || !hasLoader || (!onE2eePath && !main)) {
+      e2eeStuckSince = 0;
+      removeE2eeHelper();
+      return;
+    }
+
+    if (!e2eeStuckSince) {
+      e2eeStuckSince = Date.now();
+      return;
+    }
+    if (Date.now() - e2eeStuckSince < 6500) return;
+
+    if (!document.getElementById('bf-e2ee-helper') && document.body) {
+      const box = document.createElement('div');
+      box.id = 'bf-e2ee-helper';
+      box.setAttribute('role', 'status');
+
+      const label = document.createElement('span');
+      label.textContent = 'Encrypted chat stuck loading?';
+
+      const repairBtn = document.createElement('button');
+      repairBtn.type = 'button';
+      repairBtn.className = 'bf-e2ee-repair';
+      repairBtn.textContent = 'Repair & Ask for PIN';
+      repairBtn.onclick = () => {
+        repairBtn.disabled = true;
+        repairBtn.textContent = 'Repairing…';
+        invoke('repair_messenger_e2ee')?.catch(() => {
+          repairBtn.disabled = false;
+          repairBtn.textContent = 'Repair & Ask for PIN';
+        });
+      };
+
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'bf-e2ee-dismiss';
+      dismissBtn.title = 'Dismiss';
+      dismissBtn.setAttribute('aria-label', 'Dismiss');
+      dismissBtn.textContent = '✕';
+      dismissBtn.onclick = () => {
+        e2eeHelperDismissedPath = curPath;
+        removeE2eeHelper();
+      };
+
+      box.append(label, repairBtn, dismissBtn);
+      document.body.appendChild(box);
+    }
+  }
+
+  function isScrollableOrTallContainer(el, rect, vh) {
+    if (rect.height > vh + 24) return true;
+    if (el.scrollHeight > el.clientHeight + 24) return true;
+    try {
+      const oy = getComputedStyle(el).overflowY;
+      if (oy === 'auto' || oy === 'scroll') return true;
+    } catch {}
+    return false;
+  }
+
   function enforceEdgeToEdgeLayout(auth) {
     if (auth) return;
 
@@ -871,8 +1078,8 @@
 
     if (!isMessengerPage(auth)) return;
 
-    // Messenger Edge-to-Edge: strip floating island margins/radius on full-height split panes
-    // (Never touch [role="dialog"] so E2EE PIN modals & media viewers stay pristine!)
+    // Messenger Edge-to-Edge: strip floating island margins/radius on outer full-height split panes
+    // while strictly skipping scrollable containers and [role="dialog"] / modal ancestors.
     const vh = window.innerHeight;
     if (vh < 200) return;
 
@@ -885,17 +1092,34 @@
     const dividers = new Set();
     for (let index = 0; index < queue.length; index++) {
       const { el, depth } = queue[index];
-      if (depth > 9 || !el || el.nodeType !== 1) continue;
-      if (el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'banner') continue;
+      if (depth > 5 || !el || el.nodeType !== 1) continue;
+      if (
+        el.getAttribute('role') === 'banner' ||
+        el.hasAttribute('data-bf-masthead') ||
+        el.matches(MODAL) ||
+        el.closest(MODAL) ||
+        el.querySelector(MODAL)
+      ) {
+        continue;
+      }
 
       const rect = el.getBoundingClientRect();
+      if (isScrollableOrTallContainer(el, rect, vh)) continue;
+
       if (rect.height >= vh * 0.72 && rect.top <= 68 && rect.width >= 200) {
         frames.add(el);
 
         // Check if this element is purely a structural frame around full-height panes
         const visChildren = [];
         for (const ch of el.children) {
-          if (ch.getAttribute('role') === 'dialog' || ch.getAttribute('role') === 'banner') continue;
+          if (
+            ch.getAttribute('role') === 'banner' ||
+            ch.hasAttribute('data-bf-masthead') ||
+            ch.matches(MODAL) ||
+            ch.querySelector(MODAL)
+          ) {
+            continue;
+          }
           const cr = ch.getBoundingClientRect();
           if (cr.height > 20 && cr.width > 20) visChildren.push({ ch, cr });
         }
@@ -969,6 +1193,10 @@
   let feedListObserver = null;
   let masonryRaf = 0;
   let observedMasonryItems = new WeakSet();
+  let backfillCount = 0;
+  let backfillLastAt = 0;
+  let backfillLastChildren = 0;
+  let backfillTimer = 0;
   const MASONRY_SIDE_PADDING = 16;
   const feedWidthObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncStoryWidth) : null;
 
@@ -1007,6 +1235,7 @@
     ch._bfY = null;
     ch._bfCol = null;
     ch._bfLockedCol = null;
+    ch._bfLockedCols = null;
     ch.style.removeProperty('position');
     ch.style.removeProperty('top');
     ch.style.removeProperty('left');
@@ -1022,6 +1251,18 @@
     if (h === 'reels' && cfg.hideReels) return true;
     if (el.hasAttribute('data-bf-stories-box') && cfg.hideStories) return true;
     return el.hasAttribute('data-bf-inline-composer');
+  }
+
+  function isLoadingOrSentinelUnit(ch, h) {
+    if (h < 24) return true;
+    const hasLoading = !!ch.querySelector(
+      '[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'
+    );
+    if (!hasLoading) return false;
+    return !(
+      ch.matches(POST_ITEM) ||
+      ch.querySelector(`${POST_ITEM}, [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]`)
+    );
   }
 
   function syncStoryWidth() {
@@ -1063,12 +1304,12 @@
     }
 
     const containerW = feedEl.clientWidth || feedEl.parentElement?.clientWidth || 0;
-    if (containerW < 680) {
+    if (containerW < 560) {
       teardownMasonry(feedEl);
       return;
     }
 
-    const effCols = wantCols === 3 ? (containerW < 1080 ? 2 : 3) : 2;
+    const effCols = wantCols === 3 ? (containerW < 1040 ? 2 : 3) : 2;
     const PAD_X = MASONRY_SIDE_PADDING;
     const GAP = 16;
     const innerW = containerW - PAD_X * 2;
@@ -1122,9 +1363,36 @@
       heights[i] = activeItems[i].ch.offsetHeight;
     }
 
+    // Record synchronous scroll anchor before updating transform positions
+    let scrollAnchor = null;
+    let prevAnchorY = 0;
+    const feedTopRect = feedEl.getBoundingClientRect().top;
+    if (window.scrollY > 32) {
+      const feedDocTop = feedTopRect + window.scrollY;
+      const targetDocY = window.scrollY + 72;
+      let bestDist = Infinity;
+      for (let i = 0; i < activeItems.length; i++) {
+        const { ch, isFullSpan } = activeItems[i];
+        const h = heights[i];
+        if (isFullSpan || ch._bfY == null || isLoadingOrSentinelUnit(ch, h)) continue;
+        const itemTop = feedDocTop + ch._bfY;
+        if (itemTop + h < window.scrollY || itemTop > window.scrollY + window.innerHeight) continue;
+        if (lastClickedArea && (lastClickedArea === ch || ch.contains(lastClickedArea))) {
+          scrollAnchor = ch;
+          prevAnchorY = ch._bfY;
+          break;
+        }
+        const dist = Math.abs(itemTop - targetDocY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          scrollAnchor = ch;
+          prevAnchorY = ch._bfY;
+        }
+      }
+    }
+
     // Pass 3: Shortest-column waterfall placement + batched translate3d writes
     const colHeights = new Array(effCols).fill(0);
-    const now = performance.now();
 
     for (let i = 0; i < activeItems.length; i++) {
       const { ch, isFullSpan } = activeItems[i];
@@ -1149,8 +1417,7 @@
         if (colHeights[c] < colHeights[shortestCol]) shortestCol = c;
       }
 
-      if (h < 18) {
-        // Place 0px infinite-scroll sentinels at shortest column bottom so new posts load early!
+      if (isLoadingOrSentinelUnit(ch, h)) {
         const x = PAD_X + shortestCol * (colWidth + GAP);
         const y = Math.round(colHeights[shortestCol]);
         if (ch._bfX !== x || ch._bfY !== y) {
@@ -1158,17 +1425,16 @@
           ch._bfY = y;
           ch.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`, 'important');
         }
+        if (h >= 24) {
+          colHeights[shortestCol] = y + Math.min(h, 96) + GAP;
+        }
         continue;
-      }
-
-      if (!ch._bfHydratedAt && h >= 140) {
-        ch._bfHydratedAt = now;
       }
 
       let col = shortestCol;
       if (ch._bfLockedCol != null && ch._bfLockedCols === effCols && ch._bfLockedCol < effCols) {
         col = ch._bfLockedCol;
-      } else if (ch._bfHydratedAt && now - ch._bfHydratedAt > 1400) {
+      } else if (h >= 40) {
         ch._bfLockedCol = col;
         ch._bfLockedCols = effCols;
       }
@@ -1193,6 +1459,30 @@
       feedEl._bfTotalH = totalH;
       feedEl.style.setProperty('height', `${totalH}px`, 'important');
     }
+
+    if (scrollAnchor && scrollAnchor._bfY != null) {
+      const drift = scrollAnchor._bfY - prevAnchorY;
+      if (drift !== 0 && Math.abs(drift) < 3000) {
+        window.scrollBy(0, drift);
+      }
+    }
+
+    // Nudge Facebook's feed loader when multi-column masonry leaves above-the-fold columns underfilled
+    if (children.length !== backfillLastChildren) {
+      backfillLastChildren = children.length;
+      backfillCount = 0;
+    }
+    const minColBottom = Math.min(...colHeights) + feedTopRect;
+    if (minColBottom < window.innerHeight + 240 && backfillCount < 6 && !backfillTimer) {
+      const elapsed = Date.now() - backfillLastAt;
+      backfillTimer = setTimeout(() => {
+        backfillTimer = 0;
+        if (!watchedFeedEl?.isConnected || document.hidden || !isHomeFeedPage()) return;
+        backfillLastAt = Date.now();
+        backfillCount++;
+        window.dispatchEvent(new Event('scroll'));
+      }, elapsed >= 700 ? 60 : 700 - elapsed);
+    }
   }
 
   // ── 9. Feed controls and post-only container discovery ───────────────────
@@ -1203,7 +1493,6 @@
   const POST_ITEM =
     '[role="article"], [data-pagelet^="FeedUnit"], [data-ad-rendering-role="profile_name"]';
   const POST_CONTENT = `${POST_ITEM}, [role="feed"]`;
-  const MODAL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
   const COMPOSER_TRIGGER_LABEL = /^(?:what(?:['’]s| is) on your mind\b|(?:create|write) (?:a )?post[.!?]?$)/i;
   const POST_INTENT = '#bf-open-post';
   const COMPOSER_WAIT_MS = 7500;
@@ -1361,7 +1650,7 @@
       return;
     }
     if (!isHomeFeedPage()) {
-      window.location.assign(`https://www.facebook.com/${POST_INTENT}`);
+      window.location.assign(`${location.origin}/${POST_INTENT}`);
       return;
     }
     composerDeadline = Date.now() + COMPOSER_WAIT_MS;
@@ -1422,16 +1711,16 @@
     if (!main) return null;
 
     const explicit = main.querySelector('[role="feed"]');
-    if (explicit && explicit.children.length >= 2) return explicit;
+    if (explicit && explicit.children.length >= 1) return explicit;
 
     const headings = main.querySelectorAll('h3');
     for (const h3 of headings) {
       const label = (h3.textContent || '').trim();
-      if (/feed posts|news feed|mga post/i.test(label) && !/stories|reels/i.test(label)) {
+      if (/feed posts|news feed|mga post|^posts$/i.test(label) && !/stories|reels/i.test(label)) {
         const next = h3.nextElementSibling;
-        if (next && next.tagName === 'DIV' && next.children.length >= 2) return next;
+        if (next && next.tagName === 'DIV' && next.children.length >= 1) return next;
         const pNext = h3.parentElement?.nextElementSibling;
-        if (pNext && pNext.tagName === 'DIV' && pNext.children.length >= 2) return pNext;
+        if (pNext && pNext.tagName === 'DIV' && pNext.children.length >= 1) return pNext;
       }
     }
 
@@ -1452,7 +1741,7 @@
       return true;
     });
 
-    if (postMarkers.length >= 2) {
+    if (postMarkers.length >= 1) {
       const distinct = [postMarkers[0]];
       for (let i = 1; i < postMarkers.length && distinct.length < 5; i++) {
         const cand = postMarkers[i];
@@ -1467,6 +1756,36 @@
           if (!lca.hasAttribute('data-ad-rendering-role')) {
             return lca;
           }
+        }
+      } else {
+        let cur = distinct[0];
+        while (cur && cur.parentElement && cur.parentElement !== main && cur.parentElement !== document.body) {
+          const parent = cur.parentElement;
+          if (
+            parent.tagName === 'DIV' &&
+            !parent.hasAttribute('data-ad-rendering-role') &&
+            !parent.matches(POST_ITEM) &&
+            !parent.closest('[role="article"], [data-pagelet^="FeedUnit"]') &&
+            !isStoriesOrComposerNode(parent)
+          ) {
+            const prev = cur.previousElementSibling;
+            const parentPrev = parent.previousElementSibling;
+            const hasFeedHeaderBefore =
+              (prev && (prev.tagName === 'H3' || isStoriesOrComposerNode(prev))) ||
+              (parentPrev && (parentPrev.tagName === 'H3' || isStoriesOrComposerNode(parentPrev)));
+            const hasFeedSibling = Array.from(parent.children).some(
+              (sib) =>
+                sib !== cur &&
+                (isStoriesOrComposerNode(sib) ||
+                  sib.matches(POST_ITEM) ||
+                  !!sib.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]') ||
+                  (sib.tagName === 'DIV' && sib.children.length === 0 && !(sib.textContent || '').trim()))
+            );
+            if (hasFeedHeaderBefore || hasFeedSibling) {
+              return parent;
+            }
+          }
+          cur = parent;
         }
       }
     }
@@ -1781,7 +2100,11 @@
       return { unreadMsgs: 0, unreadNotifs: 0, avatarUrl: null, userName: null };
     }
 
-    const banner = document.querySelector('div[role="banner"]');
+    const banner =
+      document.querySelector('[data-bf-masthead="1"]') ||
+      Array.from(document.querySelectorAll('div[role="banner"]')).find(
+        (el) => !el.closest(`[role="main"], ${MODAL}, [role="complementary"]`)
+      );
     if (banner) {
       const profBtn = banner.querySelector(
         '[aria-label="Your profile" i], [aria-label*="Account Controls" i], [aria-label*="Account" i]'
@@ -1849,6 +2172,11 @@
 
   function detachFeed() {
     if (!watchedFeedEl) return;
+    clearTimeout(backfillTimer);
+    backfillTimer = 0;
+    backfillCount = 0;
+    backfillLastAt = 0;
+    backfillLastChildren = 0;
     feedWidthObserver?.unobserve(watchedFeedEl);
     feedListObserver?.disconnect();
     feedListObserver = null;
@@ -1889,7 +2217,7 @@
   const structureObserver = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
       if ([...mutation.addedNodes, ...mutation.removedNodes].some((node) =>
-        node.nodeType === 1 && !node.id.startsWith('bf-')
+        node.nodeType === 1 && (typeof node.id !== 'string' || !node.id.startsWith('bf-'))
       )) {
         scheduleScan();
         break;
@@ -1899,10 +2227,11 @@
 
   function scheduleScan() {
     if (!booted || document.hidden || scanTimer) return;
+    const delay = isHomeFeedPage() && !watchedFeedEl ? 60 : 180;
     scanTimer = setTimeout(() => {
       scanTimer = 0;
       refreshPage();
-    }, 180);
+    }, delay);
   }
 
   function refreshPage() {
@@ -1913,9 +2242,11 @@
     lastUrl = location.href;
     injectStyles();
     if (routeChanged || !document.documentElement.hasAttribute('data-bf-shell')) syncDataAttributes(auth);
+    syncMastheadBanner(auth);
     syncViewerCloseOverlay();
     syncAuthPersonalization(auth);
     enforceEdgeToEdgeLayout(auth);
+    syncE2eeStuckHelper(auth);
 
     const main = document.querySelector('[role="main"]');
     const home = isHomeFeedPage(auth);
@@ -1947,13 +2278,17 @@
       clearComposerRequest();
     }
 
-    // Track only structural replacements around the feed or page. Ordinary React mutations
-    // inside existing posts or Messenger conversations don't schedule a page-wide pass.
+    // Track structural replacements around the feed or page; use subtree only until initial feed mounts.
     structureObserver.disconnect();
-    let ancestor = watchedFeedEl?.parentElement || main || document.querySelector('[id^="mount_"]') || document.body;
-    while (ancestor && ancestor !== document.documentElement) {
-      structureObserver.observe(ancestor, { childList: true });
-      ancestor = ancestor.parentElement;
+    if (home && !watchedFeedEl) {
+      const watchRoot = main || document.querySelector('[id^="mount_"]') || document.body;
+      if (watchRoot) structureObserver.observe(watchRoot, { childList: true, subtree: true });
+    } else {
+      let ancestor = watchedFeedEl?.parentElement || main || document.querySelector('[id^="mount_"]') || document.body;
+      while (ancestor && ancestor !== document.documentElement) {
+        structureObserver.observe(ancestor, { childList: true });
+        ancestor = ancestor.parentElement;
+      }
     }
     if (routeChanged) pushRouteAndStats(auth);
     window.__bfFinishLoading?.();
@@ -2001,6 +2336,7 @@
     if (location.href !== lastUrl || (isHomeFeedPage(lastAuth) && !watchedFeedEl?.isConnected)) {
       scheduleScan();
     }
+    syncE2eeStuckHelper(lastAuth ?? isAuthScreen());
     if (++tick % 3 === 0) {
       const auth = isAuthScreen();
       if (auth !== lastAuth || !document.getElementById('bf-content-style')) scheduleScan();

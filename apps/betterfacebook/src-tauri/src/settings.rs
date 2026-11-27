@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,23 +85,72 @@ pub fn profile_webview_dir(account_id: &str) -> PathBuf {
     }
 }
 
+pub fn eb_webview_dir(account_id: &str) -> PathBuf {
+    profile_webview_dir(account_id).join("EBWebView")
+}
+
 fn is_valid_account_id(id: &str) -> bool {
     id.strip_prefix("account-")
         .is_some_and(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn remove_dir_all_retry(path: &Path) -> Result<(), String> {
+    for attempt in 0..15 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e)
+                if attempt < 14
+                    && (e.kind() == ErrorKind::PermissionDenied
+                        || matches!(e.raw_os_error(), Some(32) | Some(5))) =>
+            {
+                std::thread::sleep(Duration::from_millis(160));
+            }
+            Err(e) => return Err(format!("Could not remove {}: {e}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 pub fn wipe_profile(id: &str) -> Result<(), String> {
     if !is_valid_account_id(id) {
         return Err("Invalid account profile ID".to_string());
     }
-    let mut dir = profile_webview_dir(id);
-    if id == "account-1" {
-        dir.push("EBWebView");
+    let dir = if id == "account-1" {
+        eb_webview_dir(id)
+    } else {
+        profile_webview_dir(id)
+    };
+    remove_dir_all_retry(&dir).map_err(|e| format!("Could not clear the account session: {e}"))
+}
+
+pub fn repair_e2ee_storage(account_id: &str) -> Result<(), String> {
+    if !is_valid_account_id(account_id) {
+        return Err("Invalid account profile ID".to_string());
     }
-    match fs::remove_dir_all(dir) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("Could not clear the account session: {e}")),
+    let eb = eb_webview_dir(account_id);
+    let default_dir = eb.join("Default");
+    remove_dir_all_retry(&default_dir.join("IndexedDB"))?;
+    remove_dir_all_retry(&default_dir.join("Service Worker"))?;
+    fs::create_dir_all(&eb).map_err(|e| format!("Could not create WebView directory: {e}"))?;
+    fs::write(eb.join(".bf-e2ee-v2-clean"), b"ok")
+        .map_err(|e| format!("Could not write E2EE marker: {e}"))?;
+    Ok(())
+}
+
+pub fn ensure_e2ee_migrated(account_id: &str) {
+    if !is_valid_account_id(account_id) {
+        return;
+    }
+    let eb = eb_webview_dir(account_id);
+    let marker = eb.join(".bf-e2ee-v2-clean");
+    if !marker.exists() {
+        if eb.join("Default").exists() {
+            let _ = repair_e2ee_storage(account_id);
+        } else {
+            let _ = fs::create_dir_all(&eb);
+            let _ = fs::write(&marker, b"ok");
+        }
     }
 }
 
