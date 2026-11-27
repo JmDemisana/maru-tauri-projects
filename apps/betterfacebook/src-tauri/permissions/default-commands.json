@@ -9,6 +9,7 @@
           "get_settings",
           "save_settings",
           "navigate_fb",
+          "open_post_composer",
           "fb_history_action",
           "set_overlay_open",
           "report_stats",

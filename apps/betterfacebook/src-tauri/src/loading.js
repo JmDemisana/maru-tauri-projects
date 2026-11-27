@@ -1,0 +1,64 @@
+(() => {
+  if (window !== window.top || location.protocol !== 'https:' ||
+      !/(?:^|\.)(?:facebook|messenger)\.com$/.test(location.hostname)) {
+    return;
+  }
+
+  const style = document.createElement('style');
+  style.textContent = `
+    #bf-startup-cover {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      display: grid;
+      place-items: center;
+      background: #18191a;
+      color: #e4e6eb;
+      font: 600 17px 'Segoe UI', Arial, sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      #bf-startup-cover { background: #f0f2f5; color: #1c1e21; }
+    }
+    html.__fb-dark-mode #bf-startup-cover { background: #18191a; color: #e4e6eb; }
+    html.__fb-light-mode #bf-startup-cover { background: #f0f2f5; color: #1c1e21; }
+    @media (prefers-reduced-motion: no-preference) {
+      #bf-startup-cover span { animation: bf-startup-pulse 1.1s ease-in-out infinite alternate; }
+      @keyframes bf-startup-pulse { from { opacity: 0.55; } to { opacity: 1; } }
+    }
+  `;
+  const cover = document.createElement('div');
+  cover.id = 'bf-startup-cover';
+  cover.setAttribute('role', 'status');
+  const label = document.createElement('span');
+  label.textContent = 'Working on it…';
+  cover.append(label);
+
+  function mount() {
+    const root = document.documentElement;
+    if (!root) return false;
+    root.append(style, cover);
+    return true;
+  }
+
+  const rootObserver = new MutationObserver(() => {
+    if (mount()) rootObserver.disconnect();
+  });
+  if (!mount()) rootObserver.observe(document, { childList: true });
+
+  function finish() {
+    clearTimeout(timeout);
+    rootObserver.disconnect();
+    cover.remove();
+    style.remove();
+    delete window.__bfFinishLoading;
+  }
+
+  // Let Facebook load normally if the main enhancement script fails to initialize.
+  const timeout = setTimeout(finish, 8000);
+  window.__bfFinishLoading = () => {
+    const root = document.documentElement;
+    if (root?.hasAttribute('data-bf-shell') && document.getElementById('bf-content-style')) {
+      finish();
+    }
+  };
+})();

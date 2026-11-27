@@ -743,6 +743,37 @@
         display: none !important;
       }
 
+      html[data-bf-home="1"] [data-bf-inline-composer] {
+        display: none !important;
+      }
+
+      #bf-composer-status {
+        position: fixed;
+        z-index: 2147483647;
+        inset: auto 16px 20px auto;
+        max-width: min(360px, calc(100% - 32px));
+        padding: 12px 16px;
+        border-radius: 8px;
+        background: #252728;
+        color: #f5f6f7;
+        font: 14px 'Segoe UI', sans-serif;
+        box-shadow: 0 2px 12px #0006;
+      }
+
+      html[data-bf-home="1"] [data-bf-stories-box="1"] {
+        width: 100% !important;
+        max-width: var(--bf-feed-span, 100%) !important;
+        margin-inline: auto !important;
+        box-sizing: border-box !important;
+      }
+
+      html[data-bf-home="1"] [data-bf-stories-width="1"] {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        box-sizing: border-box !important;
+      }
+
       html[data-bf-messenger="1"] [data-bf-edge-frame="1"] {
         --header-height: 0px !important;
         margin: 0 !important;
@@ -769,9 +800,9 @@
         box-sizing: border-box !important;
       }
 
-      /* Keep Composer & Stories centered at native 680px above the Masonry post wall */
-      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-top-bar="1"],
-      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-top-bar="1"] {
+      /* Keep other feed controls centered at their native width. */
+      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-top-bar="1"]:not([data-bf-stories-box]),
+      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-top-bar="1"]:not([data-bf-stories-box]) {
         width: 100% !important;
         max-width: 680px !important;
         margin-left: auto !important;
@@ -793,66 +824,26 @@
         margin: 0 !important;
       }
 
-      /* ── Personalized Native Dark Login Screen ── */
-      html[data-bf-auth="1"],
-      html[data-bf-auth="1"] body {
-        background: radial-gradient(circle at 50% -10%, rgba(8, 102, 255, 0.16), transparent 55%), #18191a !important;
-        color: #e4e6eb !important;
-        min-height: 100vh !important;
-      }
-      html[data-bf-auth="1"] [id^="mount_"],
-      html[data-bf-auth="1"] #globalContainer,
-      html[data-bf-auth="1"] #content,
-      html[data-bf-auth="1"] .fb_content {
-        background: transparent !important;
-      }
-      html[data-bf-auth="1"] [data-bf-login-promo="1"],
-      html[data-bf-auth="1"] [data-bf-login-footer="1"],
-      html[data-bf-auth="1"] #pageFooter,
-      html[data-bf-auth="1"] #reg_pages_msg {
-        display: none !important;
-      }
-      html[data-bf-auth="1"] [data-bf-login-shell="1"] {
-        min-height: 100vh !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        display: flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-        padding: 24px !important;
-        margin: 0 !important;
-        border: none !important;
-        background: transparent !important;
-      }
-      html[data-bf-auth="1"] [data-bf-login-card="1"] {
-        width: 100% !important;
-        max-width: 410px !important;
-        background: #242526 !important;
-        border: 1px solid rgba(255, 255, 255, 0.09) !important;
-        border-radius: 18px !important;
-        padding: 28px 26px !important;
-        margin: 0 auto !important;
-        box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48) !important;
-      }
-      html[data-bf-auth="1"] [data-bf-login-card="1"] span,
-      html[data-bf-auth="1"] [data-bf-login-card="1"] h1,
-      html[data-bf-auth="1"] [data-bf-login-card="1"] h2,
-      html[data-bf-auth="1"] [data-bf-login-card="1"] div {
+      /* Keep the account control independent of Facebook's sign-in layout. */
+      #bf-auth-switch {
+        position: fixed;
+        top: 18px;
+        right: 20px;
+        z-index: 2147483645;
+        box-sizing: border-box;
+        max-width: calc(100vw - 40px);
+        min-height: 36px;
+        padding: 0 15px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: #242526;
         color: #e4e6eb;
-      }
-      html[data-bf-auth="1"] input[type="text"],
-      html[data-bf-auth="1"] input[type="email"],
-      html[data-bf-auth="1"] input[type="password"],
-      html[data-bf-auth="1"] input[type="tel"] {
-        background-color: #18191a !important;
-        color: #e4e6eb !important;
-        border: 1px solid #3a3b3c !important;
-        border-radius: 12px !important;
-        caret-color: #0866ff !important;
-      }
-      html[data-bf-auth="1"] input:focus {
-        border-color: #0866ff !important;
-        outline: none !important;
+        font: 600 13.5px 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
+        cursor: pointer;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -947,14 +938,12 @@
     }
   }
 
-  // ── 7. Personalized Native Dark Login Screen ───────────────────────────────
+  // ── 7. Account Switcher on Signed-out Pages ────────────────────────────────
   function syncAuthPersonalization(auth = isAuthScreen()) {
     let switchBtn = document.getElementById('bf-auth-switch');
 
     if (!auth) {
       if (switchBtn) switchBtn.remove();
-      const badge = document.getElementById('bf-login-brand');
-      if (badge) badge.remove();
       return;
     }
 
@@ -963,100 +952,15 @@
       (cfg.accounts || [])[0] || { id: 'account-1', name: 'Personal' };
     const slotName = activeAcc.name === 'Account 1' ? 'Personal' : activeAcc.name;
 
-    // Top-right "Switch Account" escape pill so user is never trapped on an unlogged-in slot
     if (!switchBtn && document.body) {
       switchBtn = document.createElement('button');
       switchBtn.id = 'bf-auth-switch';
       switchBtn.type = 'button';
-      switchBtn.style.cssText = [
-        'position:fixed',
-        'top:18px',
-        'right:20px',
-        'z-index:2147483645',
-        'height:36px',
-        'padding:0 15px',
-        'border-radius:999px',
-        'border:1px solid rgba(255,255,255,0.14)',
-        'background:#242526',
-        'color:#e4e6eb',
-        "font-family:'Segoe UI Historic','Segoe UI',Helvetica,Arial,sans-serif",
-        'font-size:13.5px',
-        'font-weight:600',
-        'cursor:pointer',
-        'box-shadow:0 4px 14px rgba(0,0,0,0.35)',
-      ].join(';');
       switchBtn.onclick = () => invoke('set_overlay_open', { open: true })?.catch(() => {});
       document.body.appendChild(switchBtn);
     }
     if (switchBtn && switchBtn.textContent !== `${slotName} · Switch Account`) {
       switchBtn.textContent = `${slotName} · Switch Account`;
-    }
-
-    // Personalize standard email/password login layout (leave 2FA / checkpoint challenges clean & intact)
-    const passInput = document.querySelector('input[name="pass"], input[type="password"]');
-    if (!passInput) return;
-
-    const formOrBox = passInput.closest('form') || passInput.parentElement?.parentElement?.parentElement;
-    if (!formOrBox) return;
-
-    // Find the compact card column holding the form (never wider than 620px in raw layout)
-    let card = formOrBox;
-    let p = formOrBox.parentElement;
-    let steps = 0;
-    while (p && p !== document.body && steps++ < 5) {
-      const txt = p.textContent || '';
-      if (txt.includes('Explore the things you love') || txt.includes('Connect with friends')) {
-        break;
-      }
-      if (p.querySelectorAll('ul li').length > 8) {
-        break;
-      }
-      card = p;
-      p = p.parentElement;
-    }
-
-    card.setAttribute('data-bf-login-card', '1');
-    if (card.parentElement && card.parentElement !== document.body) {
-      card.parentElement.setAttribute('data-bf-login-shell', '1');
-      // Hide marketing collage siblings that do NOT contain the login card
-      for (const sib of card.parentElement.children) {
-        if (sib !== card && !sib.contains(card) && !sib.querySelector('input')) {
-          sib.setAttribute('data-bf-login-promo', '1');
-        }
-      }
-    }
-
-    // Hide bottom 40-language footer lists
-    document.querySelectorAll('ul').forEach((ul) => {
-      if (ul.contains(passInput)) return;
-      const t = ul.textContent || '';
-      if (t.includes('English') && (t.includes('Español') || t.includes('Filipino') || t.includes('日本語'))) {
-        const footerBox = ul.closest('footer') || ul.parentElement?.parentElement || ul;
-        if (footerBox && !footerBox.contains(card)) {
-          footerBox.setAttribute('data-bf-login-footer', '1');
-        }
-      }
-    });
-
-    // Prepend clean Facebook emblem + slot subtitle inside the personalized login card
-    let brand = document.getElementById('bf-login-brand');
-    if (!brand) {
-      brand = document.createElement('div');
-      brand.id = 'bf-login-brand';
-      brand.style.cssText =
-        "display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:18px;text-align:center;font-family:'Segoe UI Historic','Segoe UI',Helvetica,Arial,sans-serif";
-      brand.innerHTML = `
-        <svg viewBox="100 100 500 500" width="48" height="48" aria-hidden="true">
-          <path fill="#0866ff" transform="matrix(1,0,0,-1,600,350)" d="M0 0C0 138.071-111.929 250-250 250-388.071 250-500 138.071-500 0-500-117.245-419.285-215.622-310.394-242.638V-76.396H-361.946V0H-310.394V32.919C-310.394 118.011-271.886 157.451-188.346 157.451-172.508 157.451-145.179 154.346-133.999 151.24V81.986C-139.9 82.607-150.148 82.918-162.881 82.918-203.874 82.918-219.713 67.39-219.713 27.018V0H-138.054L-152.082-76.396H-219.713V-248.169C-95.927-233.218 0-127.818 0 0"/>
-          <path fill="#ffffff" transform="matrix(1,0,0,-1,447.9175,426.3964)" d="M0 0 14.029 76.396H-67.63V103.415C-67.63 143.787-51.792 159.314-10.799 159.314 1.934 159.314 12.182 159.004 18.083 158.383V227.636C6.903 230.742-20.426 233.848-36.264 233.848-119.803 233.848-158.312 194.407-158.312 109.315V76.396H-209.864V0H-158.312V-166.242C-138.969-171.04-118.744-173.604-97.918-173.604-87.664-173.604-77.56-172.972-67.63-171.773V0Z"/>
-        </svg>
-        <div id="bf-login-slot-title" style="font-size:13px;font-weight:600;color:#b0b3b8"></div>
-      `;
-      card.prepend(brand);
-    }
-    const slotLabel = document.getElementById('bf-login-slot-title');
-    if (slotLabel && slotLabel.textContent !== `Account Slot · ${slotName}`) {
-      slotLabel.textContent = `Account Slot · ${slotName}`;
     }
   }
 
@@ -1065,6 +969,8 @@
   let feedListObserver = null;
   let masonryRaf = 0;
   let observedMasonryItems = new WeakSet();
+  const MASONRY_SIDE_PADDING = 16;
+  const feedWidthObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncStoryWidth) : null;
 
   const itemResizeObserver =
     typeof ResizeObserver !== 'undefined'
@@ -1090,6 +996,7 @@
     for (const ch of feedEl.children) {
       clearMasonryItem(ch);
     }
+    syncStoryWidth();
   }
 
   function clearMasonryItem(ch) {
@@ -1114,7 +1021,16 @@
     if (h === 'suggested' && cfg.hideSuggested) return true;
     if (h === 'reels' && cfg.hideReels) return true;
     if (el.hasAttribute('data-bf-stories-box') && cfg.hideStories) return true;
-    return false;
+    return el.hasAttribute('data-bf-inline-composer');
+  }
+
+  function syncStoryWidth() {
+    const width = watchedFeedEl?.clientWidth || 0;
+    if (!width) return;
+    const padding = watchedFeedEl.hasAttribute('data-bf-masonry') ? MASONRY_SIDE_PADDING * 2 : 0;
+    const span = `${width - padding}px`;
+    const style = document.documentElement.style;
+    if (style.getPropertyValue('--bf-feed-span') !== span) style.setProperty('--bf-feed-span', span);
   }
 
   function scheduleMasonryLayout(resetLocks) {
@@ -1153,13 +1069,14 @@
     }
 
     const effCols = wantCols === 3 ? (containerW < 1080 ? 2 : 3) : 2;
-    const PAD_X = 16;
+    const PAD_X = MASONRY_SIDE_PADDING;
     const GAP = 16;
     const innerW = containerW - PAD_X * 2;
     const colWidth = Math.floor((innerW - GAP * (effCols - 1)) / effCols);
 
     if (feedEl.getAttribute('data-bf-masonry') !== '1') {
       feedEl.setAttribute('data-bf-masonry', '1');
+      syncStoryWidth();
     }
 
     const activeItems = [];
@@ -1179,8 +1096,10 @@
         itemResizeObserver.observe(ch);
       }
 
-      const isFullSpan = ch.getAttribute('data-bf-full-span') === '1';
-      const targetW = isFullSpan ? Math.min(680, innerW) : colWidth;
+      const isStoryTray = ch.hasAttribute('data-bf-stories-box');
+      const isFullSpan = isStoryTray || ch.hasAttribute('data-bf-full-span');
+      let targetW = colWidth;
+      if (isFullSpan) targetW = isStoryTray ? innerW : Math.min(680, innerW);
 
       if (!ch._bfMasonryStyled) {
         ch._bfMasonryStyled = true;
@@ -1276,14 +1195,182 @@
     }
   }
 
-  // ── 9. Post-Only Feed Container Discovery & Ad/Reels Blocker ───────────────
+  // ── 9. Feed controls and post-only container discovery ───────────────────
+  const STORIES_TRAY = '[data-pagelet="Stories"], [aria-label="Stories" i][role="region"]';
+  const CREATE_STORY = 'a[href*="/stories/create"], [aria-label^="Create story" i]';
+  const STORY_LINK = 'a[href*="/stories/"]:not([href*="/stories/create"])';
+  const COMPOSER_CARD = '[data-pagelet^="FeedComposer"], [data-pagelet="Composer"]';
+  const POST_ITEM =
+    '[role="article"], [data-pagelet^="FeedUnit"], [data-ad-rendering-role="profile_name"]';
+  const POST_CONTENT = `${POST_ITEM}, [role="feed"]`;
+  const MODAL = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+  const COMPOSER_TRIGGER_LABEL = /^(?:what(?:['’]s| is) on your mind\b|(?:create|write) (?:a )?post[.!?]?$)/i;
+  const POST_INTENT = '#bf-open-post';
+  const COMPOSER_WAIT_MS = 7500;
+
+  function storyAnchor(unit) {
+    if (unit.matches(STORIES_TRAY)) return unit;
+    return unit.querySelector(STORIES_TRAY) || unit.querySelector(CREATE_STORY);
+  }
+
+  function tagStories(unit) {
+    if (unit.matches(POST_CONTENT) || unit.querySelector(POST_CONTENT)) return false;
+    const anchor = storyAnchor(unit);
+    if (!anchor) return false;
+
+    // Start inside the carousel only where multiple cards share a viewport.
+    // Individual story cards keep their native widths and aspect ratios.
+    const create = anchor.matches(CREATE_STORY) ? anchor : anchor.querySelector(CREATE_STORY);
+    let viewport = anchor.matches(STORIES_TRAY) ? anchor : unit;
+    for (let el = create?.parentElement; el && el !== unit; el = el.parentElement) {
+      if (el.matches('[role="list"]') || el.querySelector(STORY_LINK)) {
+        viewport = el;
+        break;
+      }
+    }
+    for (let el = viewport; el !== unit; el = el.parentElement) {
+      if (!el.hasAttribute('data-bf-stories-width')) el.setAttribute('data-bf-stories-width', '1');
+    }
+    if (!unit.hasAttribute('data-bf-stories-box')) unit.setAttribute('data-bf-stories-box', '1');
+    return true;
+  }
+
+  function findComposerTrigger(scope) {
+    if (!scope) return null;
+    for (const button of scope.querySelectorAll('button, [role="button"]')) {
+      if (button.matches(':disabled, [aria-disabled="true"]') ||
+          button.closest(`${MODAL}, ${POST_ITEM}, [role="complementary"]`)) {
+        continue;
+      }
+      const label = (button.getAttribute('aria-label') || '').trim();
+      const text = (button.textContent || '').trim();
+      if (!COMPOSER_TRIGGER_LABEL.test(label) && !COMPOSER_TRIGGER_LABEL.test(text)) continue;
+      if (button.getClientRects().length > 0 || button.closest('[data-bf-inline-composer]')) return button;
+    }
+    return null;
+  }
+
+  function findInlineComposer(main, feedEl) {
+    if (!main) return null;
+    const namedCard = main.querySelector(COMPOSER_CARD);
+    if (namedCard && findComposerTrigger(namedCard)) return namedCard;
+    if (!feedEl) return null;
+
+    const candidates = Array.from(feedEl.children).slice(0, 3);
+    for (let branch = feedEl; branch && branch !== main; branch = branch.parentElement) {
+      for (let sibling = branch.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        candidates.push(sibling);
+      }
+    }
+    for (const candidate of candidates) {
+      if (candidate.matches(POST_CONTENT)) continue;
+      const trigger = findComposerTrigger(candidate);
+      if (!trigger) continue;
+      let card = trigger;
+      for (let el = trigger.parentElement; el && candidate.contains(el); el = el.parentElement) {
+        if (storyAnchor(el) || el.querySelector(POST_CONTENT)) break;
+        card = el;
+      }
+      if (card !== trigger) return card;
+    }
+    return null;
+  }
+
+  let inlineComposer = null;
+  let showInlineComposer = false;
+  let composerDeadline = 0;
+  let composerTimer = 0;
+  let priorDialogs = null;
+
+  function syncInlineComposer(main, feedEl) {
+    const card = findInlineComposer(main, feedEl);
+    if (card !== inlineComposer) {
+      inlineComposer?.removeAttribute('data-bf-inline-composer');
+      inlineComposer = card;
+    }
+    if (card?.hasAttribute('data-bf-inline-composer') === showInlineComposer) {
+      card.toggleAttribute('data-bf-inline-composer', !showInlineComposer);
+      scheduleMasonryLayout(false);
+    }
+  }
+
+  function showComposerStatus(text) {
+    const status = document.getElementById('bf-composer-status') || document.createElement('div');
+    status.id = 'bf-composer-status';
+    status.setAttribute('role', 'status');
+    status.textContent = text;
+    if (!status.isConnected) document.body.appendChild(status);
+    setTimeout(() => {
+      if (status.textContent === text) status.remove();
+    }, 5000);
+  }
+
+  function clearComposerRequest() {
+    clearTimeout(composerTimer);
+    composerTimer = 0;
+    composerDeadline = 0;
+    priorDialogs = null;
+  }
+
+  function openNativeComposer() {
+    composerTimer = 0;
+    if (!isHomeFeedPage()) {
+      clearComposerRequest();
+      return;
+    }
+
+    const dialogs = Array.from(document.querySelectorAll(MODAL)).filter((el) => el.getClientRects().length > 0);
+    if (dialogs.some((dialog) => {
+      const text = dialog.getAttribute('aria-label') || dialog.querySelector('h1, h2, [role="heading"]')?.textContent || '';
+      return /^create (?:a )?post$/i.test(text.trim()) || (priorDialogs && !priorDialogs.includes(dialog));
+    })) {
+      clearComposerRequest();
+      showInlineComposer = false;
+      inlineComposer?.setAttribute('data-bf-inline-composer', '');
+      scheduleMasonryLayout(false);
+      return;
+    }
+    if (Date.now() >= composerDeadline) {
+      clearComposerRequest();
+      showInlineComposer = true;
+      inlineComposer?.removeAttribute('data-bf-inline-composer');
+      scheduleMasonryLayout(false);
+      if (inlineComposer) {
+        inlineComposer.scrollIntoView({ block: 'nearest' });
+        showComposerStatus('Use the Facebook composer above the feed to create your post.');
+      } else {
+        showComposerStatus('Facebook’s post composer is unavailable. Try Post again after the feed loads.');
+      }
+      return;
+    }
+    if (!priorDialogs && dialogs.length === 0) {
+      const main = document.querySelector('[role="main"]');
+      const trigger = findComposerTrigger(inlineComposer) || findComposerTrigger(main);
+      if (trigger) {
+        priorDialogs = dialogs;
+        trigger.click();
+      }
+    }
+    composerTimer = setTimeout(openNativeComposer, 250);
+  }
+
+  window.__bfOpenPostComposer = () => {
+    if (composerDeadline) return;
+    if (isAuthScreen()) {
+      showComposerStatus('Sign in to Facebook to create a post.');
+      return;
+    }
+    if (!isHomeFeedPage()) {
+      window.location.assign(`https://www.facebook.com/${POST_INTENT}`);
+      return;
+    }
+    composerDeadline = Date.now() + COMPOSER_WAIT_MS;
+    openNativeComposer();
+  };
+
   function isStoriesOrComposerNode(el) {
     if (!el || el.nodeType !== 1) return false;
-    if (
-      el.querySelector(
-        '[aria-label="Stories"], [data-pagelet="Stories"], a[href*="/stories/create"], [aria-label*="Create story"]'
-      )
-    ) {
+    if (storyAnchor(el)) {
       return true;
     }
     const txt = (el.textContent || '').slice(0, 220);
@@ -1409,9 +1496,7 @@
       for (const sib of parent.children) {
         if (sib !== child) {
           if (!sib.hasAttribute('data-bf-top-bar')) sib.setAttribute('data-bf-top-bar', '1');
-          if (sib.querySelector('a[href*="/stories/create"], [aria-label*="Create story"]')) {
-            sib.setAttribute('data-bf-stories-box', '1');
-          }
+          tagStories(sib);
         }
       }
       if (parent === main) break;
@@ -1604,9 +1689,7 @@
 
     if (isStoriesOrComposerNode(unit)) {
       unit.setAttribute('data-bf-full-span', '1');
-      if (unit.querySelector('a[href*="/stories/create"], [aria-label*="Create story"]')) {
-        unit.setAttribute('data-bf-stories-box', '1');
-      }
+      tagStories(unit);
       unit.dataset.bfChecked = 'done';
       finishHydratingUnit(unit);
       return;
@@ -1766,17 +1849,21 @@
 
   function detachFeed() {
     if (!watchedFeedEl) return;
+    feedWidthObserver?.unobserve(watchedFeedEl);
     feedListObserver?.disconnect();
     feedListObserver = null;
     teardownMasonry(watchedFeedEl);
     for (const unit of hydratingUnits.keys()) finishHydratingUnit(unit);
     pendingPosts.clear();
     watchedFeedEl = null;
+    document.documentElement.style.removeProperty('--bf-feed-span');
     rescanFeedOnShow = false;
   }
 
   function observeFeed(feedEl) {
     watchedFeedEl = feedEl;
+    syncStoryWidth();
+    feedWidthObserver?.observe(feedEl);
     feedListObserver = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
         for (const removed of mutation.removedNodes) {
@@ -1831,9 +1918,11 @@
     enforceEdgeToEdgeLayout(auth);
 
     const main = document.querySelector('[role="main"]');
-    if (!isHomeFeedPage(auth) || !main?.contains(watchedFeedEl)) detachFeed();
-    if (isHomeFeedPage(auth)) {
+    const home = isHomeFeedPage(auth);
+    if (!home || !main?.contains(watchedFeedEl)) detachFeed();
+    if (home) {
       const feedEl = watchedFeedEl || locateFeedListContainer(main);
+      syncInlineComposer(main, feedEl);
       if (feedEl) {
         tagFeedAndTopBars(feedEl, main);
         if (!watchedFeedEl) observeFeed(feedEl);
@@ -1851,6 +1940,11 @@
         scheduleMasonryLayout(false);
       }
       sweepStandaloneReelsAndAds(main);
+    } else {
+      inlineComposer?.removeAttribute('data-bf-inline-composer');
+      inlineComposer = null;
+      showInlineComposer = false;
+      clearComposerRequest();
     }
 
     // Track only structural replacements around the feed or page. Ordinary React mutations
@@ -1862,6 +1956,7 @@
       ancestor = ancestor.parentElement;
     }
     if (routeChanged) pushRouteAndStats(auth);
+    window.__bfFinishLoading?.();
   }
 
   let statsTimer = 0;
@@ -1927,6 +2022,12 @@
   function boot() {
     booted = true;
     refreshPage();
+    if (location.hash === POST_INTENT) {
+      const target = new URL(location.href);
+      target.hash = '';
+      history.replaceState(history.state, '', target.href);
+      window.__bfOpenPostComposer();
+    }
     window.navigation?.addEventListener('currententrychange', scheduleScan);
     window.addEventListener('popstate', scheduleScan);
     window.addEventListener('hashchange', scheduleScan);

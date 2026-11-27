@@ -174,6 +174,21 @@
     .tab-btn.active .icon-slot .svg-outline { display: none; }
     .tab-btn.active .icon-slot .svg-solid { display: block; }
 
+    #btn-post {
+      flex-shrink: 0;
+      background: var(--blue);
+      color: #fff;
+      font-weight: 600;
+    }
+    #btn-post:hover { filter: brightness(1.08); }
+    #btn-post:disabled { opacity: 0.65; cursor: progress; }
+    #btn-post .icon-slot { color: inherit; font-size: 26px; font-weight: 400; }
+    #post-error {
+      padding: 0 8px;
+      color: var(--danger);
+      font-size: 13px;
+    }
+
     .tab-label {
       flex: 1;
       min-width: 0;
@@ -606,6 +621,12 @@
         <input id="search-input" type="text" placeholder="Search Facebook" autocomplete="off" />
       </form>
 
+      <button class="tab-btn" id="btn-post" type="button">
+        <span class="icon-slot" aria-hidden="true">+</span>
+        <span class="tab-label">Post</span>
+      </button>
+      <p id="post-error" role="alert" hidden></p>
+
       <nav class="tab-list">
         <!-- Home (Meta Official 28x28 House Outline + Solid) -->
         <button class="tab-btn active" data-route="home" data-url="https://www.facebook.com/">
@@ -825,6 +846,8 @@
       const preferenceBoxes = document.querySelectorAll('input[type="checkbox"][data-cfg]');
       const autoplayBox = document.getElementById('chk-autoplay');
       const logoutBtn = document.getElementById('btn-logout');
+      const postBtn = document.getElementById('btn-post');
+      const postError = document.getElementById('post-error');
       const accountsDrawer = document.getElementById('accounts-drawer');
       const profileMeta = new Map();
 
@@ -1262,6 +1285,23 @@
         if (!q) return;
         navigate(`https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}`);
       });
+
+      postBtn.onclick = async () => {
+        if (isAuth || postBtn.disabled) return;
+        postBtn.disabled = true;
+        postError.hidden = true;
+        postError.textContent = '';
+        try {
+          const request = invoke('open_post_composer');
+          if (!request) throw new Error('App bridge unavailable');
+          await request;
+        } catch {
+          postError.hidden = false;
+          postError.textContent = 'Could not open the post composer. Try again from Home.';
+        } finally {
+          postBtn.disabled = false;
+        }
+      };
 
       document.getElementById('btn-menu').onclick = () => setMenuOpen(!menuOpen);
       document.getElementById('btn-close-menu').onclick = () => setMenuOpen(false);

@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::{NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder},
+    webview::{Color, NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder},
     window::WindowBuilder,
     AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Rect, State,
     Theme, Url, WebviewUrl, WindowEvent,
@@ -91,6 +91,23 @@ fn is_internal_facebook_host(host: &str) -> bool {
         || h.ends_with(".whatsapp.com")
 }
 
+fn is_messenger_context(url: &Url) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host == "messenger.com" || host.ends_with(".messenger.com") {
+        return true;
+    }
+    (host == "facebook.com" || host.ends_with(".facebook.com"))
+        && matches!(
+            url.path().split('/').nth(1),
+            Some("messages" | "secure_storage")
+        )
+}
+
 fn unwrap_and_clean_url(raw: &Url) -> Url {
     let mut resolved = raw.clone();
     if is_external_redirect_shim(&resolved) {
@@ -164,7 +181,8 @@ fn open_in_default_browser(app: &AppHandle, raw: &Url) {
 fn build_inject_bundle(settings: &BetterFacebookSettings) -> String {
     let json = serde_json::to_string(settings).unwrap_or_else(|_| "{}".to_string());
     format!(
-        "window.__BF_INITIAL_SETTINGS__ = {json};\n{}",
+        "window.__BF_INITIAL_SETTINGS__ = {json};\n{}\n{}",
+        include_str!("loading.js"),
         include_str!("inject.js")
     )
 }
@@ -483,18 +501,60 @@ fn restore_and_focus_main(app: &AppHandle) {
     relayout_webviews(app);
 }
 
-fn restart_into_profile(app: &AppHandle, wipe_profile_id: Option<&str>) -> Result<(), String> {
+fn restart_app(app: &AppHandle, args: &[&str]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let my_pid = std::process::id().to_string();
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--wait-pid").arg(my_pid);
-    if let Some(wipe_id) = wipe_profile_id {
-        cmd.arg("--wipe-profile").arg(wipe_id);
-    }
+    cmd.arg("--wait-pid").arg(my_pid).args(args);
     cmd.spawn().map_err(|e| e.to_string())?;
     QUITTING.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())
+}
+
+fn restart_into_profile(app: &AppHandle, wipe_profile_id: Option<&str>) -> Result<(), String> {
+    match wipe_profile_id {
+        Some(id) => restart_app(app, &["--wipe-profile", id]),
+        None => restart_app(app, &[]),
+    }
+}
+
+fn restart_messenger(app: &AppHandle) {
+    #[cfg(target_os = "windows")]
+    if let Some(fb) = app.get_webview("fb") {
+        let app = app.clone();
+        if fb
+            .with_webview(move |wv| {
+                let mut browser_pid = 0;
+                unsafe {
+                    if let Ok(core) = wv.controller().CoreWebView2() {
+                        let _ = core.BrowserProcessId(&mut browser_pid);
+                    }
+                }
+                let result = if browser_pid == 0 {
+                    restart_app(&app, &["--messenger"])
+                } else {
+                    restart_app(
+                        &app,
+                        &[
+                            "--messenger",
+                            "--wait-webview-pid",
+                            &browser_pid.to_string(),
+                        ],
+                    )
+                };
+                if let Err(error) = result {
+                    eprintln!("Could not restart Messenger: {error}");
+                }
+            })
+            .is_ok()
+        {
+            return;
+        }
+    }
+    if let Err(error) = restart_app(app, &["--messenger"]) {
+        eprintln!("Could not restart Messenger: {error}");
+    }
 }
 
 fn save_and_restart(
@@ -585,6 +645,17 @@ fn navigate_fb(app: AppHandle, url: String) -> Result<(), String> {
         let _ = fb.set_focus();
     }
     Ok(())
+}
+
+#[tauri::command]
+fn open_post_composer(app: AppHandle) -> Result<(), String> {
+    let fb = app
+        .get_webview("fb")
+        .ok_or_else(|| "Facebook is still loading.".to_string())?;
+    close_overlay(&app);
+    fb.set_focus().map_err(|e| e.to_string())?;
+    fb.eval("window.__bfOpenPostComposer?.();")
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -840,6 +911,17 @@ pub fn run() {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    if let Some(pid) = args
+        .windows(2)
+        .find(|arg| arg[0] == "--wait-webview-pid")
+        .and_then(|arg| arg[1].parse::<u32>().ok())
+        .filter(|&pid| pid != 0)
+    {
+        // WebView2 can outlive its host while the shared browser releases the profile.
+        wait_for_previous_pid(pid);
+    }
+
     if let Some(idx) = args.iter().position(|a| a == "--wipe-profile") {
         if let Some(wipe_id) = args.get(idx + 1) {
             if let Err(error) = wipe_profile(wipe_id) {
@@ -864,6 +946,11 @@ pub fn run() {
     }
 
     let start_minimized = args.iter().any(|a| a == "--minimized" || a == "--tray");
+    let start_url = if args.iter().any(|a| a == "--messenger") {
+        MESSENGER_URL
+    } else {
+        FACEBOOK_HOME_URL
+    };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -871,6 +958,7 @@ pub fn run() {
             get_settings,
             save_settings,
             navigate_fb,
+            open_post_composer,
             fb_history_action,
             set_overlay_open,
             report_stats,
@@ -902,6 +990,13 @@ pub fn run() {
                 )?;
                 let messenger_item =
                     MenuItem::with_id(app, "messenger", "Open Messenger", true, None::<&str>)?;
+                let restart_messenger_item = MenuItem::with_id(
+                    app,
+                    "restart_messenger",
+                    "Restart Messenger",
+                    true,
+                    None::<&str>,
+                )?;
                 let ram_item =
                     MenuItem::with_id(app, "trim_ram", "Free Up Memory", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
@@ -913,6 +1008,7 @@ pub fn run() {
                         &show_item,
                         &settings_item,
                         &messenger_item,
+                        &restart_messenger_item,
                         &ram_item,
                         &sep,
                         &quit_item,
@@ -937,6 +1033,7 @@ pub fn run() {
                             restore_and_focus_main(app);
                             let _ = navigate_fb(app.clone(), MESSENGER_URL.to_string());
                         }
+                        "restart_messenger" => restart_messenger(app),
                         "trim_ram" => {
                             trim_memory(app.clone());
                         }
@@ -998,16 +1095,16 @@ pub fn run() {
             )?;
 
             // 2. Isolated Facebook Content WebView
-            let start_url = Url::parse(FACEBOOK_HOME_URL).expect("valid Facebook URL");
+            let start_url = Url::parse(start_url).expect("valid Facebook URL");
             let app_for_nav = app.handle().clone();
             let app_for_new_win = app.handle().clone();
             let app_for_load = app.handle().clone();
 
             let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
+                .background_color(Color(24, 25, 26, 255))
                 .initialization_script(build_inject_bundle(&initial_settings))
                 .on_navigation(move |target| {
-                    // Only block explicit l.facebook.com / /l.php external link shims here so embedded iframes
-                    // and Messenger E2EE PIN enclave subframes are NEVER aborted!
+                    // Handle Facebook's explicit external-link redirects at the top level.
                     if is_external_redirect_shim(target) {
                         open_in_default_browser(&app_for_nav, target);
                         false
@@ -1030,6 +1127,11 @@ pub fn run() {
 
                     if target.as_str() != "about:blank" && !is_popup {
                         if let Some(fb) = app_for_new_win.get_webview("fb") {
+                            // Messenger account flows can use unsized popups and communicate
+                            // through the WindowProxy returned to their opener.
+                            if fb.url().is_ok_and(|url| is_messenger_context(&url)) {
+                                return NewWindowResponse::Allow;
+                            }
                             let _ = fb.navigate(target);
                         }
                         return NewWindowResponse::Deny;
