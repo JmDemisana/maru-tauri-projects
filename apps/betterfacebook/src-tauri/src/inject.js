@@ -48,7 +48,6 @@
       const wantSearch = parsed.search;
       if (location.pathname === wantPath && location.search === wantSearch) return;
 
-      // Use Facebook's internal SPA links when available in the hidden banner for instant routing
       if (!wantSearch) {
         const banner = document.querySelector('div[role="banner"]');
         if (banner) {
@@ -69,7 +68,7 @@
     window.location.href = targetUrl;
   };
 
-  // ── 1. Passive GraphQL Ad Sniffer (Zero response mutation, catches Sponsored IDs) ──
+  // ── 1. Passive GraphQL Ad Sniffer (Zero response mutation) ─────────────────
   const knownSponsoredIds = new Set();
 
   try {
@@ -95,10 +94,8 @@
                 line.includes('"category":"SPONSORED"') ||
                 (line.includes('"sponsored_data":{') && !line.includes('"sponsored_data":null'))
               ) {
-                const postMatches = line.matchAll(/"post_id":"(\d{8,})"/g);
-                for (const m of postMatches) knownSponsoredIds.add(m[1]);
-                const adMatches = line.matchAll(/"ad_id":"(\d{6,})"/g);
-                for (const m of adMatches) knownSponsoredIds.add(m[1]);
+                for (const m of line.matchAll(/"post_id":"(\d{8,})"/g)) knownSponsoredIds.add(m[1]);
+                for (const m of line.matchAll(/"ad_id":"(\d{6,})"/g)) knownSponsoredIds.add(m[1]);
               }
             }
             scheduleScan();
@@ -109,7 +106,7 @@
     };
   } catch {}
 
-  // ── 2. External Link & Redirect-Shim Router (Always Default Browser) ───────
+  // ── 2. External Link & Redirect-Shim Router ────────────────────────────────
   const TRACKING_PARAMS = [
     'fbclid', 'mibextid', 'utm_source', 'utm_medium',
     'utm_campaign', 'utm_term', 'utm_content', 'hrc', '__tn__',
@@ -126,7 +123,7 @@
 
     const host = parsed.hostname.toLowerCase();
     const path = parsed.pathname.toLowerCase();
-    const isShimHost = host === 'l.facebook.com' || host === 'lm.facebook.com';
+    const isShimHost = host === 'l.facebook.com' || hHost(host);
     const isShimPath =
       (host === 'facebook.com' || host.endsWith('.facebook.com') || host.endsWith('.messenger.com')) &&
       (path === '/l.php' || path.startsWith('/flx/warn'));
@@ -146,6 +143,10 @@
       parsed.searchParams.delete(param);
     }
     return parsed;
+  }
+
+  function hHost(host) {
+    return host === 'lm.facebook.com';
   }
 
   function isInternalFacebookHost(hostname) {
@@ -207,7 +208,7 @@
     true
   );
 
-  // ── 3. Video Autoplay & Background Preload Blocker ─────────────────────────
+  // ── 3. Video Autoplay & Preload Blocker ────────────────────────────────────
   let lastUserGestureAt = 0;
   let lastClickedArea = null;
 
@@ -258,7 +259,7 @@
     return nativeMediaPlay.apply(this, args);
   };
 
-  // ── 4. Clean Native CSS & 1/2/3-Column Grid (Zero Body Overflow Hacks!) ────
+  // ── 4. Clean Native CSS & True 1/2/3-Column Post Grid ──────────────────────
   function isLoginOrCheckpoint() {
     return (
       location.pathname.startsWith('/login') ||
@@ -307,13 +308,12 @@
     const style = document.createElement('style');
     style.id = 'bf-content-style';
     style.textContent = `
-      /* Slim native scrollbars without touching body overflow! */
       ::-webkit-scrollbar { width: 7px; height: 7px; }
       ::-webkit-scrollbar-track { background: transparent; }
       ::-webkit-scrollbar-thumb { background: rgba(140, 146, 158, 0.36); border-radius: 99px; }
       ::-webkit-scrollbar-thumb:hover { background: rgba(140, 146, 158, 0.62); }
 
-      /* Hide redundant Facebook top web navbar cleanly (keep in DOM offscreen for SPA links) */
+      /* Hide redundant Facebook top web navbar cleanly (keep offscreen for SPA links) */
       html[data-bf-shell="1"] {
         --header-height: 0px !important;
       }
@@ -342,6 +342,7 @@
       html[data-bf-ads="1"] [aria-label="Sponsored"],
       html[data-bf-ads="1"] [aria-label="May Sponsor"],
       html[data-bf-ads="1"] a[href*="/ads/about"],
+      html[data-bf-ads="1"] [data-ad-rendering-role="sponsored_content"],
       html[data-bf-ads="1"] [data-pagelet="RightRail"] {
         display: none !important;
       }
@@ -354,22 +355,32 @@
       }
 
       html[data-bf-stories="1"] [aria-label="Stories"][role="region"],
-      html[data-bf-stories="1"] [data-pagelet="Stories"] {
+      html[data-bf-stories="1"] [data-pagelet="Stories"],
+      html[data-bf-stories="1"] [data-bf-stories-box="1"] {
         display: none !important;
       }
 
-      /* Reduce expensive GPU backdrop blurs */
       [role="dialog"], [data-pagelet] {
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
       }
 
       /* ── Multi-Column Post Grid (2 Columns & 3 Columns) on Home Feed ── */
+      /* Unlock ancestor column widths ONLY up to main, while keeping Composer & Stories capped at 680px! */
       html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-anc="1"],
       html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-anc="1"] {
         width: 100% !important;
         max-width: 100% !important;
         box-sizing: border-box !important;
+      }
+
+      /* Composer & Stories above the feed stay centered at Facebook's exact 680px native width */
+      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-top-bar="1"],
+      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-top-bar="1"] {
+        width: 100% !important;
+        max-width: 680px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
       }
 
       html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"] {
@@ -378,9 +389,9 @@
         gap: 16px !important;
         align-items: start !important;
         width: 100% !important;
-        max-width: 1280px !important;
+        max-width: 1380px !important;
         margin: 0 auto !important;
-        padding: 0 16px !important;
+        padding: 0 18px !important;
         box-sizing: border-box !important;
       }
 
@@ -392,22 +403,23 @@
         width: 100% !important;
         max-width: 1760px !important;
         margin: 0 auto !important;
-        padding: 0 16px !important;
+        padding: 0 18px !important;
         box-sizing: border-box !important;
       }
 
-      @media (max-width: 1100px) {
+      @media (max-width: 1120px) {
         html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] {
           grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
         }
       }
-      @media (max-width: 720px) {
+      @media (max-width: 740px) {
         html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"],
         html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] {
           grid-template-columns: minmax(0, 1fr) !important;
         }
       }
 
+      /* Each post cell inside the grid */
       html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"] > *,
       html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] > * {
         min-width: 0 !important;
@@ -415,23 +427,75 @@
         max-width: 100% !important;
         margin-left: 0 !important;
         margin-right: 0 !important;
+        overflow: hidden !important;
+      }
+
+      /* Full-span items (Composer, Stories, or 0px infinite-scroll sentinels inside feedList) */
+      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"] > [data-bf-full-span="1"],
+      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] > [data-bf-full-span="1"] {
+        grid-column: 1 / -1 !important;
+        max-width: 680px !important;
+        justify-self: center !important;
+        overflow: visible !important;
+      }
+      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"] > [data-bf-sentinel="1"],
+      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] > [data-bf-sentinel="1"] {
+        grid-column: 1 / -1 !important;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
 
-  // ── 5. Universal Feed List Discovery & 4-Layer Ad Shield ───────────────────
+  // ── 5. Precise Post-Only Feed Container Discovery & Ad/Reels Blocker ───────
+  function isStoriesOrComposerNode(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (
+      el.querySelector(
+        '[aria-label="Stories"], [data-pagelet="Stories"], a[href*="/stories/create"], [aria-label*="Create story"]'
+      )
+    ) {
+      return true;
+    }
+    const txt = (el.textContent || '').slice(0, 220);
+    if (txt.includes('Create story') || txt.includes("What's on your mind")) {
+      // Make sure it's not a huge ancestor holding the entire feed
+      if (el.querySelectorAll('[data-ad-rendering-role="profile_name"]').length === 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function isReelsTrayNode(el) {
+    if (!el || el.nodeType !== 1) return false;
+    // Never mistake an ancestor holding regular posts for a standalone Reels box
+    if (el.querySelectorAll('[data-ad-rendering-role="story_message"]').length >= 2) {
+      return false;
+    }
+    const reelLinks = el.querySelectorAll('a[href*="/reel/"]');
+    if (reelLinks.length >= 2) return true;
+
+    const headings = el.querySelectorAll('h2, h3, span[dir="auto"]');
+    for (let i = 0; i < headings.length && i < 12; i++) {
+      const t = (headings[i].textContent || '').trim();
+      if (t === 'Reels' || t === 'Reels and short videos') {
+        if (reelLinks.length >= 1) return true;
+      }
+    }
+    return false;
+  }
+
   function lowestCommonAncestor(nodes, stopBoundary) {
     if (nodes.length < 2) return null;
-    const firstChain = [];
+    const chain = [];
     let cur = nodes[0];
     while (cur && cur !== stopBoundary && cur !== document.body) {
-      firstChain.push(cur);
+      chain.push(cur);
       cur = cur.parentElement;
     }
-    if (stopBoundary) firstChain.push(stopBoundary);
+    if (stopBoundary) chain.push(stopBoundary);
 
-    for (const candidate of firstChain) {
+    for (const candidate of chain) {
       if (nodes.every((n) => candidate !== n && candidate.contains(n))) {
         return candidate;
       }
@@ -447,56 +511,93 @@
     const explicit = main.querySelector('[role="feed"]');
     if (explicit && explicit.children.length >= 2) return explicit;
 
-    // 2. Sibling container after the accessible "News Feed posts" h3 heading
+    // 2. ONLY match an <h3> if its text specifically announces Feed Posts (NEVER "Stories" or "Reels"!)
     const headings = main.querySelectorAll('h3');
     for (const h3 of headings) {
-      const next = h3.nextElementSibling;
-      if (next && next.tagName === 'DIV' && next.children.length >= 2) {
-        return next;
-      }
-      const pNext = h3.parentElement?.nextElementSibling;
-      if (pNext && pNext.tagName === 'DIV' && pNext.children.length >= 2) {
-        return pNext;
+      const label = (h3.textContent || '').trim();
+      if (/feed posts|news feed|mga post/i.test(label) && !/stories|reels/i.test(label)) {
+        const next = h3.nextElementSibling;
+        if (next && next.tagName === 'DIV' && next.children.length >= 2) return next;
+        const pNext = h3.parentElement?.nextElementSibling;
+        if (pNext && pNext.tagName === 'DIV' && pNext.children.length >= 2) return pNext;
       }
     }
 
-    // 3. Lowest Common Ancestor of post cards ([aria-posinset], FeedUnit, or top-level post articles/headers)
-    let cards = Array.from(main.querySelectorAll('div[aria-posinset], [data-pagelet^="FeedUnit"]'));
-    if (cards.length < 2) {
-      cards = Array.from(main.querySelectorAll('[role="article"]')).filter(
-        (el) => !el.parentElement?.closest('[role="article"], [role="dialog"]')
-      );
-    }
-    if (cards.length < 2) {
-      cards = Array.from(main.querySelectorAll('h4')).filter(
-        (el) => !el.closest('[role="dialog"], [role="navigation"], [role="complementary"]')
-      );
-    }
+    // 3. Mathematical LCA of real post markers (strictly excluding Stories, Reels, Comments, and Dialogs!)
+    const postMarkers = Array.from(
+      main.querySelectorAll(
+        '[data-ad-rendering-role="profile_name"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"], div[aria-posinset], [data-pagelet^="FeedUnit"], h4'
+      )
+    ).filter((el) => {
+      if (el.closest('[role="dialog"], [role="navigation"], [role="complementary"], [aria-label="Stories"], ul')) {
+        return false;
+      }
+      if (el.closest('a[href*="/stories/"], a[href*="/reel/"]')) return false;
+      if (isStoriesOrComposerNode(el)) return false;
+      if (el.parentElement?.closest('[role="article"]')) {
+        const outer = el.closest('[role="article"]');
+        if (outer?.parentElement?.closest('[role="article"]')) return false;
+      }
+      return true;
+    });
 
-    if (cards.length >= 2) {
-      const sample = cards.slice(0, 4);
-      const lca = lowestCommonAncestor(sample, main);
-      if (lca && lca !== main && lca.children.length >= 2) {
-        return lca;
+    if (postMarkers.length >= 2) {
+      // Pick markers from distinct posts (at least 180px vertical or different post trees)
+      const distinct = [postMarkers[0]];
+      for (let i = 1; i < postMarkers.length && distinct.length < 5; i++) {
+        const cand = postMarkers[i];
+        if (!distinct.some((prev) => prev.contains(cand) || cand.contains(prev))) {
+          distinct.push(cand);
+        }
+      }
+
+      if (distinct.length >= 2) {
+        const lca = lowestCommonAncestor(distinct, main);
+        if (lca && lca !== document.body && lca.children.length >= 2) {
+          // Verify lca is not a tiny inner box inside a single post
+          if (!lca.hasAttribute('data-ad-rendering-role')) {
+            return lca;
+          }
+        }
       }
     }
+
     return null;
   }
 
-  function tagFeedAncestors(feedEl) {
+  function tagFeedAndTopBars(feedEl) {
     if (!feedEl) return;
+    const main = document.querySelector('[role="main"]');
+    if (!main) return;
+
     if (feedEl.getAttribute('data-bf-feed-list') !== '1') {
-      document.querySelectorAll('[data-bf-feed-list="1"]').forEach((el) => el.removeAttribute('data-bf-feed-list'));
-      document.querySelectorAll('[data-bf-feed-anc="1"]').forEach((el) => el.removeAttribute('data-bf-feed-anc'));
+      document
+        .querySelectorAll('[data-bf-feed-list], [data-bf-feed-anc], [data-bf-top-bar]')
+        .forEach((el) => {
+          el.removeAttribute('data-bf-feed-list');
+          el.removeAttribute('data-bf-feed-anc');
+          el.removeAttribute('data-bf-top-bar');
+        });
       feedEl.setAttribute('data-bf-feed-list', '1');
     }
-    const main = document.querySelector('[role="main"]');
-    let p = feedEl.parentElement;
+
+    let child = feedEl;
+    let parent = feedEl.parentElement;
     let guard = 0;
-    while (p && p !== document.body && guard++ < 18) {
-      p.setAttribute('data-bf-feed-anc', '1');
-      if (p === main) break;
-      p = p.parentElement;
+    while (parent && parent !== document.body && guard++ < 18) {
+      parent.setAttribute('data-bf-feed-anc', '1');
+      // Any sibling of the feed branch (like Composer & Stories above the feed!) keeps native 680px width!
+      for (const sib of parent.children) {
+        if (sib !== child && !sib.contains(feedEl)) {
+          sib.setAttribute('data-bf-top-bar', '1');
+          if (sib.querySelector('a[href*="/stories/create"], [aria-label*="Create story"]')) {
+            sib.setAttribute('data-bf-stories-box', '1');
+          }
+        }
+      }
+      if (parent === main) break;
+      child = parent;
+      parent = parent.parentElement;
     }
   }
 
@@ -540,7 +641,7 @@
   function inspectReactPropsDeep(unit) {
     const sampleNodes = [unit];
     const descendants = unit.querySelectorAll('div, span, a, h4');
-    for (let i = 0; i < descendants.length && i < 42; i++) {
+    for (let i = 0; i < descendants.length && i < 65; i++) {
       sampleNodes.push(descendants[i]);
     }
 
@@ -562,7 +663,7 @@
           }
         } else if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) {
           let fib = domNode[key];
-          for (let up = 0; up < 7 && fib; up++, fib = fib.return) {
+          for (let up = 0; up < 9 && fib; up++, fib = fib.return) {
             if (seenFibers.has(fib)) break;
             seenFibers.add(fib);
             const p = fib.memoizedProps;
@@ -583,18 +684,24 @@
   }
 
   function inspectDomAdSignals(unit, onHome) {
+    // 1. Direct Meta ad-rendering-role & ad link attributes
     if (
       unit.querySelector(
-        '[aria-label="Sponsored"], [aria-label="May Sponsor"], a[href*="/ads/about"], a[href*="ad_id="], a[href*="/ads/preferences"]'
+        '[data-ad-rendering-role="sponsored_content"], [data-ad-rendering-role^="cta"], [aria-label="Sponsored"], [aria-label="May Sponsor"], a[href*="/ads/about"], a[href*="ad_id="], a[href*="/ads/preferences"]'
       )
     ) {
       return 'ad';
     }
 
-    // Check GraphQL-sniffed Sponsored post IDs in links
+    // 2. Reels carousel unit check
+    if (isReelsTrayNode(unit)) {
+      return 'reels';
+    }
+
+    // 3. GraphQL-sniffed Sponsored post IDs
     if (knownSponsoredIds.size > 0) {
       const anchors = unit.querySelectorAll('a[href]');
-      for (let i = 0; i < anchors.length && i < 20; i++) {
+      for (let i = 0; i < anchors.length && i < 24; i++) {
         const href = anchors[i].getAttribute('href') || '';
         for (const id of knownSponsoredIds) {
           if (href.includes(id)) return 'ad';
@@ -602,7 +709,7 @@
       }
     }
 
-    // Check aria-labelledby & SVG <use> references
+    // 4. aria-labelledby & SVG <use> references
     const labelled = unit.querySelectorAll('[aria-labelledby], use');
     for (let i = 0; i < labelled.length && i < 16; i++) {
       const el = labelled[i];
@@ -622,9 +729,9 @@
       }
     }
 
-    // Check short subtitle links near header (stripping zero-width obfuscation chars)
+    // 5. Subtitle text check
     const headerLinks = unit.querySelectorAll('a[role="link"], span[dir="auto"]');
-    for (let i = 0; i < headerLinks.length && i < 24; i++) {
+    for (let i = 0; i < headerLinks.length && i < 28; i++) {
       const el = headerLinks[i];
       if (el.getAttribute('aria-hidden') === 'true') continue;
       const clean = (el.textContent || '').replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
@@ -633,8 +740,8 @@
       }
     }
 
-    const headText = (unit.textContent || '').slice(0, 400);
-    if (!headText || headText.length < 20) return null;
+    const headText = (unit.textContent || '').slice(0, 420);
+    if (!headText || headText.length < 15) return null;
     if (/\bPaid partnership\b/i.test(headText)) return 'ad';
 
     if (onHome) {
@@ -647,18 +754,32 @@
       ) {
         return 'suggested';
       }
-      if (headText.includes('Reels and short videos')) {
-        return 'reels';
-      }
     }
     return null;
   }
 
   function processPostUnit(rawUnit) {
     if (!rawUnit || rawUnit.nodeType !== 1) return;
-    // Promote to direct child of feed-list if inside one so multi-column grid cells collapse cleanly
     const unit = rawUnit.closest('[data-bf-feed-list="1"] > *') || rawUnit;
     if (unit.dataset.bfChecked === 'done') return;
+
+    // Keep Composer & Stories full-span 680px centered if they ever live inside feedList
+    if (isStoriesOrComposerNode(unit)) {
+      unit.setAttribute('data-bf-full-span', '1');
+      if (unit.querySelector('a[href*="/stories/create"], [aria-label*="Create story"]')) {
+        unit.setAttribute('data-bf-stories-box', '1');
+      }
+      unit.dataset.bfChecked = 'done';
+      return;
+    }
+
+    // Tag 0px / empty infinite-scroll sentinel divs so they don't occupy a grid column cell
+    const textLen = (unit.textContent || '').trim().length;
+    if (textLen === 0 && !unit.querySelector('img, video, svg')) {
+      unit.setAttribute('data-bf-sentinel', '1');
+    } else {
+      unit.removeAttribute('data-bf-sentinel');
+    }
 
     unit.setAttribute('data-bf-feed-item', '1');
 
@@ -673,7 +794,7 @@
     }
 
     const onHome = isHomeFeedPage();
-    const verdict = inspectReactPropsDeep(unit) || inspectDomAdSignals(unit, onHome);
+    const verdict = inspectDomAdSignals(unit, onHome) || inspectReactPropsDeep(unit);
 
     if (verdict === 'ad') {
       unit.setAttribute('data-bf-hidden', 'ad');
@@ -697,7 +818,7 @@
       return;
     }
 
-    if ((unit.textContent || '').length > 45) {
+    if (textLen > 45) {
       unit.dataset.bfChecked = 'done';
     } else if (!unit.dataset.bfHydrateObs) {
       unit.dataset.bfHydrateObs = '1';
@@ -712,6 +833,53 @@
     }
   }
 
+  function sweepStandaloneReelsAndAds() {
+    const main = document.querySelector('[role="main"]');
+    if (!main) return;
+
+    // Catch standalone Reels trays even if Facebook renders them above feedList!
+    if (isHomeFeedPage()) {
+      const reelLinks = main.querySelectorAll('a[href*="/reel/"]:not([data-bf-reel-seen])');
+      reelLinks.forEach((a) => {
+        a.dataset.bfReelSeen = '1';
+        let box = a.parentElement;
+        let depth = 0;
+        while (box && box !== main && depth++ < 14) {
+          if (
+            box.parentElement?.getAttribute('data-bf-feed-list') === '1' ||
+            box.getAttribute('data-bf-top-bar') === '1'
+          ) {
+            if (isReelsTrayNode(box) && !box.hasAttribute('data-bf-hidden')) {
+              box.setAttribute('data-bf-hidden', 'reels');
+              blockedCount++;
+              pushRouteAndStats();
+            }
+            break;
+          }
+          box = box.parentElement;
+        }
+      });
+    }
+
+    // Catch any [data-ad-rendering-role^="cta"] or sponsored_content outside feedList
+    main
+      .querySelectorAll(
+        '[data-ad-rendering-role^="cta"]:not([data-bf-cta-seen]), [data-ad-rendering-role="sponsored_content"]:not([data-bf-cta-seen])'
+      )
+      .forEach((node) => {
+        node.dataset.bfCtaSeen = '1';
+        const outer =
+          node.closest('[data-bf-feed-list="1"] > *, div[data-virtualized], div[aria-posinset]') ||
+          node.closest('[role="article"]');
+        if (outer && !outer.hasAttribute('data-bf-hidden')) {
+          outer.setAttribute('data-bf-hidden', 'ad');
+          outer.dataset.bfChecked = 'done';
+          blockedCount++;
+          pushRouteAndStats();
+        }
+      });
+  }
+
   let watchedFeedEl = null;
   let feedListObserver = null;
   let scanQueued = false;
@@ -722,7 +890,7 @@
     setTimeout(() => {
       scanQueued = false;
       locateAndScanFeed();
-    }, 220);
+    }, 200);
   }
 
   function locateAndScanFeed() {
@@ -731,7 +899,7 @@
 
     const feedEl = locateFeedListContainer();
     if (feedEl) {
-      tagFeedAncestors(feedEl);
+      tagFeedAndTopBars(feedEl);
       if (feedEl !== watchedFeedEl) {
         if (feedListObserver) feedListObserver.disconnect();
         watchedFeedEl = feedEl;
@@ -747,15 +915,7 @@
       Array.from(feedEl.children).forEach(processPostUnit);
     }
 
-    // Also scan any standalone post units even if feedEl wasn't resolved yet
-    const main = document.querySelector('[role="main"]');
-    if (main) {
-      main
-        .querySelectorAll(
-          'div[aria-posinset]:not([data-bf-checked="done"]), [data-pagelet^="FeedUnit"]:not([data-bf-checked="done"])'
-        )
-        .forEach(processPostUnit);
-    }
+    sweepStandaloneReelsAndAds();
   }
 
   function pushRouteAndStats() {
@@ -765,7 +925,7 @@
     })?.catch(() => {});
   }
 
-  // ── 6. Calm Periodic Lifecycle (Zero Body Subtree Observer, Native Scroll!) ─
+  // ── 6. Calm Periodic Lifecycle ─────────────────────────────────────────────
   let lastUrl = location.href;
 
   function heartbeat() {
@@ -774,6 +934,7 @@
 
     if (location.href !== lastUrl) {
       lastUrl = location.href;
+      watchedFeedEl = null;
       syncDataAttributes();
       pushRouteAndStats();
     } else if (!document.documentElement.hasAttribute('data-bf-shell')) {
@@ -782,7 +943,6 @@
 
     locateAndScanFeed();
 
-    // Pause offscreen videos cleanly to save potato CPU/GPU
     document.querySelectorAll('video').forEach((v) => {
       if (v.paused) return;
       const r = v.getBoundingClientRect();
