@@ -20,7 +20,7 @@ use tauri_plugin_opener::OpenerExt;
 
 const FACEBOOK_HOME_URL: &str = "https://www.facebook.com/";
 const MESSENGER_URL: &str = "https://www.facebook.com/messages/";
-const SIDEBAR_WIDTH_LOGICAL: f64 = 224.0;
+const SIDEBAR_WIDTH_LOGICAL: f64 = 204.0;
 const INITIAL_WIDTH: f64 = 1360.0;
 const INITIAL_HEIGHT: f64 = 860.0;
 
@@ -39,10 +39,27 @@ const TRACKING_PARAMS: &[&str] = &[
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static IS_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+static IS_AUTH_SCREEN: AtomicBool = AtomicBool::new(false);
 static ADS_BLOCKED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 struct AppState {
     settings: Mutex<BetterFacebookSettings>,
+}
+
+fn is_external_redirect_shim(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    if h == "l.facebook.com" || h == "lm.facebook.com" {
+        return true;
+    }
+    let p = url.path().to_ascii_lowercase();
+    (h == "facebook.com"
+        || h.ends_with(".facebook.com")
+        || h == "messenger.com"
+        || h.ends_with(".messenger.com"))
+        && (p == "/l.php" || p.starts_with("/flx/warn"))
 }
 
 fn is_internal_facebook_host(host: &str) -> bool {
@@ -54,32 +71,32 @@ fn is_internal_facebook_host(host: &str) -> bool {
         || h.ends_with(".facebook.com")
         || h == "messenger.com"
         || h.ends_with(".messenger.com")
+        || h == "fbcdn.net"
+        || h.ends_with(".fbcdn.net")
+        || h == "facebook.net"
+        || h.ends_with(".facebook.net")
+        || h == "fb.com"
+        || h.ends_with(".fb.com")
         || h == "meta.com"
         || h.ends_with(".meta.com")
         || h == "fbsbx.com"
         || h.ends_with(".fbsbx.com")
+        || h == "instagram.com"
+        || h.ends_with(".instagram.com")
+        || h == "whatsapp.com"
+        || h.ends_with(".whatsapp.com")
 }
 
 fn unwrap_and_clean_url(raw: &Url) -> Url {
     let mut resolved = raw.clone();
-    if let Some(host) = resolved.host_str() {
-        let h = host.to_ascii_lowercase();
-        let p = resolved.path().to_ascii_lowercase();
-        let is_shim_host = h == "l.facebook.com" || h == "lm.facebook.com";
-        let is_shim_path = (h == "facebook.com"
-            || h.ends_with(".facebook.com")
-            || h.ends_with(".messenger.com"))
-            && (p == "/l.php" || p.starts_with("/flx/warn"));
-
-        if is_shim_host || is_shim_path {
-            let extracted = resolved
-                .query_pairs()
-                .find(|(k, _)| k == "u" || k == "href")
-                .map(|(_, v)| v.into_owned());
-            if let Some(target) = extracted {
-                if let Ok(parsed) = Url::parse(&target) {
-                    resolved = parsed;
-                }
+    if is_external_redirect_shim(&resolved) {
+        let extracted = resolved
+            .query_pairs()
+            .find(|(k, _)| k == "u" || k == "href")
+            .map(|(_, v)| v.into_owned());
+        if let Some(target) = extracted {
+            if let Ok(parsed) = Url::parse(&target) {
+                resolved = parsed;
             }
         }
     }
@@ -118,8 +135,7 @@ fn is_allowed_in_app_url(url: &Url) -> bool {
             if host == "tauri.localhost" || host == "ipc.localhost" {
                 return true;
             }
-            let p = url.path().to_ascii_lowercase();
-            if p == "/l.php" || p.starts_with("/flx/warn") {
+            if is_external_redirect_shim(url) {
                 return false;
             }
             is_internal_facebook_host(host)
@@ -155,7 +171,7 @@ fn relayout_webviews(app: &AppHandle) {
     };
     if win.is_minimized().unwrap_or(false) {
         return;
-    }
+    };
     let Ok(phys) = win.inner_size() else {
         return;
     };
@@ -166,20 +182,29 @@ fn relayout_webviews(app: &AppHandle) {
     let scale = win.scale_factor().unwrap_or(1.0);
     let sidebar_phys = ((SIDEBAR_WIDTH_LOGICAL * scale).round() as u32).min(phys.width);
     let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
+    let auth_screen = IS_AUTH_SCREEN.load(Ordering::SeqCst);
 
     if let Some(shell) = app.get_webview("shell") {
-        let shell_w = if overlay_open {
-            phys.width
+        if overlay_open {
+            let _ = shell.set_position(PhysicalPosition::new(0i32, 0i32));
+            let _ = shell.set_size(PhysicalSize::new(phys.width, phys.height));
+            let _ = shell.show();
+        } else if auth_screen {
+            let _ = shell.hide();
         } else {
-            sidebar_phys
-        };
-        let _ = shell.set_position(PhysicalPosition::new(0i32, 0i32));
-        let _ = shell.set_size(PhysicalSize::new(shell_w, phys.height));
+            let _ = shell.set_position(PhysicalPosition::new(0i32, 0i32));
+            let _ = shell.set_size(PhysicalSize::new(sidebar_phys, phys.height));
+            let _ = shell.show();
+        }
     }
 
     if let Some(fb) = app.get_webview("fb") {
         if overlay_open {
             let _ = fb.hide();
+        } else if auth_screen {
+            let _ = fb.set_position(PhysicalPosition::new(0i32, 0i32));
+            let _ = fb.set_size(PhysicalSize::new(phys.width, phys.height));
+            let _ = fb.show();
         } else {
             let fb_w = phys.width.saturating_sub(sidebar_phys);
             let _ = fb.set_position(PhysicalPosition::new(sidebar_phys as i32, 0i32));
@@ -293,7 +318,24 @@ fn trim_process_working_set() {
 fn trim_process_working_set() {}
 
 #[cfg(target_os = "windows")]
-fn is_blocked_telemetry_or_ad_uri(uri: &str) -> bool {
+fn configure_webview2_native_ux(webview: &Webview) {
+    let _ = webview.with_webview(|wv| unsafe {
+        let controller = wv.controller();
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+        if let Ok(settings) = core.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(false);
+            let _ = settings.SetAreDevToolsEnabled(false);
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_webview2_native_ux(_webview: &Webview) {}
+
+#[cfg(target_os = "windows")]
+fn is_blocked_external_ad_uri(uri: &str) -> bool {
     let lower = uri.to_ascii_lowercase();
     if lower.contains("ipc.localhost") || lower.contains("tauri.localhost") {
         return false;
@@ -303,11 +345,7 @@ fn is_blocked_telemetry_or_ad_uri(uri: &str) -> bool {
         || lower.contains("googlesyndication.com/")
         || lower.contains("google-analytics.com/")
         || lower.contains("fbthirdpartypixel.com/")
-        || lower.contains("://pixel.facebook.com/")
         || lower.contains("://an.facebook.com/")
-        || lower.contains("/ajax/bz?")
-        || lower.ends_with("/ajax/bz")
-        || lower.contains("/ajax/browser_error_reports/")
 }
 
 #[cfg(target_os = "windows")]
@@ -326,17 +364,14 @@ fn install_webview2_network_blocker(webview: &Webview) {
         };
         let env = wv.environment();
 
+        // Filter strictly external 3rd-party ad trackers; never intercept internal Facebook/Messenger XHRs or E2EE frames
         let filters = [
             "*://*.doubleclick.net/*",
             "*://*.googleadservices.com/*",
             "*://*.googlesyndication.com/*",
             "*://*.google-analytics.com/*",
             "*://*.fbthirdpartypixel.com/*",
-            "*://pixel.facebook.com/*",
             "*://an.facebook.com/*",
-            "https://*.facebook.com/ajax/bz*",
-            "https://*.facebook.com/ajax/browser_error_reports/*",
-            "https://*.messenger.com/ajax/bz*",
         ];
 
         for pattern in filters {
@@ -346,7 +381,7 @@ fn install_webview2_network_blocker(webview: &Webview) {
 
         let mut token = 0i64;
         let status_text = HSTRING::from("No Content");
-        let headers_text = HSTRING::from("Access-Control-Allow-Origin: *");
+        let headers_text = HSTRING::from("");
 
         let _ = core.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
@@ -358,7 +393,7 @@ fn install_webview2_network_blocker(webview: &Webview) {
                 req.Uri(&mut raw_uri)?;
                 let uri = take_pwstr(raw_uri);
 
-                if is_blocked_telemetry_or_ad_uri(&uri) {
+                if is_blocked_external_ad_uri(&uri) {
                     if let Ok(resp) =
                         env.CreateWebResourceResponse(None, 204, &status_text, &headers_text)
                     {
@@ -541,21 +576,55 @@ fn fb_history_action(app: AppHandle, action: String) -> Result<(), String> {
 fn set_overlay_open(app: AppHandle, open: bool) {
     OVERLAY_OPEN.store(open, Ordering::SeqCst);
     relayout_webviews(&app);
+    if open && IS_AUTH_SCREEN.load(Ordering::SeqCst) {
+        if let Some(shell) = app.get_webview("shell") {
+            let _ = shell.eval("window.__shellOpenAccountSwitcher?.();");
+            let _ = shell.set_focus();
+        }
+    }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
-fn report_stats(app: AppHandle, ads_blocked: usize, route_key: String, is_light: Option<bool>) {
+fn report_stats(
+    app: AppHandle,
+    ads_blocked: usize,
+    route_key: String,
+    is_light: Option<bool>,
+    is_auth: Option<bool>,
+    unread_msgs: Option<usize>,
+    unread_notifs: Option<usize>,
+    avatar_url: Option<String>,
+    user_name: Option<String>,
+) {
     ADS_BLOCKED_COUNT.store(ads_blocked, Ordering::Relaxed);
-    let light = is_light.unwrap_or(false);
+    let auth = is_auth.unwrap_or(false);
+    let prev_auth = IS_AUTH_SCREEN.swap(auth, Ordering::SeqCst);
+    if prev_auth != auth {
+        relayout_webviews(&app);
+    }
+
+    let light = if auth {
+        false
+    } else {
+        is_light.unwrap_or(false)
+    };
     if let Some(win) = app.get_window("main") {
         let _ = win.set_theme(Some(if light { Theme::Light } else { Theme::Dark }));
     }
+
     if let Some(shell) = app.get_webview("shell") {
-        if let Ok(rk) = serde_json::to_string(&route_key) {
-            let _ = shell.eval(&format!(
-                "window.__shellSyncState?.({{ adsBlocked: {ads_blocked}, routeKey: {rk}, isLight: {light} }});"
-            ));
-        }
+        let payload = serde_json::json!({
+            "adsBlocked": ads_blocked,
+            "routeKey": route_key,
+            "isLight": light,
+            "isAuth": auth,
+            "unreadMsgs": unread_msgs.unwrap_or(0),
+            "unreadNotifs": unread_notifs.unwrap_or(0),
+            "avatarUrl": avatar_url,
+            "userName": user_name,
+        });
+        let _ = shell.eval(&format!("window.__shellSyncState?.({payload});"));
     }
 }
 
@@ -742,7 +811,6 @@ fn quit_app(app: AppHandle) {
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
 
-    // Wait for previous instance to release locks cleanly during single-instance account switch
     if let Some(idx) = args.iter().position(|a| a == "--wait-pid") {
         if let Some(pid_str) = args.get(idx + 1) {
             if let Ok(pid) = pid_str.parse::<u32>() {
@@ -751,7 +819,6 @@ pub fn run() {
         }
     }
 
-    // Optional clean session wipe when logging out or removing an active slot
     if let Some(idx) = args.iter().position(|a| a == "--wipe-profile") {
         if let Some(wipe_id) = args.get(idx + 1) {
             let eb_dir = profile_webview_dir(wipe_id).join("EBWebView");
@@ -767,10 +834,11 @@ pub fn run() {
     let _ = std::fs::create_dir_all(&active_profile_dir);
     std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &active_profile_dir);
 
+    // Do NOT cap --renderer-process-limit; Messenger E2EE Secure Storage PIN requires dedicated worker/iframe processes!
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--disable-features=msVisualSearch,msEdgeSidebarV2,Translate,BackForwardCache --renderer-process-limit=2 --enable-gpu-rasterization --enable-zero-copy",
+            "--disable-features=msVisualSearch,msEdgeSidebarV2,Translate",
         );
     }
 
@@ -803,16 +871,16 @@ pub fn run() {
 
             if let Some(icon) = app.default_window_icon().cloned() {
                 let show_item =
-                    MenuItem::with_id(app, "show", "Show BetterFacebook", true, None::<&str>)?;
+                    MenuItem::with_id(app, "show", "Show Facebook", true, None::<&str>)?;
                 let settings_item =
-                    MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
+                    MenuItem::with_id(app, "settings", "Settings & Preferences", true, None::<&str>)?;
                 let messenger_item =
                     MenuItem::with_id(app, "messenger", "Open Messenger", true, None::<&str>)?;
                 let ram_item =
                     MenuItem::with_id(app, "trim_ram", "Free Up Memory", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
                 let quit_item =
-                    MenuItem::with_id(app, "quit", "Quit BetterFacebook", true, None::<&str>)?;
+                    MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
                 let menu = Menu::with_items(
                     app,
@@ -828,7 +896,7 @@ pub fn run() {
 
                 let _tray = TrayIconBuilder::new()
                     .icon(icon)
-                    .tooltip("BetterFacebook")
+                    .tooltip("Facebook")
                     .menu(&menu)
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "show" => restore_and_focus_main(app),
@@ -897,13 +965,13 @@ pub fn run() {
 
             let window = win_builder.build()?;
 
-            // 1. Permanent Native Sidebar & Settings WebView (local index.html)
+            // 1. Permanent Native Sidebar & Menu WebView (local index.html)
             let shell_init_json =
                 serde_json::to_string(&initial_settings).unwrap_or_else(|_| "{}".to_string());
             let shell_builder = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
                 .initialization_script(format!("window.__BF_INITIAL_SETTINGS__ = {shell_init_json};"));
 
-            let _shell_webview = window.add_child(
+            let shell_webview = window.add_child(
                 shell_builder,
                 LogicalPosition::new(0.0, 0.0),
                 LogicalSize::new(SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
@@ -918,11 +986,13 @@ pub fn run() {
             let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
                 .initialization_script(build_inject_bundle(&initial_settings))
                 .on_navigation(move |target| {
-                    if is_allowed_in_app_url(target) {
-                        true
-                    } else {
+                    // Only block explicit l.facebook.com / /l.php external link shims here so embedded iframes
+                    // and Messenger E2EE PIN enclave subframes are NEVER aborted!
+                    if is_external_redirect_shim(target) {
                         open_in_default_browser(&app_for_nav, target);
                         false
+                    } else {
+                        true
                     }
                 })
                 .on_new_window(move |target, features| {
@@ -935,6 +1005,7 @@ pub fn run() {
                         || path_lower.contains("rtc")
                         || path_lower.contains("oauth")
                         || path_lower.contains("login")
+                        || path_lower.contains("checkpoint")
                         || features.size().is_some();
 
                     if target.as_str() != "about:blank" && !is_popup {
@@ -962,6 +1033,8 @@ pub fn run() {
                 LogicalSize::new(INITIAL_WIDTH - SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
             )?;
 
+            configure_webview2_native_ux(&shell_webview);
+            configure_webview2_native_ux(&fb_webview);
             install_webview2_network_blocker(&fb_webview);
             relayout_webviews(app.handle());
 

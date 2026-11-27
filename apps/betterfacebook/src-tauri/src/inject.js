@@ -6,6 +6,8 @@
   const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
 
   const DEFAULT_SETTINGS = {
+    activeAccountId: 'account-1',
+    accounts: [{ id: 'account-1', name: 'Personal' }],
     feedColumns: 1,
     blockAds: true,
     hideSuggested: true,
@@ -17,22 +19,30 @@
 
   let cfg = Object.assign({}, DEFAULT_SETTINGS, window.__BF_INITIAL_SETTINGS__ || {});
   let blockedCount = 0;
+  let prevColsSetting = Number(cfg.feedColumns) || 1;
 
   invoke('get_settings')
     ?.then((loaded) => {
       if (loaded && typeof loaded === 'object') {
         cfg = Object.assign({}, DEFAULT_SETTINGS, loaded);
+        prevColsSetting = Number(cfg.feedColumns) || 1;
         syncDataAttributes();
         locateAndScanFeed();
+        scheduleMasonryLayout(true);
       }
     })
     .catch(() => {});
 
   window.__bfApplySettings = (next) => {
     if (!next || typeof next !== 'object') return;
+    const nextCols = Number(next.feedColumns) || 1;
+    const colsChanged = nextCols !== prevColsSetting;
+    prevColsSetting = nextCols;
     cfg = Object.assign({}, DEFAULT_SETTINGS, next);
     syncDataAttributes();
     locateAndScanFeed();
+    scheduleMasonryLayout(colsChanged);
+    syncAuthPersonalization();
   };
 
   window.__bfOnSuspend = () => {
@@ -57,7 +67,7 @@
               const u = new URL(a.href, location.origin);
               if (u.pathname === wantPath && !u.search) {
                 a.click();
-                setTimeout(pushRouteAndStats, 200);
+                setTimeout(pushRouteAndStats, 220);
                 return;
               }
             } catch {}
@@ -68,7 +78,7 @@
     window.location.href = targetUrl;
   };
 
-  // ── 1. Passive GraphQL Ad Sniffer (Zero response mutation) ─────────────────
+  // ── 1. Passive GraphQL Ad Sniffer (Home Feed text responses only) ──────────
   const knownSponsoredIds = new Set();
 
   try {
@@ -81,9 +91,10 @@
     };
 
     XMLHttpRequest.prototype.send = function (...args) {
-      if (this.__bfIsGraphql) {
+      if (this.__bfIsGraphql && cfg.blockAds && isHomeFeedPage()) {
         this.addEventListener('load', function () {
           try {
+            if (this.responseType && this.responseType !== 'text') return;
             const txt = this.responseText;
             if (!txt || (!txt.includes('"SPONSORED"') && !txt.includes('"sponsored_data":{'))) {
               return;
@@ -123,7 +134,7 @@
 
     const host = parsed.hostname.toLowerCase();
     const path = parsed.pathname.toLowerCase();
-    const isShimHost = host === 'l.facebook.com' || hHost(host);
+    const isShimHost = host === 'l.facebook.com' || host === 'lm.facebook.com';
     const isShimPath =
       (host === 'facebook.com' || host.endsWith('.facebook.com') || host.endsWith('.messenger.com')) &&
       (path === '/l.php' || path.startsWith('/flx/warn'));
@@ -145,10 +156,6 @@
     return parsed;
   }
 
-  function hHost(host) {
-    return host === 'lm.facebook.com';
-  }
-
   function isInternalFacebookHost(hostname) {
     const h = hostname.toLowerCase();
     if (h === 'l.facebook.com' || h === 'lm.facebook.com') return false;
@@ -157,6 +164,12 @@
       h.endsWith('.facebook.com') ||
       h === 'messenger.com' ||
       h.endsWith('.messenger.com') ||
+      h === 'fbcdn.net' ||
+      h.endsWith('.fbcdn.net') ||
+      h === 'facebook.net' ||
+      h.endsWith('.facebook.net') ||
+      h === 'fb.com' ||
+      h.endsWith('.fb.com') ||
       h === 'meta.com' ||
       h.endsWith('.meta.com') ||
       h.endsWith('.fbsbx.com')
@@ -187,7 +200,7 @@
 
   const nativeWindowOpen = window.open;
   window.open = function (url, ...rest) {
-    if (typeof url === 'string' && url.trim() && url !== 'about:blank') {
+    if (typeof url === 'string' && url.trim() && !url.startsWith('about:') && !url.startsWith('blob:')) {
       const resolved = unwrapFacebookUrl(url);
       if (resolved && !isInternalFacebookHost(resolved.hostname)) {
         invoke('open_external_url', { url: resolved.href })?.catch(() => {});
@@ -197,18 +210,207 @@
     return nativeWindowOpen.call(this, url, ...rest);
   };
 
+  // Keyboard & Mouse Back/Forward/Escape/Fullscreen Navigation
   document.addEventListener(
     'keydown',
     (e) => {
       if (e.key === 'F11' && !e.repeat) {
         e.preventDefault();
         invoke('toggle_main_fullscreen')?.catch(() => {});
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        history.back();
+        return;
+      }
+      if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        history.forward();
+        return;
+      }
+      if (e.key === 'Escape') {
+        closeContextMenu();
+        if (isStoriesViewer()) {
+          closeImmersiveViewer();
+        }
       }
     },
     true
   );
 
-  // ── 3. Video Autoplay & Preload Blocker ────────────────────────────────────
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 3) {
+      e.preventDefault();
+      if (isImmersiveViewer()) closeImmersiveViewer();
+      else history.back();
+    } else if (e.button === 4) {
+      e.preventDefault();
+      history.forward();
+    }
+  });
+
+  // ── 3. Clean Native Context Menu (Suppresses Browser Context Menu) ─────────
+  let ctxMenuEl = null;
+
+  function isEditableTarget(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    const input = el.closest('input, textarea, [contenteditable="true"], [role="textbox"]');
+    if (!input) return false;
+    if (input.tagName === 'INPUT') {
+      const t = (input.getAttribute('type') || 'text').toLowerCase();
+      if (['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'file', 'image'].includes(t)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function closeContextMenu() {
+    if (ctxMenuEl) {
+      ctxMenuEl.remove();
+      ctxMenuEl = null;
+    }
+  }
+
+  function openNativeContextMenu(x, y, items) {
+    closeContextMenu();
+    if (!items.length) return;
+
+    const isLight = (document.documentElement?.className || '').includes('__fb-light-mode') && !isAuthScreen();
+    const menu = document.createElement('div');
+    menu.id = 'bf-ctx-menu';
+    menu.style.cssText = [
+      'position:fixed',
+      'z-index:2147483647',
+      `background:${isLight ? '#ffffff' : '#242526'}`,
+      `color:${isLight ? '#050505' : '#e4e6eb'}`,
+      `border:1px solid ${isLight ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.1)'}`,
+      'border-radius:10px',
+      'padding:5px',
+      'min-width:176px',
+      'box-shadow:0 8px 24px rgba(0,0,0,0.38)',
+      "font-family:'Segoe UI Historic','Segoe UI',Helvetica,Arial,sans-serif",
+      'font-size:14px',
+      'user-select:none',
+    ].join(';');
+
+    items.forEach((item) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = item.label;
+      btn.style.cssText = [
+        'display:flex',
+        'align-items:center',
+        'width:100%',
+        'border:none',
+        'background:transparent',
+        'color:inherit',
+        'font:inherit',
+        'font-weight:500',
+        'padding:8px 11px',
+        'border-radius:7px',
+        'cursor:pointer',
+        'text-align:left',
+      ].join(';');
+      btn.onmouseenter = () => {
+        btn.style.background = isLight ? '#f0f2f5' : 'rgba(255,255,255,0.08)';
+      };
+      btn.onmouseleave = () => {
+        btn.style.background = 'transparent';
+      };
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        const fn = item.action;
+        closeContextMenu();
+        fn();
+      };
+      menu.appendChild(btn);
+    });
+
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    const clampedX = Math.min(x, window.innerWidth - rect.width - 8);
+    const clampedY = Math.min(y, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.max(8, clampedX)}px`;
+    menu.style.top = `${Math.max(8, clampedY)}px`;
+    ctxMenuEl = menu;
+  }
+
+  document.addEventListener(
+    'contextmenu',
+    (e) => {
+      // Allow native Windows 11 Cut/Copy/Paste/Spellcheck inside editable text boxes
+      if (isEditableTarget(e.target)) {
+        closeContextMenu();
+        return;
+      }
+
+      e.preventDefault();
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function') {
+        closeContextMenu();
+        return;
+      }
+
+      const items = [];
+      const selectedText = (window.getSelection?.()?.toString() || '').trim();
+      if (selectedText) {
+        items.push({
+          label: 'Copy',
+          action: () => {
+            try {
+              navigator.clipboard?.writeText(selectedText)?.catch(() => document.execCommand('copy'));
+            } catch {
+              try { document.execCommand('copy'); } catch {}
+            }
+          },
+        });
+      }
+
+      const anchor = target.closest('a[href]');
+      if (anchor) {
+        const rawHref = anchor.getAttribute('href') || '';
+        if (rawHref && !rawHref.startsWith('#') && !rawHref.startsWith('javascript:')) {
+          const clean = unwrapFacebookUrl(anchor.href || rawHref);
+          if (clean) {
+            items.push({
+              label: 'Open in Browser',
+              action: () => invoke('open_external_url', { url: clean.href })?.catch(() => {}),
+            });
+            items.push({
+              label: 'Copy Link',
+              action: () => navigator.clipboard?.writeText(clean.href)?.catch(() => {}),
+            });
+          }
+        }
+      }
+
+      const img = target.tagName === 'IMG' ? target : target.querySelector?.('img[src]');
+      if (img && img.src && img.src.startsWith('http') && items.length < 3) {
+        const src = img.src;
+        items.push({
+          label: 'Open Photo in Browser',
+          action: () => invoke('open_external_url', { url: src })?.catch(() => {}),
+        });
+        items.push({
+          label: 'Copy Photo Link',
+          action: () => navigator.clipboard?.writeText(src)?.catch(() => {}),
+        });
+      }
+
+      openNativeContextMenu(e.clientX, e.clientY, items);
+    },
+    true
+  );
+
+  document.addEventListener('mousedown', (e) => {
+    if (ctxMenuEl && !ctxMenuEl.contains(e.target)) closeContextMenu();
+  });
+  window.addEventListener('scroll', closeContextMenu, true);
+  window.addEventListener('blur', closeContextMenu);
+
+  // ── 4. Video Autoplay & Preload Blocker ────────────────────────────────────
   let lastUserGestureAt = 0;
   let lastClickedArea = null;
 
@@ -217,8 +419,14 @@
     lastUserGestureAt = Date.now();
     const t = e.target;
     if (t && typeof t.closest === 'function') {
+      const feedItem = t.closest('[data-bf-feed-item]');
+      if (feedItem && feedItem._bfCol != null) {
+        // Lock post's column on interaction ("See more", comments) so cards never shift sideways
+        feedItem._bfLockedCol = feedItem._bfCol;
+        feedItem._bfLockedCols = feedItem._bfColCount;
+      }
       lastClickedArea =
-        t.closest('[data-bf-feed-item], [aria-posinset], [role="article"], [role="dialog"]') || t;
+        feedItem || t.closest('[aria-posinset], [role="article"], [role="dialog"]') || t;
       const vid = t.tagName === 'VIDEO' ? t : lastClickedArea?.querySelector?.('video');
       if (vid) vid.dataset.bfAllowed = '1';
     }
@@ -238,7 +446,7 @@
 
   const nativeMediaPlay = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function (...args) {
-    if (this.tagName === 'VIDEO' && cfg.blockAutoplay) {
+    if (this.tagName === 'VIDEO' && cfg.blockAutoplay && !isStoriesViewer()) {
       const recentGesture = Date.now() - lastUserGestureAt < 1600;
       const allowedByClick =
         recentGesture &&
@@ -259,43 +467,157 @@
     return nativeMediaPlay.apply(this, args);
   };
 
-  // ── 4. Clean Native CSS & True 1/2/3-Column Post Grid ──────────────────────
-  function isLoginOrCheckpoint() {
+  // ── 5. Route, Auth, Story Viewer & Edge-to-Edge Detection ──────────────────
+  function isAuthScreen() {
+    const p = location.pathname;
+    if (
+      p.startsWith('/login') ||
+      p.startsWith('/checkpoint') ||
+      p.startsWith('/recover') ||
+      p.startsWith('/two_step_verification') ||
+      p.startsWith('/authentication') ||
+      p.startsWith('/reg')
+    ) {
+      return true;
+    }
+    if (
+      document.getElementById('login_form') ||
+      document.querySelector('input[name="pass"], form[action*="/login"]')
+    ) {
+      const hasLoggedInBanner = !!document.querySelector(
+        'div[role="banner"] [aria-label*="Notifications" i], div[role="banner"] [aria-label*="Messenger" i], div[role="banner"] [aria-label*="Your profile" i], div[role="banner"] [aria-label*="Account" i]'
+      );
+      if (!hasLoggedInBanner) return true;
+    }
+    return false;
+  }
+
+  function isMessengerPage() {
     return (
-      location.pathname.startsWith('/login') ||
-      location.pathname.startsWith('/checkpoint') ||
-      location.pathname.startsWith('/recover') ||
-      !!document.getElementById('login_form')
+      !isAuthScreen() &&
+      (location.hostname.includes('messenger.com') || location.pathname.startsWith('/messages'))
+    );
+  }
+
+  function isStoriesViewer() {
+    const p = location.pathname;
+    return !isAuthScreen() && (p === '/stories' || p.startsWith('/stories/'));
+  }
+
+  function isImmersiveViewer() {
+    if (isAuthScreen()) return false;
+    const p = location.pathname;
+    return (
+      p === '/stories' ||
+      p.startsWith('/stories/') ||
+      p.startsWith('/photo') ||
+      p.includes('/photos/')
     );
   }
 
   function isHomeFeedPage() {
     const p = location.pathname;
-    return (p === '/' || p === '') && !location.hostname.includes('messenger.com') && !isLoginOrCheckpoint();
+    return (
+      (p === '/' || p === '') &&
+      !location.hostname.includes('messenger.com') &&
+      !isAuthScreen()
+    );
   }
 
   function currentRouteKey() {
+    if (isAuthScreen()) return 'auth';
     const p = location.pathname;
     if (location.hostname.includes('messenger.com') || p.startsWith('/messages')) return 'messenger';
     if (p.startsWith('/notifications')) return 'notifications';
     if (p.startsWith('/friends')) return 'friends';
+    if (p.startsWith('/watch') || p.startsWith('/videos')) return 'video';
     if (p.startsWith('/groups')) return 'groups';
     if (p.startsWith('/marketplace')) return 'marketplace';
     if (p.startsWith('/saved')) return 'saved';
     if (p === '/me' || p === '/me/' || p.startsWith('/profile')) return 'profile';
-    if ((p === '/' || p === '') && location.search.includes('sk=h_chr')) return 'recent';
     if (p === '/' || p === '') return 'home';
     return '';
+  }
+
+  function closeImmersiveViewer() {
+    const beforeHref = location.href;
+    const closeCandidates = document.querySelectorAll(
+      'div[role="banner"] [aria-label="Close"], [role="dialog"] [aria-label="Close"], a[aria-label="Close"], [role="button"][aria-label="Close"]'
+    );
+    for (const btn of closeCandidates) {
+      try {
+        btn.click();
+        break;
+      } catch {}
+    }
+    setTimeout(() => {
+      if (location.href === beforeHref && isImmersiveViewer()) {
+        if (history.length > 1) {
+          history.back();
+        } else {
+          window.__bfSpaNavigate('https://www.facebook.com/');
+        }
+      }
+    }, 160);
+  }
+
+  function syncViewerCloseOverlay() {
+    const active = isImmersiveViewer();
+    let btn = document.getElementById('bf-viewer-close');
+    if (!active) {
+      if (btn) btn.remove();
+      return;
+    }
+    if (!btn && document.body) {
+      btn = document.createElement('button');
+      btn.id = 'bf-viewer-close';
+      btn.type = 'button';
+      btn.title = 'Close (Esc)';
+      btn.setAttribute('aria-label', 'Close');
+      btn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#e4e6eb" stroke-width="2.3" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+      btn.style.cssText = [
+        'position:fixed',
+        'top:14px',
+        'left:16px',
+        'z-index:2147483646',
+        'width:40px',
+        'height:40px',
+        'border-radius:50%',
+        'border:1px solid rgba(255,255,255,0.14)',
+        'background:rgba(24,25,26,0.86)',
+        'display:inline-flex',
+        'align-items:center',
+        'justify-content:center',
+        'cursor:pointer',
+        'box-shadow:0 4px 14px rgba(0,0,0,0.45)',
+        'transition:background 0.14s,transform 0.12s',
+      ].join(';');
+      btn.onmouseenter = () => {
+        btn.style.background = '#3a3b3c';
+      };
+      btn.onmouseleave = () => {
+        btn.style.background = 'rgba(24,25,26,0.86)';
+      };
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        closeImmersiveViewer();
+      };
+      document.body.appendChild(btn);
+    }
   }
 
   function syncDataAttributes() {
     const root = document.documentElement;
     if (!root) return;
-    const loggedInApp = !isLoginOrCheckpoint();
+    const auth = isAuthScreen();
     const cols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
 
-    root.setAttribute('data-bf-shell', loggedInApp ? '1' : '0');
+    root.setAttribute('data-bf-shell', auth ? '0' : '1');
+    root.setAttribute('data-bf-auth', auth ? '1' : '0');
     root.setAttribute('data-bf-home', isHomeFeedPage() ? '1' : '0');
+    root.setAttribute('data-bf-messenger', isMessengerPage() ? '1' : '0');
     root.setAttribute('data-bf-cols', String(cols));
     root.setAttribute('data-bf-ads', cfg.blockAds ? '1' : '0');
     root.setAttribute('data-bf-suggested', cfg.hideSuggested ? '1' : '0');
@@ -310,23 +632,29 @@
     style.textContent = `
       ::-webkit-scrollbar { width: 7px; height: 7px; }
       ::-webkit-scrollbar-track { background: transparent; }
-      ::-webkit-scrollbar-thumb { background: rgba(140, 146, 158, 0.36); border-radius: 99px; }
-      ::-webkit-scrollbar-thumb:hover { background: rgba(140, 146, 158, 0.62); }
+      ::-webkit-scrollbar-thumb { background: rgba(140, 146, 158, 0.34); border-radius: 99px; }
+      ::-webkit-scrollbar-thumb:hover { background: rgba(140, 146, 158, 0.58); }
 
-      /* Hide redundant Facebook top web navbar cleanly (keep offscreen for SPA links) */
-      html[data-bf-shell="1"] {
+      /* Force --header-height: 0px across all Facebook mount/theme roots so every page fills 100vh */
+      html[data-bf-shell="1"],
+      html[data-bf-shell="1"] body,
+      html[data-bf-shell="1"] [id^="mount_"],
+      html[data-bf-shell="1"] .__fb-dark-mode,
+      html[data-bf-shell="1"] .__fb-light-mode {
         --header-height: 0px !important;
       }
+
+      /* Keep Facebook top web navbar offscreen so SPA links & badge counters remain live */
       html[data-bf-shell="1"] div[role="banner"] {
         position: fixed !important;
-        top: -200px !important;
+        top: -220px !important;
         height: 0px !important;
         overflow: hidden !important;
         opacity: 0 !important;
         pointer-events: none !important;
       }
 
-      /* Clean Home layout: hide duplicate left web bookmarks, right rail promos, and floating chat fab */
+      /* Clean Home layout: hide duplicate web left bookmarks, right promos, and floating chat fab */
       html[data-bf-home="1"] [role="navigation"],
       html[data-bf-home="1"] [role="complementary"],
       html[data-bf-home="1"] [data-pagelet="RightRail"],
@@ -360,13 +688,7 @@
         display: none !important;
       }
 
-      [role="dialog"], [data-pagelet] {
-        backdrop-filter: none !important;
-        -webkit-backdrop-filter: none !important;
-      }
-
-      /* ── Multi-Column Post Grid (2 Columns & 3 Columns) on Home Feed ── */
-      /* Unlock ancestor column widths ONLY up to main, while keeping Composer & Stories capped at 680px! */
+      /* ── Multi-Column Masonry Feed (2 & 3 Columns) on Home ── */
       html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-anc="1"],
       html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-anc="1"] {
         width: 100% !important;
@@ -374,7 +696,7 @@
         box-sizing: border-box !important;
       }
 
-      /* Composer & Stories above the feed stay centered at Facebook's exact 680px native width */
+      /* Keep Composer & Stories centered at native 680px above the Masonry post wall */
       html[data-bf-home="1"][data-bf-cols="2"] [data-bf-top-bar="1"],
       html[data-bf-home="1"][data-bf-cols="3"] [data-bf-top-bar="1"] {
         width: 100% !important;
@@ -383,70 +705,512 @@
         margin-right: auto !important;
       }
 
-      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"] {
-        display: grid !important;
-        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        gap: 16px !important;
-        align-items: start !important;
-        width: 100% !important;
-        max-width: 1380px !important;
-        margin: 0 auto !important;
-        padding: 0 18px !important;
-        box-sizing: border-box !important;
-      }
-
-      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] {
-        display: grid !important;
-        grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-        gap: 16px !important;
-        align-items: start !important;
-        width: 100% !important;
-        max-width: 1760px !important;
-        margin: 0 auto !important;
-        padding: 0 18px !important;
-        box-sizing: border-box !important;
-      }
-
-      @media (max-width: 1120px) {
-        html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] {
-          grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        }
-      }
-      @media (max-width: 740px) {
-        html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"],
-        html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] {
-          grid-template-columns: minmax(0, 1fr) !important;
-        }
-      }
-
-      /* Each post cell inside the grid */
-      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"] > *,
-      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] > * {
-        min-width: 0 !important;
+      html[data-bf-home="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] {
+        position: relative !important;
+        display: block !important;
         width: 100% !important;
         max-width: 100% !important;
-        margin-left: 0 !important;
-        margin-right: 0 !important;
-        overflow: hidden !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        box-sizing: border-box !important;
       }
 
-      /* Full-span items (Composer, Stories, or 0px infinite-scroll sentinels inside feedList) */
-      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"] > [data-bf-full-span="1"],
-      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] > [data-bf-full-span="1"] {
-        grid-column: 1 / -1 !important;
-        max-width: 680px !important;
-        justify-self: center !important;
-        overflow: visible !important;
+      html[data-bf-home="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] > * {
+        box-sizing: border-box !important;
+        margin: 0 !important;
       }
-      html[data-bf-home="1"][data-bf-cols="2"] [data-bf-feed-list="1"] > [data-bf-sentinel="1"],
-      html[data-bf-home="1"][data-bf-cols="3"] [data-bf-feed-list="1"] > [data-bf-sentinel="1"] {
-        grid-column: 1 / -1 !important;
+
+      /* ── Personalized Native Dark Login Screen ── */
+      html[data-bf-auth="1"],
+      html[data-bf-auth="1"] body {
+        background: radial-gradient(circle at 50% -10%, rgba(8, 102, 255, 0.16), transparent 55%), #18191a !important;
+        color: #e4e6eb !important;
+        min-height: 100vh !important;
+      }
+      html[data-bf-auth="1"] [id^="mount_"],
+      html[data-bf-auth="1"] #globalContainer,
+      html[data-bf-auth="1"] #content,
+      html[data-bf-auth="1"] .fb_content {
+        background: transparent !important;
+      }
+      html[data-bf-auth="1"] [data-bf-login-promo="1"],
+      html[data-bf-auth="1"] [data-bf-login-footer="1"],
+      html[data-bf-auth="1"] #pageFooter,
+      html[data-bf-auth="1"] #reg_pages_msg {
+        display: none !important;
+      }
+      html[data-bf-auth="1"] [data-bf-login-shell="1"] {
+        min-height: 100vh !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+        padding: 24px !important;
+        margin: 0 !important;
+        border: none !important;
+        background: transparent !important;
+      }
+      html[data-bf-auth="1"] [data-bf-login-card="1"] {
+        width: 100% !important;
+        max-width: 410px !important;
+        background: #242526 !important;
+        border: 1px solid rgba(255, 255, 255, 0.09) !important;
+        border-radius: 18px !important;
+        padding: 28px 26px !important;
+        margin: 0 auto !important;
+        box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48) !important;
+      }
+      html[data-bf-auth="1"] [data-bf-login-card="1"] span,
+      html[data-bf-auth="1"] [data-bf-login-card="1"] h1,
+      html[data-bf-auth="1"] [data-bf-login-card="1"] h2,
+      html[data-bf-auth="1"] [data-bf-login-card="1"] div {
+        color: #e4e6eb;
+      }
+      html[data-bf-auth="1"] input[type="text"],
+      html[data-bf-auth="1"] input[type="email"],
+      html[data-bf-auth="1"] input[type="password"],
+      html[data-bf-auth="1"] input[type="tel"] {
+        background-color: #18191a !important;
+        color: #e4e6eb !important;
+        border: 1px solid #3a3b3c !important;
+        border-radius: 12px !important;
+        caret-color: #0866ff !important;
+      }
+      html[data-bf-auth="1"] input:focus {
+        border-color: #0866ff !important;
+        outline: none !important;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
   }
 
-  // ── 5. Precise Post-Only Feed Container Discovery & Ad/Reels Blocker ───────
+  // ── 6. Edge-to-Edge Layout Engine (Messenger & Full-Height Subpages) ───────
+  let hadMessengerStyles = false;
+
+  function clearMessengerEdgeStyles() {
+    if (!hadMessengerStyles) return;
+    hadMessengerStyles = false;
+    document.querySelectorAll('[data-bf-edge]').forEach((el) => {
+      el.removeAttribute('data-bf-edge');
+      el.style.removeProperty('margin');
+      el.style.removeProperty('padding');
+      el.style.removeProperty('gap');
+      el.style.removeProperty('border-radius');
+      el.style.removeProperty('height');
+      el.style.removeProperty('min-height');
+      el.style.removeProperty('max-height');
+      el.style.removeProperty('border-left');
+    });
+  }
+
+  function enforceEdgeToEdgeLayout() {
+    if (isAuthScreen()) {
+      clearMessengerEdgeStyles();
+      return;
+    }
+
+    // Always force --header-height: 0px directly on ancestors of [role="main"] & [role="navigation"]
+    const targets = [
+      document.documentElement,
+      document.body,
+      document.querySelector('[role="main"]'),
+      document.querySelector('[role="navigation"]'),
+    ];
+    for (const start of targets) {
+      let cur = start;
+      let guard = 0;
+      while (cur && cur.nodeType === 1 && guard++ < 14) {
+        if (cur.style.getPropertyValue('--header-height') !== '0px') {
+          cur.style.setProperty('--header-height', '0px', 'important');
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    if (!isMessengerPage()) {
+      clearMessengerEdgeStyles();
+      return;
+    }
+
+    // Messenger Edge-to-Edge: strip floating island margins/radius on full-height split panes
+    // (Never touch [role="dialog"] so E2EE PIN modals & media viewers stay pristine!)
+    const vh = window.innerHeight;
+    if (vh < 200) return;
+
+    const root = document.querySelector('[id^="mount_"]') || document.body;
+    if (!root) return;
+
+    const isLight = (document.documentElement?.className || '').includes('__fb-light-mode');
+    const dividerCss = isLight
+      ? '1px solid rgba(0, 0, 0, 0.1)'
+      : '1px solid rgba(255, 255, 255, 0.08)';
+
+    const queue = [{ el: root, depth: 0 }];
+    while (queue.length > 0) {
+      const { el, depth } = queue.shift();
+      if (depth > 9 || !el || el.nodeType !== 1) continue;
+      if (el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'banner') continue;
+
+      const rect = el.getBoundingClientRect();
+      if (rect.height >= vh * 0.72 && rect.top <= 68 && rect.width >= 200) {
+        hadMessengerStyles = true;
+        el.setAttribute('data-bf-edge', '1');
+        el.style.setProperty('--header-height', '0px', 'important');
+        el.style.setProperty('margin', '0px', 'important');
+        el.style.setProperty('border-radius', '0px', 'important');
+        el.style.setProperty('height', '100vh', 'important');
+        el.style.setProperty('max-height', '100vh', 'important');
+
+        // Check if this element is purely a structural frame around full-height panes
+        const visChildren = [];
+        for (const ch of el.children) {
+          if (ch.getAttribute('role') === 'dialog' || ch.getAttribute('role') === 'banner') continue;
+          const cr = ch.getBoundingClientRect();
+          if (cr.height > 20 && cr.width > 20) visChildren.push({ ch, cr });
+        }
+
+        if (visChildren.length > 0 && visChildren.every((v) => v.cr.height >= vh * 0.68)) {
+          el.style.setProperty('padding', '0px', 'important');
+          el.style.setProperty('gap', '0px', 'important');
+
+          if (visChildren.length >= 2) {
+            // Add crisp 1px split-pane dividers between side-by-side Messenger columns
+            visChildren.sort((a, b) => a.cr.left - b.cr.left);
+            for (let i = 1; i < visChildren.length; i++) {
+              if (visChildren[i].cr.left >= visChildren[i - 1].cr.right - 24) {
+                visChildren[i].ch.setAttribute('data-bf-edge', '1');
+                visChildren[i].ch.style.setProperty('border-left', dividerCss, 'important');
+              }
+            }
+          }
+        }
+
+        for (const ch of el.children) {
+          if (ch.tagName === 'DIV') queue.push({ el: ch, depth: depth + 1 });
+        }
+      } else if (depth < 4) {
+        for (const ch of el.children) {
+          if (ch.tagName === 'DIV') queue.push({ el: ch, depth: depth + 1 });
+        }
+      }
+    }
+  }
+
+  // ── 7. Personalized Native Dark Login Screen ───────────────────────────────
+  function syncAuthPersonalization() {
+    const auth = isAuthScreen();
+    let switchBtn = document.getElementById('bf-auth-switch');
+
+    if (!auth) {
+      if (switchBtn) switchBtn.remove();
+      const badge = document.getElementById('bf-login-brand');
+      if (badge) badge.remove();
+      return;
+    }
+
+    const activeAcc =
+      (cfg.accounts || []).find((a) => a.id === cfg.activeAccountId) ||
+      (cfg.accounts || [])[0] || { id: 'account-1', name: 'Personal' };
+    const slotName = activeAcc.name === 'Account 1' ? 'Personal' : activeAcc.name;
+
+    // Top-right "Switch Account" escape pill so user is never trapped on an unlogged-in slot
+    if (!switchBtn && document.body) {
+      switchBtn = document.createElement('button');
+      switchBtn.id = 'bf-auth-switch';
+      switchBtn.type = 'button';
+      switchBtn.style.cssText = [
+        'position:fixed',
+        'top:18px',
+        'right:20px',
+        'z-index:2147483645',
+        'height:36px',
+        'padding:0 15px',
+        'border-radius:999px',
+        'border:1px solid rgba(255,255,255,0.14)',
+        'background:#242526',
+        'color:#e4e6eb',
+        "font-family:'Segoe UI Historic','Segoe UI',Helvetica,Arial,sans-serif",
+        'font-size:13.5px',
+        'font-weight:600',
+        'cursor:pointer',
+        'box-shadow:0 4px 14px rgba(0,0,0,0.35)',
+      ].join(';');
+      switchBtn.onclick = () => invoke('set_overlay_open', { open: true })?.catch(() => {});
+      document.body.appendChild(switchBtn);
+    }
+    if (switchBtn) {
+      switchBtn.textContent = `${slotName} · Switch Account`;
+    }
+
+    // Personalize standard email/password login layout (leave 2FA / checkpoint challenges clean & intact)
+    const passInput = document.querySelector('input[name="pass"], input[type="password"]');
+    if (!passInput) return;
+
+    const formOrBox = passInput.closest('form') || passInput.parentElement?.parentElement?.parentElement;
+    if (!formOrBox) return;
+
+    // Find the compact card column holding the form (never wider than 620px in raw layout)
+    let card = formOrBox;
+    let p = formOrBox.parentElement;
+    let steps = 0;
+    while (p && p !== document.body && steps++ < 5) {
+      const txt = p.textContent || '';
+      if (txt.includes('Explore the things you love') || txt.includes('Connect with friends')) {
+        break;
+      }
+      if (p.querySelectorAll('ul li').length > 8) {
+        break;
+      }
+      card = p;
+      p = p.parentElement;
+    }
+
+    card.setAttribute('data-bf-login-card', '1');
+    if (card.parentElement && card.parentElement !== document.body) {
+      card.parentElement.setAttribute('data-bf-login-shell', '1');
+      // Hide marketing collage siblings that do NOT contain the login card
+      for (const sib of card.parentElement.children) {
+        if (sib !== card && !sib.contains(card) && !sib.querySelector('input')) {
+          sib.setAttribute('data-bf-login-promo', '1');
+        }
+      }
+    }
+
+    // Hide bottom 40-language footer lists
+    document.querySelectorAll('ul').forEach((ul) => {
+      if (ul.contains(passInput)) return;
+      const t = ul.textContent || '';
+      if (t.includes('English') && (t.includes('Español') || t.includes('Filipino') || t.includes('日本語'))) {
+        const footerBox = ul.closest('footer') || ul.parentElement?.parentElement || ul;
+        if (footerBox && !footerBox.contains(card)) {
+          footerBox.setAttribute('data-bf-login-footer', '1');
+        }
+      }
+    });
+
+    // Prepend clean Facebook emblem + slot subtitle inside the personalized login card
+    let brand = document.getElementById('bf-login-brand');
+    if (!brand) {
+      brand = document.createElement('div');
+      brand.id = 'bf-login-brand';
+      brand.style.cssText =
+        "display:flex;flex-direction:column;align-items:center;gap:8px;margin-bottom:18px;text-align:center;font-family:'Segoe UI Historic','Segoe UI',Helvetica,Arial,sans-serif";
+      brand.innerHTML = `
+        <span style="width:48px;height:48px;border-radius:50%;background:#0866ff;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(8,102,255,0.38)">
+          <svg viewBox="0 0 36 36" width="30" height="30" fill="#ffffff">
+            <path d="M25.65 23.5l.8-5.2h-4.99v-3.38c0-1.42.7-2.81 2.93-2.81h2.27V7.68s-2.06-.35-4.03-.35c-4.11 0-6.8 2.49-6.8 7v3.97h-4.57v5.2h4.57v12.37a18.1 18.1 0 0 0 5.62 0V23.5h4.2Z"/>
+          </svg>
+        </span>
+        <div id="bf-login-slot-title" style="font-size:13px;font-weight:600;color:#b0b3b8"></div>
+      `;
+      card.prepend(brand);
+    }
+    const slotLabel = document.getElementById('bf-login-slot-title');
+    if (slotLabel) slotLabel.textContent = `Account Slot · ${slotName}`;
+  }
+
+  // ── 8. True Gap-Filling Masonry Engine for 2 & 3 Columns ───────────────────
+  let watchedFeedEl = null;
+  let feedListObserver = null;
+  let masonryRaf = 0;
+
+  const itemResizeObserver =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => scheduleMasonryLayout(false))
+      : null;
+
+  window.addEventListener('resize', () => {
+    scheduleMasonryLayout(false);
+    if (isMessengerPage()) enforceEdgeToEdgeLayout();
+  });
+
+  function teardownMasonry(feedEl) {
+    if (!feedEl) return;
+    if (feedEl.hasAttribute('data-bf-masonry')) {
+      feedEl.removeAttribute('data-bf-masonry');
+      feedEl.style.removeProperty('height');
+      feedEl._bfTotalH = 0;
+    }
+    for (const ch of feedEl.children) {
+      if (ch._bfMasonryStyled) {
+        ch._bfMasonryStyled = false;
+        ch._bfW = 0;
+        ch._bfX = null;
+        ch._bfY = null;
+        ch._bfCol = null;
+        ch._bfLockedCol = null;
+        ch.style.removeProperty('position');
+        ch.style.removeProperty('top');
+        ch.style.removeProperty('left');
+        ch.style.removeProperty('width');
+        ch.style.removeProperty('max-width');
+        ch.style.removeProperty('transform');
+      }
+    }
+  }
+
+  function isUnitHiddenBySettings(el) {
+    const h = el.getAttribute('data-bf-hidden');
+    if (h === 'ad' && cfg.blockAds) return true;
+    if (h === 'suggested' && cfg.hideSuggested) return true;
+    if (h === 'reels' && cfg.hideReels) return true;
+    if (el.hasAttribute('data-bf-stories-box') && cfg.hideStories) return true;
+    return false;
+  }
+
+  function scheduleMasonryLayout(resetLocks) {
+    if (resetLocks && watchedFeedEl) {
+      for (const ch of watchedFeedEl.children) {
+        ch._bfLockedCol = null;
+        ch._bfLockedCols = null;
+      }
+    }
+    if (masonryRaf) return;
+    masonryRaf = requestAnimationFrame(() => {
+      masonryRaf = 0;
+      layoutMasonryFeed();
+    });
+  }
+
+  function layoutMasonryFeed() {
+    const feedEl = watchedFeedEl || document.querySelector('[data-bf-feed-list="1"]');
+    if (!feedEl) return;
+
+    const wantCols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
+    if (!isHomeFeedPage() || wantCols <= 1) {
+      teardownMasonry(feedEl);
+      return;
+    }
+
+    const containerW = feedEl.clientWidth || feedEl.parentElement?.clientWidth || 0;
+    if (containerW < 680) {
+      teardownMasonry(feedEl);
+      return;
+    }
+
+    const effCols = wantCols === 3 ? (containerW < 1080 ? 2 : 3) : 2;
+    const PAD_X = 16;
+    const GAP = 16;
+    const innerW = containerW - PAD_X * 2;
+    const colWidth = Math.floor((innerW - GAP * (effCols - 1)) / effCols);
+
+    if (feedEl.getAttribute('data-bf-masonry') !== '1') {
+      feedEl.setAttribute('data-bf-masonry', '1');
+    }
+
+    const activeItems = [];
+    const children = feedEl.children;
+
+    // Pass 1: Set column widths before batched height measurement
+    for (let i = 0; i < children.length; i++) {
+      const ch = children[i];
+      if (ch.nodeType !== 1) continue;
+      if (isUnitHiddenBySettings(ch)) continue;
+
+      if (itemResizeObserver && !ch._bfRoAttached) {
+        ch._bfRoAttached = true;
+        itemResizeObserver.observe(ch);
+      }
+
+      const isFullSpan = ch.getAttribute('data-bf-full-span') === '1';
+      const targetW = isFullSpan ? Math.min(680, innerW) : colWidth;
+
+      if (!ch._bfMasonryStyled) {
+        ch._bfMasonryStyled = true;
+        ch.style.setProperty('position', 'absolute', 'important');
+        ch.style.setProperty('top', '0px', 'important');
+        ch.style.setProperty('left', '0px', 'important');
+      }
+      if (ch._bfW !== targetW) {
+        ch._bfW = targetW;
+        ch.style.setProperty('width', `${targetW}px`, 'important');
+        ch.style.setProperty('max-width', `${targetW}px`, 'important');
+      }
+
+      activeItems.push({ ch, isFullSpan });
+    }
+
+    // Pass 2: Single batched DOM height read (zero layout thrashing)
+    const heights = new Array(activeItems.length);
+    for (let i = 0; i < activeItems.length; i++) {
+      heights[i] = activeItems[i].ch.offsetHeight;
+    }
+
+    // Pass 3: Shortest-column waterfall placement + batched translate3d writes
+    const colHeights = new Array(effCols).fill(0);
+    const now = performance.now();
+
+    for (let i = 0; i < activeItems.length; i++) {
+      const { ch, isFullSpan } = activeItems[i];
+      const h = heights[i];
+
+      if (isFullSpan) {
+        const y = Math.round(Math.max(...colHeights));
+        const x = Math.round((containerW - ch._bfW) / 2);
+        if (ch._bfX !== x || ch._bfY !== y) {
+          ch._bfX = x;
+          ch._bfY = y;
+          ch.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`, 'important');
+        }
+        const nextY = h >= 16 ? y + h + GAP : y;
+        colHeights.fill(nextY);
+        continue;
+      }
+
+      // Find current shortest column to fill vertical gaps dynamically
+      let shortestCol = 0;
+      for (let c = 1; c < effCols; c++) {
+        if (colHeights[c] < colHeights[shortestCol]) shortestCol = c;
+      }
+
+      if (h < 18) {
+        // Place 0px infinite-scroll sentinels at shortest column bottom so new posts load early!
+        const x = PAD_X + shortestCol * (colWidth + GAP);
+        const y = Math.round(colHeights[shortestCol]);
+        if (ch._bfX !== x || ch._bfY !== y) {
+          ch._bfX = x;
+          ch._bfY = y;
+          ch.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`, 'important');
+        }
+        continue;
+      }
+
+      if (!ch._bfHydratedAt && h >= 140) {
+        ch._bfHydratedAt = now;
+      }
+
+      let col = shortestCol;
+      if (ch._bfLockedCol != null && ch._bfLockedCols === effCols && ch._bfLockedCol < effCols) {
+        col = ch._bfLockedCol;
+      } else if (ch._bfHydratedAt && now - ch._bfHydratedAt > 1400) {
+        ch._bfLockedCol = col;
+        ch._bfLockedCols = effCols;
+      }
+
+      ch._bfCol = col;
+      ch._bfColCount = effCols;
+
+      const x = PAD_X + col * (colWidth + GAP);
+      const y = Math.round(colHeights[col]);
+
+      if (ch._bfX !== x || ch._bfY !== y) {
+        ch._bfX = x;
+        ch._bfY = y;
+        ch.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`, 'important');
+      }
+
+      colHeights[col] = y + h + GAP;
+    }
+
+    const totalH = Math.max(240, Math.ceil(Math.max(...colHeights)));
+    if (feedEl._bfTotalH !== totalH) {
+      feedEl._bfTotalH = totalH;
+      feedEl.style.setProperty('height', `${totalH}px`, 'important');
+    }
+  }
+
+  // ── 9. Post-Only Feed Container Discovery & Ad/Reels Blocker ───────────────
   function isStoriesOrComposerNode(el) {
     if (!el || el.nodeType !== 1) return false;
     if (
@@ -458,7 +1222,6 @@
     }
     const txt = (el.textContent || '').slice(0, 220);
     if (txt.includes('Create story') || txt.includes("What's on your mind")) {
-      // Make sure it's not a huge ancestor holding the entire feed
       if (el.querySelectorAll('[data-ad-rendering-role="profile_name"]').length === 0) {
         return true;
       }
@@ -468,7 +1231,6 @@
 
   function isReelsTrayNode(el) {
     if (!el || el.nodeType !== 1) return false;
-    // Never mistake an ancestor holding regular posts for a standalone Reels box
     if (el.querySelectorAll('[data-ad-rendering-role="story_message"]').length >= 2) {
       return false;
     }
@@ -478,8 +1240,8 @@
     const headings = el.querySelectorAll('h2, h3, span[dir="auto"]');
     for (let i = 0; i < headings.length && i < 12; i++) {
       const t = (headings[i].textContent || '').trim();
-      if (t === 'Reels' || t === 'Reels and short videos') {
-        if (reelLinks.length >= 1) return true;
+      if ((t === 'Reels' || t === 'Reels and short videos') && reelLinks.length >= 1) {
+        return true;
       }
     }
     return false;
@@ -507,11 +1269,9 @@
     const main = document.querySelector('[role="main"]');
     if (!main) return null;
 
-    // 1. Explicit role="feed" if present
     const explicit = main.querySelector('[role="feed"]');
     if (explicit && explicit.children.length >= 2) return explicit;
 
-    // 2. ONLY match an <h3> if its text specifically announces Feed Posts (NEVER "Stories" or "Reels"!)
     const headings = main.querySelectorAll('h3');
     for (const h3 of headings) {
       const label = (h3.textContent || '').trim();
@@ -523,7 +1283,6 @@
       }
     }
 
-    // 3. Mathematical LCA of real post markers (strictly excluding Stories, Reels, Comments, and Dialogs!)
     const postMarkers = Array.from(
       main.querySelectorAll(
         '[data-ad-rendering-role="profile_name"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"], div[aria-posinset], [data-pagelet^="FeedUnit"], h4'
@@ -542,7 +1301,6 @@
     });
 
     if (postMarkers.length >= 2) {
-      // Pick markers from distinct posts (at least 180px vertical or different post trees)
       const distinct = [postMarkers[0]];
       for (let i = 1; i < postMarkers.length && distinct.length < 5; i++) {
         const cand = postMarkers[i];
@@ -554,7 +1312,6 @@
       if (distinct.length >= 2) {
         const lca = lowestCommonAncestor(distinct, main);
         if (lca && lca !== document.body && lca.children.length >= 2) {
-          // Verify lca is not a tiny inner box inside a single post
           if (!lca.hasAttribute('data-ad-rendering-role')) {
             return lca;
           }
@@ -586,7 +1343,6 @@
     let guard = 0;
     while (parent && parent !== document.body && guard++ < 18) {
       parent.setAttribute('data-bf-feed-anc', '1');
-      // Any sibling of the feed branch (like Composer & Stories above the feed!) keeps native 680px width!
       for (const sib of parent.children) {
         if (sib !== child && !sib.contains(feedEl)) {
           sib.setAttribute('data-bf-top-bar', '1');
@@ -684,7 +1440,6 @@
   }
 
   function inspectDomAdSignals(unit, onHome) {
-    // 1. Direct Meta ad-rendering-role & ad link attributes
     if (
       unit.querySelector(
         '[data-ad-rendering-role="sponsored_content"], [data-ad-rendering-role^="cta"], [aria-label="Sponsored"], [aria-label="May Sponsor"], a[href*="/ads/about"], a[href*="ad_id="], a[href*="/ads/preferences"]'
@@ -693,12 +1448,8 @@
       return 'ad';
     }
 
-    // 2. Reels carousel unit check
-    if (isReelsTrayNode(unit)) {
-      return 'reels';
-    }
+    if (isReelsTrayNode(unit)) return 'reels';
 
-    // 3. GraphQL-sniffed Sponsored post IDs
     if (knownSponsoredIds.size > 0) {
       const anchors = unit.querySelectorAll('a[href]');
       for (let i = 0; i < anchors.length && i < 24; i++) {
@@ -709,7 +1460,6 @@
       }
     }
 
-    // 4. aria-labelledby & SVG <use> references
     const labelled = unit.querySelectorAll('[aria-labelledby], use');
     for (let i = 0; i < labelled.length && i < 16; i++) {
       const el = labelled[i];
@@ -729,7 +1479,6 @@
       }
     }
 
-    // 5. Subtitle text check
     const headerLinks = unit.querySelectorAll('a[role="link"], span[dir="auto"]');
     for (let i = 0; i < headerLinks.length && i < 28; i++) {
       const el = headerLinks[i];
@@ -763,22 +1512,14 @@
     const unit = rawUnit.closest('[data-bf-feed-list="1"] > *') || rawUnit;
     if (unit.dataset.bfChecked === 'done') return;
 
-    // Keep Composer & Stories full-span 680px centered if they ever live inside feedList
     if (isStoriesOrComposerNode(unit)) {
       unit.setAttribute('data-bf-full-span', '1');
       if (unit.querySelector('a[href*="/stories/create"], [aria-label*="Create story"]')) {
         unit.setAttribute('data-bf-stories-box', '1');
       }
       unit.dataset.bfChecked = 'done';
+      scheduleMasonryLayout(false);
       return;
-    }
-
-    // Tag 0px / empty infinite-scroll sentinel divs so they don't occupy a grid column cell
-    const textLen = (unit.textContent || '').trim().length;
-    if (textLen === 0 && !unit.querySelector('img, video, svg')) {
-      unit.setAttribute('data-bf-sentinel', '1');
-    } else {
-      unit.removeAttribute('data-bf-sentinel');
     }
 
     unit.setAttribute('data-bf-feed-item', '1');
@@ -800,6 +1541,7 @@
       unit.setAttribute('data-bf-hidden', 'ad');
       unit.dataset.bfChecked = 'done';
       blockedCount++;
+      scheduleMasonryLayout(false);
       pushRouteAndStats();
       return;
     }
@@ -807,6 +1549,7 @@
       unit.setAttribute('data-bf-hidden', 'suggested');
       unit.dataset.bfChecked = 'done';
       blockedCount++;
+      scheduleMasonryLayout(false);
       pushRouteAndStats();
       return;
     }
@@ -814,10 +1557,12 @@
       unit.setAttribute('data-bf-hidden', 'reels');
       unit.dataset.bfChecked = 'done';
       blockedCount++;
+      scheduleMasonryLayout(false);
       pushRouteAndStats();
       return;
     }
 
+    const textLen = (unit.textContent || '').trim().length;
     if (textLen > 45) {
       unit.dataset.bfChecked = 'done';
     } else if (!unit.dataset.bfHydrateObs) {
@@ -826,18 +1571,20 @@
       const obs = new MutationObserver(() => {
         tries++;
         processPostUnit(unit);
+        scheduleMasonryLayout(false);
         if (unit.dataset.bfChecked === 'done' || tries >= 5) obs.disconnect();
       });
       obs.observe(unit, { childList: true, subtree: true });
       setTimeout(() => obs.disconnect(), 6000);
     }
+
+    scheduleMasonryLayout(false);
   }
 
   function sweepStandaloneReelsAndAds() {
     const main = document.querySelector('[role="main"]');
     if (!main) return;
 
-    // Catch standalone Reels trays even if Facebook renders them above feedList!
     if (isHomeFeedPage()) {
       const reelLinks = main.querySelectorAll('a[href*="/reel/"]:not([data-bf-reel-seen])');
       reelLinks.forEach((a) => {
@@ -852,6 +1599,7 @@
             if (isReelsTrayNode(box) && !box.hasAttribute('data-bf-hidden')) {
               box.setAttribute('data-bf-hidden', 'reels');
               blockedCount++;
+              scheduleMasonryLayout(false);
               pushRouteAndStats();
             }
             break;
@@ -861,7 +1609,6 @@
       });
     }
 
-    // Catch any [data-ad-rendering-role^="cta"] or sponsored_content outside feedList
     main
       .querySelectorAll(
         '[data-ad-rendering-role^="cta"]:not([data-bf-cta-seen]), [data-ad-rendering-role="sponsored_content"]:not([data-bf-cta-seen])'
@@ -875,27 +1622,101 @@
           outer.setAttribute('data-bf-hidden', 'ad');
           outer.dataset.bfChecked = 'done';
           blockedCount++;
+          scheduleMasonryLayout(false);
           pushRouteAndStats();
         }
       });
   }
 
-  let watchedFeedEl = null;
-  let feedListObserver = null;
-  let scanQueued = false;
+  // ── 10. Live Profile Avatar, Name & Unread Badge Scraper ───────────────────
+  let cachedAvatarUrl = null;
+  let cachedUserName = null;
 
+  function parseBadgeNumber(selector) {
+    const banner = document.querySelector('div[role="banner"]');
+    if (!banner) return 0;
+    const nodes = banner.querySelectorAll(selector);
+    for (const el of nodes) {
+      const label = el.getAttribute('aria-label') || '';
+      const m = label.match(/(\d+)\s+unread/i);
+      if (m) return parseInt(m[1], 10) || 0;
+      const spans = el.querySelectorAll('span');
+      for (const s of spans) {
+        const t = (s.textContent || '').trim();
+        if (/^\d{1,2}\+?$/.test(t)) return parseInt(t, 10) || 0;
+      }
+    }
+    return 0;
+  }
+
+  function scrapeUserAndBadges() {
+    if (isAuthScreen()) {
+      return { unreadMsgs: 0, unreadNotifs: 0, avatarUrl: null, userName: null };
+    }
+
+    const banner = document.querySelector('div[role="banner"]');
+    if (banner) {
+      const profBtn = banner.querySelector(
+        '[aria-label="Your profile" i], [aria-label*="Account Controls" i], [aria-label*="Account" i]'
+      );
+      if (profBtn) {
+        const svgImg = profBtn.querySelector('image');
+        const htmlImg = profBtn.querySelector('img[src]');
+        const src =
+          svgImg?.getAttribute('xlink:href') ||
+          svgImg?.getAttribute('href') ||
+          htmlImg?.getAttribute('src');
+        if (src && src.startsWith('http')) cachedAvatarUrl = src;
+      }
+    }
+
+    if (!cachedUserName) {
+      // Try composer prompt ("What's on your mind, John Marc?") or hidden left nav profile link
+      const navName = document.querySelector('[role="navigation"] a[href*="/me"] span, [role="navigation"] ul li:first-child a span');
+      const nt = (navName?.textContent || '').trim();
+      if (nt && nt.length >= 2 && nt.length <= 42 && !/home|friends|menu/i.test(nt)) {
+        cachedUserName = nt;
+      } else {
+        const spans = document.querySelectorAll('[role="main"] span');
+        for (let i = 0; i < spans.length && i < 30; i++) {
+          const m = (spans[i].textContent || '').match(/What['’]s on your mind,\s*([^?]+)\?/i);
+          if (m && m[1]) {
+            cachedUserName = m[1].trim();
+            break;
+          }
+        }
+      }
+    }
+
+    return {
+      unreadMsgs: parseBadgeNumber('[aria-label*="Messenger" i]'),
+      unreadNotifs: parseBadgeNumber('[aria-label*="Notifications" i]'),
+      avatarUrl: cachedAvatarUrl,
+      userName: cachedUserName,
+    };
+  }
+
+  let scanQueued = false;
   function scheduleScan() {
     if (scanQueued) return;
     scanQueued = true;
     setTimeout(() => {
       scanQueued = false;
       locateAndScanFeed();
-    }, 200);
+    }, 180);
   }
 
   function locateAndScanFeed() {
     injectStyles();
     syncDataAttributes();
+    syncViewerCloseOverlay();
+    syncAuthPersonalization();
+    enforceEdgeToEdgeLayout();
+
+    if (!isHomeFeedPage()) {
+      if (watchedFeedEl) teardownMasonry(watchedFeedEl);
+      return;
+    }
 
     const feedEl = locateFeedListContainer();
     if (feedEl) {
@@ -909,42 +1730,63 @@
               if (added.nodeType === 1) processPostUnit(added);
             }
           }
+          scheduleMasonryLayout(false);
         });
         feedListObserver.observe(feedEl, { childList: true, subtree: false });
       }
       Array.from(feedEl.children).forEach(processPostUnit);
+      scheduleMasonryLayout(false);
     }
 
     sweepStandaloneReelsAndAds();
   }
 
   function pushRouteAndStats() {
+    const auth = isAuthScreen();
     const htmlCls = document.documentElement?.className || '';
-    const isLight = htmlCls.includes('__fb-light-mode');
+    const isLight = !auth && htmlCls.includes('__fb-light-mode');
+    const meta = scrapeUserAndBadges();
+
     invoke('report_stats', {
       adsBlocked: blockedCount,
       routeKey: currentRouteKey(),
       isLight,
+      isAuth: auth,
+      unreadMsgs: meta.unreadMsgs,
+      unreadNotifs: meta.unreadNotifs,
+      avatarUrl: meta.avatarUrl,
+      userName: meta.userName,
     })?.catch(() => {});
   }
 
-  // ── 6. Calm Periodic Lifecycle ─────────────────────────────────────────────
+  // ── 11. Calm Periodic Lifecycle ────────────────────────────────────────────
   let lastUrl = location.href;
+  let lastAuth = null;
+  let tick = 0;
 
   function heartbeat() {
     if (document.hidden) return;
     if (!document.getElementById('bf-content-style')) injectStyles();
 
-    if (location.href !== lastUrl) {
+    const authNow = isAuthScreen();
+    if (location.href !== lastUrl || authNow !== lastAuth) {
       lastUrl = location.href;
+      lastAuth = authNow;
       watchedFeedEl = null;
       syncDataAttributes();
+      syncViewerCloseOverlay();
+      syncAuthPersonalization();
+      enforceEdgeToEdgeLayout();
       pushRouteAndStats();
     } else if (!document.documentElement.hasAttribute('data-bf-shell')) {
       syncDataAttributes();
     }
 
     locateAndScanFeed();
+
+    if (++tick % 3 === 0) {
+      pushRouteAndStats();
+    }
 
     document.querySelectorAll('video').forEach((v) => {
       if (v.paused) return;
@@ -960,7 +1802,7 @@
     syncDataAttributes();
     locateAndScanFeed();
     pushRouteAndStats();
-    setInterval(heartbeat, 800);
+    setInterval(heartbeat, 750);
   }
 
   if (document.readyState === 'loading') {

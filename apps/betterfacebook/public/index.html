@@ -7,27 +7,34 @@
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     :root {
-      --rail-w: 224px;
+      --rail-w: 204px;
+      --bg-rail: #18191a;
       --bg-canvas: #18191a;
       --bg-surface: #242526;
       --bg-pill: #3a3b3c;
       --bg-hover: rgba(255, 255, 255, 0.08);
-      --border: #393a3b;
+      --bg-active: rgba(255, 255, 255, 0.09);
+      --border: rgba(255, 255, 255, 0.08);
+      --card-border: rgba(255, 255, 255, 0.07);
       --text: #e4e6eb;
       --muted: #b0b3b8;
       --blue: #0866ff;
-      --blue-tint: rgba(8, 102, 255, 0.15);
+      --blue-tint: rgba(8, 102, 255, 0.14);
+      --badge-red: #e41e3f;
       --danger: #f02849;
       --switch-off: #4e4f50;
-      --font: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+      --font: 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
     }
 
     html.light {
+      --bg-rail: #ffffff;
       --bg-canvas: #f0f2f5;
       --bg-surface: #ffffff;
       --bg-pill: #f0f2f5;
-      --bg-hover: rgba(0, 0, 0, 0.05);
+      --bg-hover: #f2f2f2;
+      --bg-active: #ebf5ff;
       --border: #e4e6eb;
+      --card-border: #e4e6eb;
       --text: #050505;
       --muted: #65676b;
       --blue: #0866ff;
@@ -53,143 +60,197 @@
       height: 100%;
     }
 
-    /* ── iPadOS Left Navigation Sidebar ── */
+    /* ── Authentic Meta / iPadOS Left Rail (No duplicate logo header) ── */
     #sidebar {
       width: var(--rail-w);
       min-width: var(--rail-w);
       height: 100%;
-      background: var(--bg-surface);
+      background: var(--bg-rail);
       border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      padding: 14px 12px;
-      gap: 12px;
-    }
-
-    .fb-header {
-      display: flex;
-      align-items: center;
+      padding: 12px 8px 10px;
       gap: 10px;
-      padding: 2px 6px 0;
     }
-    .fb-circle {
-      width: 34px;
-      height: 34px;
-      border-radius: 50%;
-      background: var(--blue);
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-    .fb-circle svg {
-      width: 22px;
-      height: 22px;
-      fill: #fff;
-    }
-    .fb-wordmark {
-      font-size: 23px;
-      font-weight: 800;
-      letter-spacing: -0.03em;
-      color: var(--text);
-      line-height: 1;
-    }
-    html.light .fb-wordmark { color: var(--blue); }
 
-    /* Pill Search Bar */
+    body.auth-mode #sidebar {
+      display: none;
+    }
+
+    /* Native Meta Search Pill */
     .search-pill {
       position: relative;
+      padding: 0 2px;
     }
     .search-pill svg {
       position: absolute;
-      left: 12px;
+      left: 14px;
       top: 50%;
       transform: translateY(-50%);
       width: 16px;
       height: 16px;
-      stroke: var(--muted);
-      fill: none;
-      stroke-width: 2;
+      fill: var(--muted);
       pointer-events: none;
     }
     .search-pill input {
       width: 100%;
-      height: 36px;
+      height: 38px;
       background: var(--bg-pill);
       border: 1px solid transparent;
       border-radius: 999px;
       color: var(--text);
       padding: 0 14px 0 36px;
       font-family: var(--font);
-      font-size: 14px;
+      font-size: 14.5px;
       outline: none;
-      transition: border-color 0.15s;
+      transition: background 0.14s, border-color 0.14s;
     }
     .search-pill input::placeholder { color: var(--muted); }
     .search-pill input:focus { border-color: var(--blue); }
 
-    /* Primary iPad Tabs */
+    /* Primary Meta Destination Rows */
     .tab-list {
       flex: 1;
       display: flex;
       flex-direction: column;
-      gap: 4px;
-      padding-top: 2px;
+      gap: 2px;
     }
 
     .tab-btn {
+      position: relative;
       width: 100%;
       height: 44px;
       border: none;
-      border-radius: 10px;
+      border-radius: 8px;
       background: transparent;
       color: var(--text);
       font-family: var(--font);
       font-size: 15px;
-      font-weight: 600;
-      padding: 0 12px;
+      font-weight: 500;
+      padding: 0 10px 0 8px;
       display: flex;
       align-items: center;
-      gap: 14px;
+      gap: 12px;
       cursor: pointer;
       text-align: left;
-      transition: background 0.12s, color 0.12s;
-    }
-    .tab-btn .icon-wrap {
-      width: 24px;
-      height: 24px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      color: var(--muted);
-      flex-shrink: 0;
-    }
-    .tab-btn svg {
-      width: 22px;
-      height: 22px;
-      stroke: currentColor;
-      fill: none;
-      stroke-width: 2;
-      stroke-linecap: round;
-      stroke-linejoin: round;
+      transition: background 0.12s;
     }
     .tab-btn:hover {
       background: var(--bg-hover);
     }
     .tab-btn.active {
-      background: var(--blue-tint);
-      color: var(--blue);
+      background: var(--bg-active);
+      font-weight: 600;
     }
-    .tab-btn.active .icon-wrap {
-      color: var(--blue);
+    .tab-btn.active::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 9px;
+      bottom: 9px;
+      width: 3.5px;
+      border-radius: 0 4px 4px 0;
+      background: var(--blue);
     }
 
+    .icon-slot {
+      width: 32px;
+      height: 32px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text);
+      flex-shrink: 0;
+    }
+    .icon-slot svg {
+      width: 24px;
+      height: 24px;
+      fill: currentColor;
+    }
+    .icon-slot .svg-solid { display: none; }
+    .tab-btn.active .icon-slot {
+      color: var(--blue);
+    }
+    .tab-btn.active .icon-slot .svg-outline { display: none; }
+    .tab-btn.active .icon-slot .svg-solid { display: block; }
+
+    .tab-label {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Meta Unread Red Pill Badge */
+    .nav-badge {
+      display: none;
+      min-width: 19px;
+      height: 19px;
+      padding: 0 5.5px;
+      border-radius: 999px;
+      background: var(--badge-red);
+      color: #ffffff;
+      font-size: 11.5px;
+      font-weight: 700;
+      align-items: center;
+      justify-content: center;
+      line-height: 1;
+    }
+    .nav-badge.visible {
+      display: inline-flex;
+    }
+
+    /* Bottom Profile / Menu Item (iPadOS style with real user avatar) */
     .sidebar-bottom {
       border-top: 1px solid var(--border);
-      padding-top: 10px;
+      padding-top: 8px;
+    }
+    .profile-nav-avatar {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--bg-pill);
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12.5px;
+      font-weight: 700;
+      flex-shrink: 0;
+      margin: 0 2px;
+    }
+    .profile-nav-avatar img {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+      object-fit: cover;
+      display: none;
+    }
+    .profile-nav-avatar.has-photo img { display: block; }
+    .profile-nav-avatar.has-photo .fallback-initial { display: none; }
+
+    .avatar-menu-dot {
+      position: absolute;
+      right: -2px;
+      bottom: -2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: var(--bg-pill);
+      border: 2px solid var(--bg-rail);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .avatar-menu-dot svg {
+      width: 7px;
+      height: 7px;
+      fill: var(--text);
     }
 
-    /* ── iPadOS Menu Sheet (#menu-pane) ── */
+    /* ── Menu & Preferences Sheet (#menu-pane) ── */
     #menu-pane {
       flex: 1;
       height: 100%;
@@ -200,14 +261,14 @@
     }
     #menu-pane.open { display: block; }
     #menu-pane::-webkit-scrollbar { width: 6px; }
-    #menu-pane::-webkit-scrollbar-thumb { background: rgba(140, 146, 158, 0.35); border-radius: 99px; }
+    #menu-pane::-webkit-scrollbar-thumb { background: rgba(140, 146, 158, 0.34); border-radius: 99px; }
 
     .menu-sheet {
-      max-width: 620px;
+      max-width: 600px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 16px;
     }
 
     .sheet-title-row {
@@ -216,20 +277,18 @@
       justify-content: space-between;
     }
     .sheet-title-row h1 {
-      font-size: 26px;
-      font-weight: 800;
-      letter-spacing: -0.02em;
+      font-size: 24px;
+      font-weight: 700;
     }
 
-    /* iPad Grouped Surface Card */
     .ios-card {
       background: var(--bg-surface);
-      border-radius: 14px;
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
       box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
       overflow: hidden;
     }
 
-    /* Profile & Account Switcher Header */
     .profile-banner {
       padding: 14px 16px;
       display: flex;
@@ -242,10 +301,11 @@
       align-items: center;
       gap: 12px;
       cursor: pointer;
+      min-width: 0;
     }
-    .avatar {
-      width: 42px;
-      height: 42px;
+    .avatar-lg {
+      width: 44px;
+      height: 44px;
       border-radius: 50%;
       background: var(--blue);
       color: #fff;
@@ -255,11 +315,21 @@
       align-items: center;
       justify-content: center;
       flex-shrink: 0;
+      overflow: hidden;
     }
+    .avatar-lg img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: none;
+    }
+    .avatar-lg.has-photo img { display: block; }
+    .avatar-lg.has-photo span { display: none; }
+
     .profile-info strong {
       display: block;
       font-size: 16px;
-      font-weight: 700;
+      font-weight: 600;
     }
     .profile-info span {
       font-size: 13px;
@@ -267,22 +337,22 @@
     }
 
     .pill-action {
-      height: 34px;
-      padding: 0 14px;
-      border-radius: 999px;
+      height: 36px;
+      padding: 0 15px;
+      border-radius: 8px;
       border: none;
       background: var(--bg-pill);
       color: var(--text);
       font-family: var(--font);
-      font-size: 13.5px;
+      font-size: 14px;
       font-weight: 600;
       cursor: pointer;
       transition: filter 0.12s;
+      flex-shrink: 0;
     }
-    .pill-action:hover { filter: brightness(1.1); }
+    .pill-action:hover { filter: brightness(1.08); }
     .pill-action.primary { background: var(--blue); color: #fff; }
 
-    /* Expandable Accounts Drawer */
     #accounts-drawer {
       display: none;
       border-top: 1px solid var(--border);
@@ -298,7 +368,7 @@
       justify-content: space-between;
       gap: 10px;
       padding: 8px 10px;
-      border-radius: 10px;
+      border-radius: 8px;
       background: var(--bg-canvas);
     }
     .acc-row-left {
@@ -309,8 +379,8 @@
       flex: 1;
     }
     .acc-avatar-sm {
-      width: 30px;
-      height: 30px;
+      width: 32px;
+      height: 32px;
       border-radius: 50%;
       background: var(--bg-pill);
       color: var(--text);
@@ -319,6 +389,13 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .acc-avatar-sm img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
     }
     .acc-row.current .acc-avatar-sm {
       background: var(--blue);
@@ -334,7 +411,7 @@
       height: 36px;
       background: var(--bg-canvas);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 8px;
       color: var(--text);
       padding: 0 12px;
       font-family: var(--font);
@@ -343,13 +420,17 @@
     }
     .add-acc-bar input:focus { border-color: var(--blue); }
 
-    /* iPad 2x2 Shortcut Tiles */
+    /* Shortcut Tiles (Hidden when in unlogged-in auth switcher mode) */
+    body.auth-mode .logged-in-only {
+      display: none !important;
+    }
+
     .section-label {
       font-size: 13px;
-      font-weight: 700;
+      font-weight: 600;
       color: var(--muted);
-      padding: 0 4px;
-      margin-bottom: -8px;
+      padding: 0 2px;
+      margin-bottom: -6px;
     }
     .shortcuts-grid {
       display: grid;
@@ -358,8 +439,8 @@
     }
     .shortcut-tile {
       background: var(--bg-surface);
-      border: none;
-      border-radius: 14px;
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
       padding: 14px 16px;
       color: var(--text);
       font-family: var(--font);
@@ -368,7 +449,7 @@
       align-items: flex-start;
       gap: 10px;
       cursor: pointer;
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
       transition: background 0.12s;
     }
     .shortcut-tile:hover { background: var(--bg-pill); }
@@ -385,18 +466,14 @@
     .tile-icon svg {
       width: 18px;
       height: 18px;
-      stroke: currentColor;
-      fill: none;
-      stroke-width: 2;
-      stroke-linecap: round;
-      stroke-linejoin: round;
+      fill: currentColor;
     }
     .shortcut-tile strong {
       font-size: 15px;
       font-weight: 600;
     }
 
-    /* Accordion Header ("Settings & Preferences") */
+    /* Settings & Preferences Accordion */
     .accordion-header {
       width: 100%;
       border: none;
@@ -404,8 +481,8 @@
       color: var(--text);
       font-family: var(--font);
       font-size: 16px;
-      font-weight: 700;
-      padding: 16px;
+      font-weight: 600;
+      padding: 15px 16px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -415,9 +492,7 @@
     .acc-chevron {
       width: 18px;
       height: 18px;
-      stroke: var(--muted);
-      fill: none;
-      stroke-width: 2.2;
+      fill: var(--muted);
       transition: transform 0.18s;
     }
     .ios-card.expanded .acc-chevron { transform: rotate(180deg); }
@@ -430,7 +505,6 @@
     }
     .ios-card.expanded .accordion-body { display: flex; }
 
-    /* iPadOS Segmented Control */
     .ios-seg-block {
       padding: 12px 0;
       border-bottom: 1px solid var(--border);
@@ -447,13 +521,13 @@
       grid-template-columns: repeat(3, 1fr);
       background: var(--bg-canvas);
       padding: 3px;
-      border-radius: 10px;
+      border-radius: 9px;
       gap: 3px;
     }
     .ios-seg-btn {
       height: 32px;
       border: none;
-      border-radius: 8px;
+      border-radius: 7px;
       background: transparent;
       color: var(--muted);
       font-family: var(--font);
@@ -465,10 +539,9 @@
     .ios-seg-btn.active {
       background: var(--bg-pill);
       color: var(--text);
-      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
     }
 
-    /* iOS Switch Rows */
     .ios-row {
       display: flex;
       align-items: center;
@@ -503,17 +576,16 @@
     .ios-switch input:checked + .ios-track { background: var(--blue); }
     .ios-switch input:checked + .ios-track::before { transform: translateX(20px); }
 
-    /* Full-width iPad Bottom Button */
     .logout-bar-btn {
       width: 100%;
-      height: 44px;
+      height: 42px;
       border: none;
-      border-radius: 12px;
+      border-radius: 8px;
       background: var(--bg-pill);
       color: var(--text);
       font-family: var(--font);
       font-size: 15px;
-      font-weight: 700;
+      font-weight: 600;
       cursor: pointer;
       transition: background 0.12s, color 0.12s;
     }
@@ -524,77 +596,111 @@
 <body>
   <div id="app">
     <aside id="sidebar">
-      <div class="fb-header">
-        <span class="fb-circle">
-          <svg viewBox="0 0 36 36">
-            <path d="M20.181 35.87C29.094 34.791 36 27.202 36 18c0-9.941-8.059-18-18-18S0 8.059 0 18c0 8.442 5.811 15.526 13.652 17.471L14 34h5.5l.681 1.87Z" fill="none"/>
-            <path d="M25.65 23.5l.8-5.2h-4.99v-3.38c0-1.42.7-2.81 2.93-2.81h2.27V7.68s-2.06-.35-4.03-.35c-4.11 0-6.8 2.49-6.8 7v3.97h-4.57v5.2h4.57v12.37a18.1 18.1 0 0 0 5.62 0V23.5h4.2Z"/>
-          </svg>
-        </span>
-        <span class="fb-wordmark">facebook</span>
-      </div>
-
       <form class="search-pill" id="search-form">
-        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <svg viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
         <input id="search-input" type="text" placeholder="Search Facebook" autocomplete="off" />
       </form>
 
       <nav class="tab-list">
+        <!-- Home (Meta Official 28x28 House Outline + Solid) -->
         <button class="tab-btn active" data-route="home" data-url="https://www.facebook.com/">
-          <span class="icon-wrap"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></svg></span>
-          <span>Home</span>
+          <span class="icon-slot">
+            <svg class="svg-outline" viewBox="0 0 28 28"><path d="M25.825 12.29C25.824 12.289 25.823 12.288 25.821 12.286L15.027 2.937C14.752 2.675 14.392 2.527 13.989 2.521 13.608 2.527 13.248 2.675 13.001 2.912L2.175 12.29C1.756 12.658 1.629 13.245 1.868 13.759 2.079 14.215 2.567 14.479 3.069 14.479L5 14.479 5 23.729C5 24.695 5.784 25.479 6.75 25.479L11 25.479C11.552 25.479 12 25.031 12 24.479L12 18.309C12 18.126 12.148 17.979 12.33 17.979L15.67 17.979C15.852 17.979 16 18.126 16 18.309L16 24.479C16 25.031 16.448 25.479 17 25.479L21.25 25.479C22.217 25.479 23 24.695 23 23.729L23 14.479 24.931 14.479C25.433 14.479 25.921 14.215 26.132 13.759 26.371 13.245 26.244 12.658 25.825 12.29ZM22.25 12.979C21.836 12.979 21.5 13.315 21.5 13.729L21.5 23.729C21.5 23.867 21.388 23.979 21.25 23.979L17.5 23.979 17.5 18.309C17.5 17.298 16.68 16.479 15.67 16.479L12.33 16.479C11.32 16.479 10.5 17.298 10.5 18.309L10.5 23.979 6.75 23.979C6.612 23.979 6.5 23.867 6.5 23.729L6.5 13.729C6.5 13.315 6.164 12.979 5.75 12.979L3.649 12.979 13.986 4.026 24.349 12.979 22.25 12.979Z"/></svg>
+            <svg class="svg-solid" viewBox="0 0 28 28"><path d="M17.5 23.979 21.25 23.979C22.217 23.979 23 23.195 23 22.229L23 14.479 24.931 14.479C25.433 14.479 25.921 14.215 26.132 13.759 26.371 13.245 26.244 12.658 25.825 12.29L15.027 2.937C14.752 2.675 14.392 2.527 13.989 2.521 13.608 2.527 13.248 2.675 13.001 2.912L2.175 12.29C1.756 12.658 1.629 13.245 1.868 13.759 2.079 14.215 2.567 14.479 3.069 14.479L5 14.479 5 22.229C5 23.195 5.784 23.979 6.75 23.979L10.5 23.979 10.5 17.979C10.5 17.151 11.172 16.479 12 16.479L16 16.479C16.828 16.479 17.5 17.151 17.5 17.979L17.5 23.979Z"/></svg>
+          </span>
+          <span class="tab-label">Home</span>
         </button>
 
+        <!-- Messenger (Meta Official Lightning Bubble Outline + Solid) -->
         <button class="tab-btn" data-route="messenger" data-url="https://www.facebook.com/messages/">
-          <span class="icon-wrap"><svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.8 7.3L3 20.5l1.7-5A8.5 8.5 0 1 1 21 11.5z"/><path d="m8.5 13 2.5-2.5 2 2 2.5-2.5"/></svg></span>
-          <span>Messenger</span>
+          <span class="icon-slot">
+            <svg class="svg-outline" viewBox="0 0 24 24"><path d="M12 2C6.36 2 2 6.13 2 11.7c0 2.91 1.19 5.44 3.14 7.17.16.13.26.35.27.57l.05 1.78c.04.57.61.94 1.13.71l1.98-.87c.17-.08.36-.1.55-.06.91.25 1.87.38 2.88.38 5.64 0 10-4.13 10-9.7C22 6.13 17.64 2 12 2Zm0 17.92c-.88 0-1.74-.12-2.55-.35a1.65 1.65 0 0 0-1.14.08l-1.32.58-.03-1.1a1.75 1.75 0 0 0-.59-1.26A7.94 7.94 0 0 1 3.75 11.7C3.75 7.1 7.36 3.75 12 3.75s8.25 3.35 8.25 7.95-3.61 8.22-8.25 8.22Zm4.89-10.36-2.9 4.61c-.46.73-1.44.91-2.13.4l-2.31-1.73a.6.6 0 0 0-.72 0l-3.12 2.37c-.42.32-.97-.18-.69-.63l2.9-4.61c.46-.73 1.44-.91 2.13-.4l2.31 1.73c.21.16.51.16.72 0l3.12-2.37c.42-.32.97.18.69.63Z"/></svg>
+            <svg class="svg-solid" viewBox="0 0 24 24"><path d="M12 2C6.36 2 2 6.13 2 11.7c0 2.91 1.19 5.44 3.14 7.17.16.13.26.35.27.57l.05 1.78c.04.57.61.94 1.13.71l1.98-.87c.17-.08.36-.1.55-.06.91.25 1.87.38 2.88.38 5.64 0 10-4.13 10-9.7C22 6.13 17.64 2 12 2zm5.89 7.56-2.9 4.61c-.46.73-1.44.91-2.13.4l-2.31-1.73a.6.6 0 0 0-.72 0l-3.12 2.37c-.42.32-.97-.18-.69-.63l2.9-4.61c.46-.73 1.44-.91 2.13-.4l2.31 1.73c.21.16.51.16.72 0l3.12-2.37c.42-.32.97.18.69.63z"/></svg>
+          </span>
+          <span class="tab-label">Messenger</span>
+          <span class="nav-badge" id="badge-msgs"></span>
         </button>
 
+        <!-- Notifications (Meta Official Bell Outline + Solid) -->
         <button class="tab-btn" data-route="notifications" data-url="https://www.facebook.com/notifications/">
-          <span class="icon-wrap"><svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></span>
-          <span>Notifications</span>
+          <span class="icon-slot">
+            <svg class="svg-outline" viewBox="0 0 28 28"><path d="M14 2.5a7.75 7.75 0 0 0-7.75 7.75v3.62c0 1.07-.37 2.11-1.05 2.94l-1.26 1.54A1.75 1.75 0 0 0 5.3 21.2h17.4a1.75 1.75 0 0 0 1.36-2.85l-1.26-1.54a4.64 4.64 0 0 1-1.05-2.94v-3.62A7.75 7.75 0 0 0 14 2.5Zm-6 7.75a6 6 0 1 1 12 0v3.62c0 1.47.51 2.9 1.44 4.04l1.15 1.41H5.41l1.15-1.41A6.39 6.39 0 0 0 8 13.87v-3.62ZM10.75 22.7a3.25 3.25 0 0 0 6.5 0h-6.5Z"/></svg>
+            <svg class="svg-solid" viewBox="0 0 28 28"><path d="M14 2.5a7.75 7.75 0 0 0-7.75 7.75v3.62c0 1.07-.37 2.11-1.05 2.94l-1.26 1.54A1.75 1.75 0 0 0 5.3 21.2h17.4a1.75 1.75 0 0 0 1.36-2.85l-1.26-1.54a4.64 4.64 0 0 1-1.05-2.94v-3.62A7.75 7.75 0 0 0 14 2.5ZM10.75 22.7a3.25 3.25 0 0 0 6.5 0h-6.5Z"/></svg>
+          </span>
+          <span class="tab-label">Notifications</span>
+          <span class="nav-badge" id="badge-notifs"></span>
         </button>
 
+        <!-- Friends (Meta Official Two-People Outline + Solid) -->
         <button class="tab-btn" data-route="friends" data-url="https://www.facebook.com/friends/">
-          <span class="icon-wrap"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5c0-3.1 2.9-5.2 6.5-5.2s6.5 2.1 6.5 5.2"/><path d="M16 11h5"/><path d="M18.5 8.5v5"/></svg></span>
-          <span>Friends</span>
+          <span class="icon-slot">
+            <svg class="svg-outline" viewBox="0 0 28 28"><path d="M10.5 4.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Zm-2.75 4.5a2.75 2.75 0 1 1 5.5 0 2.75 2.75 0 0 1-5.5 0Zm10.75-2.5a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Zm-2 3.75a2 2 0 1 1 4 0 2 2 0 0 1-4 0ZM10.5 15.25c-4.42 0-8 2.69-8 6v1.25c0 .69.56 1.25 1.25 1.25h13.5c.69 0 1.25-.56 1.25-1.25v-1.25c0-3.31-3.58-6-8-6Zm-6.25 6c0-2.26 2.74-4.25 6.25-4.25s6.25 1.99 6.25 4.25V22h-12.5v-.75Zm15.5-5.25c-1.08 0-2.1.21-2.98.58a6.7 6.7 0 0 1 2.73 4.67V22h4.75c.69 0 1.25-.56 1.25-1.25v-.5c0-2.66-2.54-4.25-5.75-4.25Z"/></svg>
+            <svg class="svg-solid" viewBox="0 0 28 28"><path d="M10.5 4.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Zm8 2a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5ZM10.5 15.25c-4.42 0-8 2.69-8 6v1.25c0 .69.56 1.25 1.25 1.25h13.5c.69 0 1.25-.56 1.25-1.25v-1.25c0-3.31-3.58-6-8-6Zm9.25.75c-1.08 0-2.1.21-2.98.58a6.98 6.98 0 0 1 3.23 5.67v.25h4.25c.69 0 1.25-.56 1.25-1.25v-.5c0-2.66-2.54-4.75-5.75-4.75Z"/></svg>
+          </span>
+          <span class="tab-label">Friends</span>
         </button>
 
+        <!-- Video / Watch (Meta Official Rounded Play Screen Outline + Solid) -->
+        <button class="tab-btn" data-route="video" data-url="https://www.facebook.com/watch/">
+          <span class="icon-slot">
+            <svg class="svg-outline" viewBox="0 0 28 28"><path d="M5.75 4A3.75 3.75 0 0 0 2 7.75v10.5A3.75 3.75 0 0 0 5.75 22h16.5A3.75 3.75 0 0 0 26 18.25V7.75A3.75 3.75 0 0 0 22.25 4H5.75ZM3.75 7.75c0-1.1.9-2 2-2h16.5c1.1 0 2 .9 2 2v10.5c0 1.1-.9 2-2 2H5.75c-1.1 0-2-.9-2-2V7.75Zm7.87 2.02a1 1 0 0 0-1.52.85v4.76a1 1 0 0 0 1.52.85l4.08-2.38a1 1 0 0 0 0-1.7l-4.08-2.38ZM9.25 24a.88.88 0 0 0 0 1.75h9.5a.88.88 0 0 0 0-1.75h-9.5Z"/></svg>
+            <svg class="svg-solid" viewBox="0 0 28 28"><path d="M5.75 4A3.75 3.75 0 0 0 2 7.75v10.5A3.75 3.75 0 0 0 5.75 22h16.5A3.75 3.75 0 0 0 26 18.25V7.75A3.75 3.75 0 0 0 22.25 4H5.75Zm5.87 5.77 4.48 2.6a.75.75 0 0 1 0 1.3l-4.48 2.6a.75.75 0 0 1-1.12-.65v-5.2a.75.75 0 0 1 1.12-.65ZM9.25 24a.88.88 0 0 0 0 1.75h9.5a.88.88 0 0 0 0-1.75h-9.5Z"/></svg>
+          </span>
+          <span class="tab-label">Video</span>
+        </button>
+
+        <!-- Groups (Meta Official Circle Community Outline + Solid) -->
         <button class="tab-btn" data-route="groups" data-url="https://www.facebook.com/groups/feed/">
-          <span class="icon-wrap"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><circle cx="16.5" cy="9.5" r="2.5"/><path d="M3 19.5c0-3 2.7-5 6-5s6 2 6 5"/><path d="M15 14.8c2.4.3 4.5 1.8 4.5 4.2"/></svg></span>
-          <span>Groups</span>
+          <span class="icon-slot">
+            <svg class="svg-outline" viewBox="0 0 28 28"><path d="M14 2C7.373 2 2 7.373 2 14s5.373 12 12 12 12-5.373 12-12S20.627 2 14 2ZM3.75 14C3.75 8.34 8.34 3.75 14 3.75S24.25 8.34 24.25 14c0 2.38-.81 4.57-2.17 6.31-.6-2.12-2.66-3.56-5.2-3.56h-5.76c-2.54 0-4.6 1.44-5.2 3.56A10.2 10.2 0 0 1 3.75 14Zm16.92 7.64a10.2 10.2 0 0 1-13.34 0c.43-1.82 1.98-3.14 3.79-3.14h5.76c1.81 0 3.36 1.32 3.79 3.14ZM14 7.75a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Zm-2 3.75a2 2 0 1 1 4 0 2 2 0 0 1-4 0Z"/></svg>
+            <svg class="svg-solid" viewBox="0 0 28 28"><path d="M14 2C7.373 2 2 7.373 2 14s5.373 12 12 12 12-5.373 12-12S20.627 2 14 2Zm0 5.5a3.85 3.85 0 1 1 0 7.7 3.85 3.85 0 0 1 0-7.7Zm0 16.75a10.22 10.22 0 0 1-7.52-3.28c.54-2.25 2.55-3.72 5.02-3.72h5c2.47 0 4.48 1.47 5.02 3.72A10.22 10.22 0 0 1 14 24.25Z"/></svg>
+          </span>
+          <span class="tab-label">Groups</span>
         </button>
 
+        <!-- Marketplace (Meta Official Scalloped Storefront Outline + Solid) -->
         <button class="tab-btn" data-route="marketplace" data-url="https://www.facebook.com/marketplace/">
-          <span class="icon-wrap"><svg viewBox="0 0 24 24"><path d="M3 9h18l-1.5 11a1 1 0 0 1-1 .9H5.5a1 1 0 0 1-1-.9L3 9z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/></svg></span>
-          <span>Marketplace</span>
+          <span class="icon-slot">
+            <svg class="svg-outline" viewBox="0 0 28 28"><path d="M5.62 3.5A2.25 2.25 0 0 0 3.5 5.03L2.12 9.4A3.85 3.85 0 0 0 4.5 14.17v8.08A2.25 2.25 0 0 0 6.75 24.5h14.5a2.25 2.25 0 0 0 2.25-2.25v-8.08a3.85 3.85 0 0 0 2.38-4.77L24.5 5.03A2.25 2.25 0 0 0 22.38 3.5H5.62Zm-.47 1.75h17.7l1.3 4.13a2.1 2.1 0 0 1-4.02.86.88.88 0 0 0-1.7 0 2.1 2.1 0 0 1-4.13 0 .88.88 0 0 0-1.7 0 2.1 2.1 0 0 1-4.02-.86l1.3-4.13h-4.73Zm1.1 9.2a3.86 3.86 0 0 0 3.2-.97 3.85 3.85 0 0 0 4.55.97 3.85 3.85 0 0 0 4.55-.97c.84.62 1.9.97 3.2.97v8.3H16.5v-5.5a1.25 1.25 0 0 0-1.25-1.25h-2.5a1.25 1.25 0 0 0-1.25 1.25v5.5H6.25v-8.3Z"/></svg>
+            <svg class="svg-solid" viewBox="0 0 28 28"><path d="M5.62 3.5A2.25 2.25 0 0 0 3.5 5.03L2.12 9.4a3.75 3.75 0 0 0 3.63 4.85c1.38 0 2.58-.74 3.25-1.85a3.75 3.75 0 0 0 6.5 0 3.75 3.75 0 0 0 6.5 0c.67 1.11 1.87 1.85 3.25 1.85a3.75 3.75 0 0 0 2.63-4.85L24.5 5.03A2.25 2.25 0 0 0 22.38 3.5H5.62ZM4.75 15.5v6.75A2.25 2.25 0 0 0 7 24.5h4.75v-6.25c0-.69.56-1.25 1.25-1.25h2c.69 0 1.25.56 1.25 1.25v6.25H21a2.25 2.25 0 0 0 2.25-2.25V15.5a5.3 5.3 0 0 1-3.25-.44 5.26 5.26 0 0 1-6 0 5.26 5.26 0 0 1-6 0 5.3 5.3 0 0 1-3.25.44Z"/></svg>
+          </span>
+          <span class="tab-label">Marketplace</span>
         </button>
       </nav>
 
       <div class="sidebar-bottom">
         <button class="tab-btn" id="btn-menu">
-          <span class="icon-wrap"><svg viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></span>
-          <span>Menu</span>
+          <span class="profile-nav-avatar" id="nav-avatar-wrap">
+            <img id="nav-avatar-img" alt="" />
+            <span class="fallback-initial" id="nav-avatar-initial">M</span>
+            <span class="avatar-menu-dot">
+              <svg viewBox="0 0 16 16"><path d="M2 3.5h12v1.8H2zm0 3.6h12v1.8H2zm0 3.6h12v1.8H2z"/></svg>
+            </span>
+          </span>
+          <span class="tab-label" id="nav-menu-label">Menu</span>
         </button>
       </div>
     </aside>
 
-    <!-- Authentic iPad Menu Tab View -->
+    <!-- iPad Menu & Account Switcher Sheet -->
     <main id="menu-pane">
       <div class="menu-sheet">
         <div class="sheet-title-row">
-          <h1>Menu</h1>
+          <h1 id="sheet-heading">Menu</h1>
           <button class="pill-action" id="btn-close-menu">Done</button>
         </div>
 
         <!-- Profile & Isolated Account Switcher -->
         <div class="ios-card">
           <div class="profile-banner">
-            <div class="profile-left" id="go-my-profile" title="View your Facebook profile">
-              <span class="avatar" id="menu-avatar">A</span>
+            <div class="profile-left" id="go-my-profile" title="Open your profile">
+              <span class="avatar-lg" id="menu-avatar-wrap">
+                <img id="menu-avatar-img" alt="" />
+                <span id="menu-avatar-initial">P</span>
+              </span>
               <div class="profile-info">
-                <strong id="menu-acc-name">Account 1</strong>
-                <span>View your profile</span>
+                <strong id="menu-acc-name">Personal</strong>
+                <span id="menu-acc-sub">View your profile</span>
               </div>
             </div>
             <button class="pill-action" id="btn-toggle-accounts">Switch Account</button>
@@ -610,26 +716,26 @@
         </div>
 
         <!-- iPad Shortcut Tiles -->
-        <div class="section-label">Shortcuts</div>
-        <div class="shortcuts-grid">
+        <div class="section-label logged-in-only">Shortcuts</div>
+        <div class="shortcuts-grid logged-in-only">
           <button class="shortcut-tile" data-jump="https://www.facebook.com/?sk=h_chr" data-route="home">
-            <span class="tile-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span>
+            <span class="tile-icon"><svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 10.41 3.29 3.3-1.42 1.41L11 13.24V6h2z"/></svg></span>
             <strong>Feeds (Most Recent)</strong>
           </button>
 
           <button class="shortcut-tile" data-jump="https://www.facebook.com/saved/" data-route="">
-            <span class="tile-icon"><svg viewBox="0 0 24 24"><path d="m19 21-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></span>
+            <span class="tile-icon"><svg viewBox="0 0 24 24"><path d="M17 3H7a2 2 0 0 0-2 2v16l7-3.5L19 21V5a2 2 0 0 0-2-2z"/></svg></span>
             <strong>Saved</strong>
           </button>
 
-          <button class="shortcut-tile" data-jump="https://www.facebook.com/watch/" data-route="">
-            <span class="tile-icon"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><polygon points="10 9 15 12 10 15 10 9" fill="currentColor" stroke="none"/></svg></span>
-            <strong>Video</strong>
+          <button class="shortcut-tile" data-jump="https://www.facebook.com/events/" data-route="">
+            <span class="tile-icon"><svg viewBox="0 0 24 24"><path d="M19 4h-1V2h-2v2H8V2H6v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 16H5V10h14v10z"/></svg></span>
+            <strong>Events</strong>
           </button>
 
-          <button class="shortcut-tile" data-jump="https://www.facebook.com/me/" data-route="">
-            <span class="tile-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg></span>
-            <strong>My Profile</strong>
+          <button class="shortcut-tile" data-jump="https://www.facebook.com/memories/" data-route="">
+            <span class="tile-icon"><svg viewBox="0 0 24 24"><path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6a7 7 0 1 1 2.05 4.95l-1.42 1.42A9 9 0 1 0 13 3zm-1 5v5l4.25 2.52.77-1.28-3.52-2.09V8z"/></svg></span>
+            <strong>Memories</strong>
           </button>
         </div>
 
@@ -637,12 +743,12 @@
         <div class="ios-card" id="prefs-accordion">
           <button class="accordion-header" id="btn-prefs-toggle">
             <span>Settings &amp; Preferences</span>
-            <svg class="acc-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+            <svg class="acc-chevron" viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>
           </button>
 
           <div class="accordion-body">
             <div class="ios-seg-block">
-              <span class="ios-seg-label">Feed Columns</span>
+              <span class="ios-seg-label">Home Feed Layout (Masonry)</span>
               <div class="ios-segmented" id="cols-control">
                 <button class="ios-seg-btn active" data-cols="1">Standard</button>
                 <button class="ios-seg-btn" data-cols="2">2 Columns</button>
@@ -700,8 +806,7 @@
           </div>
         </div>
 
-        <!-- Native iPad Full-Width Log Out Button -->
-        <button class="logout-bar-btn" id="btn-logout">Log Out</button>
+        <button class="logout-bar-btn logged-in-only" id="btn-logout">Log Out</button>
       </div>
     </main>
   </div>
@@ -709,6 +814,11 @@
   <script>
     (() => {
       const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
+
+      // Suppress browser right-click context menu on sidebar & Menu UI
+      document.addEventListener('contextmenu', (e) => {
+        if (!e.target?.closest?.('input, textarea')) e.preventDefault();
+      });
 
       let cfg = Object.assign(
         {
@@ -727,7 +837,24 @@
 
       let menuOpen = false;
       let currentRouteKey = 'home';
+      let isAuth = false;
       let logoutArmed = false;
+
+      function loadCachedProfileMeta(accountId) {
+        try {
+          const raw = localStorage.getItem('bf_meta_' + accountId);
+          return raw ? JSON.parse(raw) : {};
+        } catch {
+          return {};
+        }
+      }
+
+      function saveCachedProfileMeta(accountId, patch) {
+        try {
+          const prev = loadCachedProfileMeta(accountId);
+          localStorage.setItem('bf_meta_' + accountId, JSON.stringify(Object.assign(prev, patch)));
+        } catch {}
+      }
 
       invoke('get_settings')
         ?.then((loaded) => {
@@ -744,10 +871,34 @@
         render();
       };
 
-      window.__shellSyncState = ({ routeKey, isLight }) => {
+      window.__shellSyncState = ({
+        routeKey,
+        isLight,
+        isAuth: authFlag,
+        unreadMsgs,
+        unreadNotifs,
+        avatarUrl,
+        userName,
+      }) => {
         if (typeof isLight === 'boolean') {
           document.documentElement.classList.toggle('light', isLight);
         }
+        if (typeof authFlag === 'boolean') {
+          isAuth = authFlag;
+          document.body.classList.toggle('auth-mode', isAuth);
+        }
+
+        if (avatarUrl || userName) {
+          const patch = {};
+          if (avatarUrl) patch.avatarUrl = avatarUrl;
+          if (userName) patch.userName = userName;
+          saveCachedProfileMeta(cfg.activeAccountId || 'account-1', patch);
+          renderProfileAvatars();
+        }
+
+        setBadge('badge-msgs', unreadMsgs || 0);
+        setBadge('badge-notifs', unreadNotifs || 0);
+
         if (routeKey !== undefined && !menuOpen) {
           currentRouteKey = routeKey;
           syncActiveTab();
@@ -759,14 +910,38 @@
         document.getElementById('prefs-accordion').classList.add('expanded');
       };
 
+      window.__shellOpenAccountSwitcher = () => {
+        isAuth = true;
+        document.body.classList.add('auth-mode');
+        menuOpen = true;
+        document.getElementById('accounts-drawer').classList.add('open');
+        document.getElementById('sheet-heading').textContent = 'Switch Account';
+        renderMenuState();
+      };
+
       window.__shellOverlayClosed = () => {
         menuOpen = false;
         renderMenuState();
       };
 
+      function setBadge(id, count) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (count > 0) {
+          el.textContent = count > 99 ? '99+' : String(count);
+          el.classList.add('visible');
+        } else {
+          el.textContent = '';
+          el.classList.remove('visible');
+        }
+      }
+
       function setMenuOpen(open) {
         menuOpen = open;
         logoutArmed = false;
+        if (!open) {
+          document.getElementById('sheet-heading').textContent = 'Menu';
+        }
         renderMenuState();
         invoke('set_overlay_open', { open })?.catch(() => {});
       }
@@ -792,14 +967,58 @@
         invoke('save_settings', { settings: cfg })?.catch(() => {});
       }
 
-      function render() {
+      function applyAvatarElement(wrapEl, imgEl, initialEl, photoUrl, fallbackText) {
+        initialEl.textContent = (fallbackText.trim()[0] || 'P').toUpperCase();
+        if (photoUrl) {
+          imgEl.onload = () => wrapEl.classList.add('has-photo');
+          imgEl.onerror = () => wrapEl.classList.remove('has-photo');
+          if (imgEl.getAttribute('src') !== photoUrl) {
+            imgEl.src = photoUrl;
+          } else if (imgEl.complete && imgEl.naturalWidth > 0) {
+            wrapEl.classList.add('has-photo');
+          }
+        } else {
+          wrapEl.classList.remove('has-photo');
+          imgEl.removeAttribute('src');
+        }
+      }
+
+      function renderProfileAvatars() {
         const activeAcc =
           (cfg.accounts || []).find((a) => a.id === cfg.activeAccountId) ||
           (cfg.accounts || [])[0] || { id: 'account-1', name: 'Personal' };
 
-        const displayName = activeAcc.name === 'Account 1' ? 'Personal' : activeAcc.name;
-        document.getElementById('menu-acc-name').textContent = displayName;
-        document.getElementById('menu-avatar').textContent = (displayName.trim()[0] || 'P').toUpperCase();
+        const slotLabel = activeAcc.name === 'Account 1' ? 'Personal' : activeAcc.name;
+        const meta = loadCachedProfileMeta(activeAcc.id);
+        const realName = meta.userName || slotLabel;
+
+        document.getElementById('menu-acc-name').textContent = isAuth ? slotLabel : realName;
+        document.getElementById('menu-acc-sub').textContent = isAuth
+          ? 'Not signed in yet'
+          : meta.userName && meta.userName !== slotLabel
+          ? `${slotLabel} · View your profile`
+          : 'View your profile';
+
+        document.getElementById('nav-menu-label').textContent = meta.userName || 'Menu';
+
+        applyAvatarElement(
+          document.getElementById('nav-avatar-wrap'),
+          document.getElementById('nav-avatar-img'),
+          document.getElementById('nav-avatar-initial'),
+          meta.avatarUrl,
+          realName
+        );
+        applyAvatarElement(
+          document.getElementById('menu-avatar-wrap'),
+          document.getElementById('menu-avatar-img'),
+          document.getElementById('menu-avatar-initial'),
+          isAuth ? null : meta.avatarUrl,
+          realName
+        );
+      }
+
+      function render() {
+        renderProfileAvatars();
 
         const cols = Number(cfg.feedColumns) || 1;
         document.querySelectorAll('#cols-control .ios-seg-btn').forEach((b) => {
@@ -821,7 +1040,12 @@
 
         (cfg.accounts || []).forEach((acc) => {
           const isCurrent = acc.id === cfg.activeAccountId;
-          const labelText = acc.name === 'Account 1' ? 'Personal' : acc.name;
+          const slotLabel = acc.name === 'Account 1' ? 'Personal' : acc.name;
+          const accMeta = loadCachedProfileMeta(acc.id);
+          const shownTitle =
+            accMeta.userName && accMeta.userName !== slotLabel
+              ? `${accMeta.userName} (${slotLabel})`
+              : slotLabel;
 
           const row = document.createElement('div');
           row.className = 'acc-row' + (isCurrent ? ' current' : '');
@@ -831,11 +1055,20 @@
 
           const av = document.createElement('span');
           av.className = 'acc-avatar-sm';
-          av.textContent = (labelText.trim()[0] || 'P').toUpperCase();
+          if (accMeta.avatarUrl) {
+            const im = document.createElement('img');
+            im.src = accMeta.avatarUrl;
+            im.onerror = () => {
+              av.textContent = (shownTitle.trim()[0] || 'P').toUpperCase();
+            };
+            av.appendChild(im);
+          } else {
+            av.textContent = (shownTitle.trim()[0] || 'P').toUpperCase();
+          }
 
           const nameEl = document.createElement('strong');
           nameEl.style.fontSize = '14px';
-          nameEl.textContent = labelText + (isCurrent ? ' (Active)' : '');
+          nameEl.textContent = shownTitle + (isCurrent ? ' · Active' : '');
 
           left.append(av, nameEl);
 
@@ -857,15 +1090,18 @@
           ren.onclick = () => {
             const inp = document.createElement('input');
             inp.type = 'text';
-            inp.value = labelText;
-            inp.style.cssText = 'height:30px;background:var(--bg-surface);border:1px solid var(--blue);border-radius:8px;color:var(--text);padding:0 8px;font-size:13.5px;width:150px;outline:none';
+            inp.value = slotLabel;
+            inp.style.cssText =
+              'height:30px;background:var(--bg-surface);border:1px solid var(--blue);border-radius:8px;color:var(--text);padding:0 8px;font-size:13.5px;width:150px;outline:none';
             nameEl.replaceWith(inp);
             inp.focus();
             inp.select();
             const done = async () => {
               const v = inp.value.trim();
               if (v && v !== acc.name) {
-                const updated = await invoke('rename_account', { accountId: acc.id, name: v }).catch(() => null);
+                const updated = await invoke('rename_account', { accountId: acc.id, name: v }).catch(
+                  () => null
+                );
                 if (updated) cfg = updated;
               }
               render();
@@ -898,7 +1134,6 @@
         });
       }
 
-      // Navigation tabs
       document.querySelectorAll('.tab-btn[data-url]').forEach((btn) => {
         btn.addEventListener('click', () => {
           currentRouteKey = btn.getAttribute('data-route') || 'home';
@@ -918,6 +1153,10 @@
       });
 
       document.getElementById('go-my-profile').onclick = () => {
+        if (isAuth) {
+          document.getElementById('accounts-drawer').classList.toggle('open');
+          return;
+        }
         currentRouteKey = '';
         menuOpen = false;
         renderMenuState();
@@ -931,7 +1170,9 @@
         currentRouteKey = '';
         menuOpen = false;
         renderMenuState();
-        invoke('navigate_fb', { url: `https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}` });
+        invoke('navigate_fb', {
+          url: `https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}`,
+        });
       });
 
       document.getElementById('btn-menu').onclick = () => setMenuOpen(!menuOpen);
@@ -983,6 +1224,9 @@
           }, 4000);
           return;
         }
+        try {
+          localStorage.removeItem('bf_meta_' + (cfg.activeAccountId || 'account-1'));
+        } catch {}
         invoke('logout_current_fb');
       };
 
