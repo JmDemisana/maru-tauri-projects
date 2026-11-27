@@ -1,6 +1,6 @@
 [package]
 name = "betterfacebook"
-version = "0.1.0"
+version = "0.1.1"
 description = "Lightweight, ad-free, potato-friendly Facebook & Messenger desktop client with built-in translation"
 authors = ["Maru"]
 edition = "2021"

@@ -15,7 +15,9 @@
       "https://messenger.com",
       "https://messenger.com/*",
       "https://*.messenger.com",
-      "https://*.messenger.com/*"
+      "https://*.messenger.com/*",
+      "https://*.meta.com",
+      "https://*.meta.com/*"
     ]
   },
   "permissions": [

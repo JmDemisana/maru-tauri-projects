@@ -5,6 +5,18 @@
 
   const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
 
+  let ttPolicy = null;
+  function setSafeHtml(el, html) {
+    if (!ttPolicy && window.trustedTypes?.createPolicy) {
+      try {
+        ttPolicy = window.trustedTypes.createPolicy('betterfacebook-ui', {
+          createHTML: (s) => s,
+        });
+      } catch {}
+    }
+    el.innerHTML = ttPolicy ? ttPolicy.createHTML(html) : html;
+  }
+
   const DEFAULT_SETTINGS = {
     blockAds: true,
     hideSuggested: true,
@@ -35,9 +47,8 @@
   };
 
   let cfg = Object.assign({}, DEFAULT_SETTINGS, window.__BF_INITIAL_SETTINGS__ || {});
-  const stats = { adsHidden: 0, clutterHidden: 0, autoplayBlocked: 0, prunedNodes: 0 };
+  const stats = { adsHidden: 0, clutterHidden: 0, autoplayBlocked: 0, videosPaused: 0 };
 
-  // Hydrate fresh settings from Rust backend if available
   invoke('get_settings')
     ?.then((loaded) => {
       if (loaded && typeof loaded === 'object') {
@@ -48,14 +59,12 @@
     })
     .catch(() => {});
 
-  // Allow Rust or Settings UI to push updated settings live
   window.__bfApplySettings = (next) => {
     if (!next || typeof next !== 'object') return;
     cfg = Object.assign({}, DEFAULT_SETTINGS, next);
     syncRootClasses();
     updatePillState();
-    scheduleFeedScan();
-    if (cfg.translateIncoming) scheduleTranslateScan();
+    scheduleIdlePass();
     if (!cfg.translateOutgoing) hidePreview();
   };
 
@@ -68,7 +77,6 @@
     document.querySelectorAll('video, audio').forEach((media) => {
       try { media.pause(); } catch {}
     });
-    pruneScrolledDom(true);
   };
 
   // ── 1. External Link & Redirect-Shim Interceptor ───────────────────────────
@@ -89,7 +97,6 @@
     const host = parsed.hostname.toLowerCase();
     const path = parsed.pathname.toLowerCase();
 
-    // Unwrap Facebook outgoing link shims (l.facebook.com/l.php?u=...)
     const isShimHost = host === 'l.facebook.com' || host === 'lm.facebook.com';
     const isShimPath =
       (host === 'facebook.com' || host.endsWith('.facebook.com') || host.endsWith('.messenger.com')) &&
@@ -122,13 +129,15 @@
       h === 'facebook.com' ||
       h.endsWith('.facebook.com') ||
       h === 'messenger.com' ||
-      h.endsWith('.messenger.com')
+      h.endsWith('.messenger.com') ||
+      h === 'meta.com' ||
+      h.endsWith('.meta.com') ||
+      h.endsWith('.fbsbx.com')
     );
   }
 
   function routeExternalUrl(urlObj) {
-    if (!urlObj) return false;
-    if (isInternalFacebookHost(urlObj.hostname)) return false;
+    if (!urlObj || isInternalFacebookHost(urlObj.hostname)) return false;
     invoke('open_external_url', { url: urlObj.href })?.catch(() => {});
     return true;
   }
@@ -166,10 +175,9 @@
     return nativeWindowOpen.call(this, url, ...rest);
   };
 
-  // Optional Chronological Feed redirect on initial root visit
   if (
     cfg.chronologicalFeed &&
-    (location.hostname.endsWith('facebook.com')) &&
+    location.hostname.endsWith('facebook.com') &&
     location.pathname === '/' &&
     !location.search.includes('sk=')
   ) {
@@ -219,7 +227,6 @@
         if (!this.dataset.bfCountedAutoplay) {
           this.dataset.bfCountedAutoplay = '1';
           stats.autoplayBlocked++;
-          refreshStatsUi();
         }
         return Promise.resolve();
       }
@@ -236,7 +243,7 @@
     }
   });
 
-  // ── 3. Root CSS Classes & Potato / De-Bloat Stylesheet ─────────────────────
+  // ── 3. Lightweight CSS Diet (Zero Universal '*' Reflows, Zero Scroll Fights)
   function syncRootClasses() {
     const root = document.documentElement;
     if (!root) return;
@@ -254,18 +261,15 @@
     const style = document.createElement('style');
     style.id = 'bf-master-style';
     style.textContent = `
-      /* Reversible feed hiding */
       html.bf-block-ads [data-bf-hidden="ad"] { display: none !important; }
       html.bf-hide-suggested [data-bf-hidden="suggested"] { display: none !important; }
       html.bf-hide-reels [data-bf-hidden="reels"] { display: none !important; }
 
-      /* Direct CSS ad & rail selectors */
       html.bf-block-ads [aria-label="Sponsored"],
       html.bf-block-ads [data-pagelet="RightRail"] a[href*="/ads/about"] {
         display: none !important;
       }
 
-      /* Reels & Stories */
       html.bf-hide-reels a[href="/reel/"],
       html.bf-hide-reels a[href*="/reels/"],
       html.bf-hide-reels [aria-label="Reels"][role="region"],
@@ -277,26 +281,19 @@
         display: none !important;
       }
 
-      /* Optional clean right sidebar */
       html.bf-hide-right-rail [role="complementary"],
       html.bf-hide-right-rail [data-pagelet="RightRail"] {
         display: none !important;
       }
 
-      /* Potato PC Performance Armor */
-      html.bf-potato-mode *,
-      html.bf-potato-mode *::before,
-      html.bf-potato-mode *::after {
+      /* Targeted GPU blur removal without expensive universal * selector */
+      html.bf-potato-mode [role="banner"],
+      html.bf-potato-mode [role="dialog"],
+      html.bf-potato-mode [data-pagelet] {
         backdrop-filter: none !important;
         -webkit-backdrop-filter: none !important;
       }
-      html.bf-potato-mode [role="feed"] > div,
-      html.bf-potato-mode [data-pagelet^="FeedUnit_"] {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 520px;
-      }
 
-      /* Incoming Messenger translation badge visibility */
       html:not(.bf-translate-in) .bf-mt-wrap { display: none !important; }
       .bf-mt-wrap {
         margin-top: 6px;
@@ -308,7 +305,6 @@
         word-break: break-word;
       }
 
-      /* BetterFacebook Floating Dock & Modal */
       #bf-dock {
         position: fixed;
         left: 14px;
@@ -328,29 +324,16 @@
         padding: 0 12px;
         border-radius: 999px;
         border: 1px solid #3a3b3c;
-        background: #242526eb;
+        background: #242526f2;
         color: #e4e6eb;
         font-size: 12.5px;
         font-weight: 600;
         cursor: pointer;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.42);
-        transition: background 0.15s, border-color 0.15s, color 0.15s;
+        box-shadow: 0 4px 14px rgba(0,0,0,0.38);
       }
-      .bf-pill-btn:hover {
-        background: #303234;
-        border-color: #2d88ff;
-      }
-      .bf-pill-btn.active-jp {
-        background: #163329;
-        border-color: #3ecf8e;
-        color: #6ee7b7;
-      }
-      .bf-dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: #2d88ff;
-      }
+      .bf-pill-btn:hover { background: #303234; border-color: #2d88ff; }
+      .bf-pill-btn.active-jp { background: #163329; border-color: #3ecf8e; color: #6ee7b7; }
+      .bf-dot { width: 7px; height: 7px; border-radius: 50%; background: #2d88ff; }
       .bf-pill-btn.active-jp .bf-dot { background: #3ecf8e; }
 
       #bf-modal-backdrop {
@@ -387,14 +370,7 @@
         background: #242526;
         border-bottom: 1px solid #3a3b3c;
       }
-      .bf-title {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        font-size: 15px;
-        font-weight: 700;
-        letter-spacing: -0.01em;
-      }
+      .bf-title { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 700; }
       .bf-badge {
         font-size: 10.5px;
         font-weight: 600;
@@ -405,7 +381,7 @@
       }
       .bf-close {
         background: transparent;
-        border: 1px solid transparent;
+        border: none;
         color: #b0b3b8;
         width: 30px;
         height: 30px;
@@ -444,12 +420,7 @@
       .bf-pane { display: none; flex-direction: column; gap: 10px; }
       .bf-pane.active { display: flex; }
 
-      .bf-stats {
-        display: grid;
-        grid-template-columns: repeat(3, 1fr);
-        gap: 8px;
-        margin-bottom: 2px;
-      }
+      .bf-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 2px; }
       .bf-stat-card {
         background: #242526;
         border: 1px solid #323436;
@@ -474,13 +445,7 @@
       .bf-row-title { font-size: 13px; font-weight: 600; color: #e4e6eb; }
       .bf-row-desc { font-size: 11.5px; color: #9ea2a8; line-height: 1.35; }
 
-      .bf-switch {
-        position: relative;
-        width: 38px;
-        height: 21px;
-        flex-shrink: 0;
-        cursor: pointer;
-      }
+      .bf-switch { position: relative; width: 38px; height: 21px; flex-shrink: 0; cursor: pointer; }
       .bf-switch input { opacity: 0; width: 0; height: 0; }
       .bf-slider {
         position: absolute;
@@ -503,12 +468,7 @@
       .bf-switch input:checked + .bf-slider { background: #2d88ff; }
       .bf-switch input:checked + .bf-slider::before { transform: translateX(17px); }
 
-      .bf-actions-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 8px;
-        margin-top: 4px;
-      }
+      .bf-actions-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
       .bf-btn {
         padding: 9px 12px;
         border-radius: 8px;
@@ -555,14 +515,7 @@
       }
       .bf-field select:focus,
       .bf-field input:focus { border-color: #2d88ff; }
-      .bf-hint { font-size: 11px; color: #9ea2a8; }
-      .bf-status {
-        display: none;
-        padding: 8px 10px;
-        border-radius: 8px;
-        font-size: 12px;
-        text-align: center;
-      }
+      .bf-status { display: none; padding: 8px 10px; border-radius: 8px; font-size: 12px; text-align: center; }
       .bf-status.ok { display: block; background: rgba(62,207,142,0.14); color: #3ecf8e; }
       .bf-status.err { display: block; background: rgba(255,92,92,0.14); color: #ff6b6b; }
       .bf-status.inf { display: block; background: rgba(45,136,255,0.14); color: #5ca4ff; }
@@ -570,52 +523,49 @@
     (document.head || document.documentElement).appendChild(style);
   }
 
-  // ── 4. Feed Scanner (Sponsored, Suggested, Auto-See-More, Potato Pruner) ───
-  let feedScanTimer = null;
+  // ── 4. Idle-Only Zero-Reflow Feed Scanner (Never runs during active scroll) ──
+  let lastScrollAt = 0;
+  let idleTimer = null;
 
-  function scheduleFeedScan() {
-    if (feedScanTimer) return;
-    feedScanTimer = setTimeout(() => {
-      feedScanTimer = null;
-      scanFeedUnits();
-    }, 320);
-  }
+  window.addEventListener(
+    'scroll',
+    () => {
+      lastScrollAt = Date.now();
+    },
+    { passive: true }
+  );
 
-  function extractVisibleHeaderText(card) {
-    // Reconstruct visible characters near the top of the card to defeat anti-adblock dummy spans
-    const headerScope = card.querySelector('h2, h3, h4')?.parentElement?.parentElement || card;
-    const linksAndSpans = headerScope.querySelectorAll('a, span, use');
-    let combined = '';
-    let checked = 0;
-    for (const node of linksAndSpans) {
-      if (++checked > 55) break;
-      const aria = node.getAttribute?.('aria-label');
-      if (aria === 'Sponsored') return 'Sponsored';
-      if (node.children && node.children.length === 0) {
-        const txt = node.textContent || '';
-        if (!txt) continue;
-        const rect = node.getBoundingClientRect?.();
-        if (rect && (rect.width === 0 || rect.height === 0)) continue;
-        const st = window.getComputedStyle(node);
-        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
-        if (st.position === 'absolute' && (parseFloat(st.left) < -999 || parseFloat(st.top) < -999)) continue;
-        combined += txt;
+  function scheduleIdlePass() {
+    if (idleTimer) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (Date.now() - lastScrollAt < 280) {
+        scheduleIdlePass();
+        return;
       }
-    }
-    return combined;
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(runIdleMaintenance, { timeout: 1000 });
+      } else {
+        runIdleMaintenance();
+      }
+    }, 550);
   }
 
-  function isSponsoredUnit(card) {
+  function isSponsoredUnit(unit, headText) {
     if (
-      card.querySelector(
+      unit.querySelector(
         '[aria-label="Sponsored"], a[href*="/ads/about"], a[href*="ad_id="], a[href*="/ads/preferences"]'
       )
     ) {
       return true;
     }
-    const headerTxt = extractVisibleHeaderText(card);
-    if (/\bSponsored\b/i.test(headerTxt) || /\bPaid partnership\b/i.test(headerTxt)) {
-      return true;
+    if (/\bPaid partnership\b/i.test(headText)) return true;
+    const links = unit.querySelectorAll('a[role="link"], span[dir="auto"]');
+    let limit = 0;
+    for (const el of links) {
+      if (++limit > 18) break;
+      const t = (el.textContent || '').trim();
+      if (t === 'Sponsored') return true;
     }
     return false;
   }
@@ -625,116 +575,101 @@
     return (p === '/' || p === '') && !location.hostname.includes('messenger.com');
   }
 
-  function scanFeedUnits() {
+  function runIdleMaintenance() {
     if (!document.body) return;
+    updatePillState();
 
-    const units = document.querySelectorAll(
-      '[role="feed"] > div, [data-pagelet^="FeedUnit_"], [role="main"] [role="article"]'
-    );
+    // 1. Scan only unscanned top-level feed units using zero-reflow textContent
+    const feed = document.querySelector('[role="feed"]');
+    if (feed) {
+      const onHome = isHomeFeedPage();
+      const children = feed.children;
+      for (let i = 0; i < children.length; i++) {
+        const unit = children[i];
+        if (unit.dataset.bfScanned === 'done') continue;
 
-    const onHome = isHomeFeedPage();
-
-    for (const unit of units) {
-      // Skip nested comment articles or chat/composer dialogs
-      if (unit.parentElement?.closest('[role="article"], [role="dialog"]')) continue;
-      if (unit.querySelector('[role="textbox"][contenteditable="true"]')) {
-        // Still guard videos inside cards with comment boxes, just never hide an active composer
-        if (unit.getAttribute('aria-label')?.toLowerCase().includes('create')) continue;
-      }
-
-      // Lock preload="none" on newly rendered feed videos when blockAutoplay is active
-      if (cfg.blockAutoplay) {
-        unit.querySelectorAll('video:not([data-bf-vid-init])').forEach((v) => {
-          v.dataset.bfVidInit = '1';
-          if (v.dataset.bfAllowed !== '1') {
-            v.preload = 'none';
-            v.autoplay = false;
-            if (!v.paused) {
-              try { v.pause(); } catch {}
+        if (cfg.blockAutoplay) {
+          unit.querySelectorAll('video:not([data-bf-vid-init])').forEach((v) => {
+            v.dataset.bfVidInit = '1';
+            if (v.dataset.bfAllowed !== '1') {
+              v.preload = 'none';
+              v.autoplay = false;
             }
-          }
-        });
-      }
+          });
+        }
 
-      if (!unit.hasAttribute('data-bf-scanned')) {
-        const topSlice = (unit.innerText || '').slice(0, 260);
-        if (isSponsoredUnit(unit)) {
+        const rawText = unit.textContent || '';
+        if (rawText.length < 30) {
+          const tries = Number(unit.dataset.bfTries || '0') + 1;
+          unit.dataset.bfTries = String(tries);
+          if (tries >= 5) unit.dataset.bfScanned = 'done';
+          continue;
+        }
+
+        const headSlice = rawText.slice(0, 320);
+        unit.dataset.bfScanned = 'done';
+
+        if (isSponsoredUnit(unit, headSlice)) {
           unit.setAttribute('data-bf-hidden', 'ad');
-          unit.setAttribute('data-bf-scanned', '1');
           stats.adsHidden++;
           continue;
         }
         if (
           onHome &&
-          (/Suggested for you/i.test(topSlice) ||
-            /People You May Know/i.test(topSlice) ||
-            /Groups You Might Like/i.test(topSlice))
+          (headSlice.includes('Suggested for you') ||
+            headSlice.includes('People You May Know') ||
+            headSlice.includes('Groups You Might Like'))
         ) {
           unit.setAttribute('data-bf-hidden', 'suggested');
-          unit.setAttribute('data-bf-scanned', '1');
           stats.clutterHidden++;
           continue;
         }
-        if (onHome && /Reels and short videos/i.test(topSlice)) {
+        if (onHome && headSlice.includes('Reels and short videos')) {
           unit.setAttribute('data-bf-hidden', 'reels');
-          unit.setAttribute('data-bf-scanned', '1');
           stats.clutterHidden++;
           continue;
         }
-        // Only mark clean once the card actually rendered meaningful content
-        if (topSlice.length > 25) {
-          unit.setAttribute('data-bf-scanned', '1');
-        }
-      }
 
-      // Optional QoL: Auto-expand "See more" on post body (not comments)
-      if (cfg.autoExpandText && !unit.hasAttribute('data-bf-expanded')) {
-        const buttons = unit.querySelectorAll('div[role="button"]');
-        for (const btn of buttons) {
-          if (btn.closest('ul, [aria-label*="Comment"]')) continue;
-          const t = btn.textContent?.trim();
-          if (t === 'See more' || t === 'See More') {
-            unit.setAttribute('data-bf-expanded', '1');
-            btn.click();
-            break;
+        if (cfg.autoExpandText) {
+          const buttons = unit.querySelectorAll('div[role="button"]');
+          for (const btn of buttons) {
+            if (btn.closest('ul, [aria-label*="Comment"]')) continue;
+            const t = (btn.textContent || '').trim();
+            if (t === 'See more' || t === 'See More') {
+              btn.click();
+              break;
+            }
           }
         }
       }
     }
 
+    // 2. Potato Mode: pause playing videos that scrolled far off-screen (React-safe!)
     if (cfg.potatoMode) {
-      pruneScrolledDom(false);
+      document.querySelectorAll('video').forEach((v) => {
+        if (v.paused) return;
+        const r = v.getBoundingClientRect();
+        if (r.bottom < -600 || r.top > window.innerHeight + 600) {
+          try {
+            v.pause();
+            stats.videosPaused++;
+          } catch {}
+        }
+      });
     }
-    refreshStatsUi();
-  }
 
-  function pruneScrolledDom(force) {
-    const feed = document.querySelector('[role="feed"]');
-    if (!feed) return;
-    const children = Array.from(feed.children);
-    const minChildren = force ? 12 : 35;
-    if (children.length <= minChildren) return;
-
-    const cutoffPx = force ? -1400 : -5200;
-    for (let i = 0; i < children.length - 8; i++) {
-      const item = children[i];
-      if (item.dataset.bfPruned === '1') continue;
-      if (item.hasAttribute('data-bf-hidden')) continue;
-      const rect = item.getBoundingClientRect();
-      if (rect.height > 40 && rect.bottom < cutoffPx) {
-        item.style.minHeight = `${Math.round(rect.height)}px`;
-        item.querySelectorAll('video, audio').forEach((m) => {
-          try { m.pause(); m.removeAttribute('src'); m.load?.(); } catch {}
-        });
-        item.replaceChildren();
-        item.dataset.bfPruned = '1';
-        stats.prunedNodes++;
+    // 3. Scan Messenger bubbles only if incoming translation is active & chat UI exists
+    if (cfg.translateIncoming) {
+      const hasChatOpen =
+        isMessengerPage() ||
+        !!document.querySelector('[data-pagelet*="ChatTab"], [data-scope="messages_table"], [aria-label*="conversation"]');
+      if (hasChatOpen) {
+        document.querySelectorAll('div[dir="auto"]:not([' + MT_ATTR + '])').forEach(processChatBubble);
       }
     }
-    refreshStatsUi();
   }
 
-  // ── 5. Integrated Messenger Translate (Incoming + Live Japanese Outgoing) ──
+  // ── 5. Integrated Messenger Translate ───────────────────────────────────────
   const MT_ATTR = 'data-bf-mt';
   const translationCache = new Map();
   let isSendingTranslation = false;
@@ -743,7 +678,6 @@
   let previewDebounce = null;
   let lastPreviewInput = '';
   let lastPreviewJa = '';
-  let translateScanTimer = null;
 
   function cacheSet(key, val) {
     if (translationCache.size > 250) {
@@ -807,7 +741,7 @@
       const aria = (p.getAttribute('aria-label') || '').toLowerCase();
 
       if (role === 'navigation' || role === 'banner' || role === 'complementary') return false;
-      if (role === 'article' && !inChatSurface) return false; // Exclude News Feed post text
+      if (role === 'article' && !inChatSurface) return false;
       if (role === 'row' || role === 'gridcell' || scope === 'messages_table') inRow = true;
       if (
         pagelet.includes('ChatTab') ||
@@ -825,6 +759,8 @@
 
   function isLikelyOwnSentBubble(el) {
     const row = el.closest('[role="row"]') || el.parentElement;
+    const rowText = (row?.textContent || '').slice(0, 40);
+    if (rowText.startsWith('You sent')) return true;
     const container =
       el.closest('[role="grid"], [aria-label*="Messages"], [data-pagelet*="ChatTab"]') ||
       document.documentElement;
@@ -834,30 +770,26 @@
       const centerRatio = (eRect.left + eRect.width / 2 - cRect.left) / cRect.width;
       if (centerRatio > 0.62) return true;
     }
-    const rowText = (row?.innerText || '').slice(0, 40);
-    return rowText.startsWith('You sent');
+    return false;
   }
 
   function containsOnlyEmoji(text) {
     return /^[\p{Emoji}\p{Emoji_Presentation}\s.,!?~]+$/u.test(text) && text.length < 14;
   }
 
-  function scheduleTranslateScan() {
-    if (!cfg.translateIncoming || translateScanTimer) return;
-    translateScanTimer = setTimeout(() => {
-      translateScanTimer = null;
-      if (!document.body || !cfg.translateIncoming) return;
-      document.querySelectorAll('div[dir="auto"]:not([' + MT_ATTR + '])').forEach(processChatBubble);
-    }, 400);
-  }
-
   async function processChatBubble(el) {
     if (!cfg.translateIncoming || el.hasAttribute(MT_ATTR)) return;
-    if (!isInsideChatMessageRow(el)) return;
+    if (!isInsideChatMessageRow(el)) {
+      el.setAttribute(MT_ATTR, 'ignore');
+      return;
+    }
     if (el.closest('[role="textbox"]')) return;
 
-    const text = el.innerText?.trim();
-    if (!text || text.length < 2 || containsOnlyEmoji(text)) return;
+    const text = (el.textContent || '').trim();
+    if (!text || text.length < 2 || containsOnlyEmoji(text)) {
+      el.setAttribute(MT_ATTR, 'skip');
+      return;
+    }
     if (isLikelyOwnSentBubble(el)) {
       el.setAttribute(MT_ATTR, 'self');
       return;
@@ -896,15 +828,19 @@
         'font-family:system-ui,sans-serif',
         'box-shadow:0 8px 26px rgba(0,0,0,0.55)',
       ].join(';');
-      previewEl.innerHTML = `
+      setSafeHtml(
+        previewEl,
+        `
         <span style="font-size:16px;line-height:1.1">🌐</span>
         <div style="flex:1;min-width:0">
           <div style="font-size:10px;color:#6ee7b7;margin-bottom:3px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase">Sending as Japanese</div>
           <div id="bf-mt-preview-text" style="font-size:13.5px;color:#e8eaf0;line-height:1.45;word-break:break-word"></div>
         </div>
         <button id="bf-mt-skip" style="background:none;border:1px solid #ffffff30;color:#cbd5e1;font-size:11px;padding:3px 9px;border-radius:6px;cursor:pointer">Skip once</button>
-      `;
-      document.body.appendChild(previewEl);
+      `
+      );
+      // Append to documentElement so it never triggers body MutationObserver!
+      document.documentElement.appendChild(previewEl);
       previewEl.querySelector('#bf-mt-skip').addEventListener('click', () => {
         skipNextTranslation = true;
         hidePreview();
@@ -923,7 +859,9 @@
   }
 
   function hidePreview() {
-    if (previewEl) previewEl.style.display = 'none';
+    if (previewEl && previewEl.style.display !== 'none') {
+      previewEl.style.display = 'none';
+    }
     lastPreviewInput = '';
     lastPreviewJa = '';
   }
@@ -935,7 +873,7 @@
       const input = e.target;
       if (!isChatComposerTextbox(input)) return;
 
-      const text = input.innerText?.trim();
+      const text = (input.textContent || '').trim();
       if (!text || text.length < 2 || /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(text)) {
         hidePreview();
         return;
@@ -944,12 +882,14 @@
       clearTimeout(previewDebounce);
       previewDebounce = setTimeout(async () => {
         if (!cfg.translateOutgoing) return;
-        const latest = input.innerText?.trim();
+        const latest = (input.textContent || '').trim();
         if (!latest || latest !== text) return;
         lastPreviewInput = latest;
         ensurePreview(input);
         const textNode = document.getElementById('bf-mt-preview-text');
-        if (textNode) textNode.textContent = 'Translating...';
+        if (textNode && textNode.textContent !== 'Translating...') {
+          textNode.textContent = 'Translating...';
+        }
 
         const ja = await callTranslator('outgoing', latest);
         if (!ja || ja === latest) {
@@ -957,7 +897,7 @@
           return;
         }
         lastPreviewJa = ja;
-        if (textNode) textNode.textContent = ja;
+        if (textNode && textNode.textContent !== ja) textNode.textContent = ja;
         ensurePreview(input);
       }, 550);
     },
@@ -1022,7 +962,7 @@
       const input = e.target;
       if (!isChatComposerTextbox(input)) return;
 
-      const text = input.innerText?.trim();
+      const text = (input.textContent || '').trim();
       if (!text || /[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/.test(text)) {
         hidePreview();
         return;
@@ -1042,7 +982,7 @@
       const ja = cachedJa || (await callTranslator('outgoing', text));
       if (ja && ja !== text) {
         setReactEditableText(input, ja);
-        await new Promise((r) => setTimeout(r, 260));
+        await new Promise((r) => setTimeout(r, 240));
       }
 
       isSendingTranslation = true;
@@ -1059,7 +999,7 @@
           );
         }
       } finally {
-        await new Promise((r) => setTimeout(r, 260));
+        await new Promise((r) => setTimeout(r, 240));
         isSendingTranslation = false;
       }
     },
@@ -1070,20 +1010,23 @@
   function persistSettings() {
     syncRootClasses();
     updatePillState();
-    scheduleFeedScan();
-    if (cfg.translateIncoming) scheduleTranslateScan();
+    scheduleIdlePass();
     if (!cfg.translateOutgoing) hidePreview();
     invoke('save_settings', { settings: cfg })?.catch(() => {});
   }
 
   function updatePillState() {
     const jpBtn = document.getElementById('bf-jp-pill');
-    if (jpBtn) {
-      const showJpPill = cfg.translateOutgoing || isMessengerPage();
-      jpBtn.style.display = showJpPill ? 'inline-flex' : 'none';
+    if (!jpBtn) return;
+    const nextDisplay = cfg.translateOutgoing || isMessengerPage() ? 'inline-flex' : 'none';
+    if (jpBtn.style.display !== nextDisplay) jpBtn.style.display = nextDisplay;
+    if (jpBtn.classList.contains('active-jp') !== !!cfg.translateOutgoing) {
       jpBtn.classList.toggle('active-jp', !!cfg.translateOutgoing);
-      const label = jpBtn.querySelector('.bf-jp-text');
-      if (label) label.textContent = cfg.translateOutgoing ? 'JP Send: ON' : 'JP Send: OFF';
+    }
+    const label = jpBtn.querySelector('.bf-jp-text');
+    const nextLabel = cfg.translateOutgoing ? 'JP Send: ON' : 'JP Send: OFF';
+    if (label && label.textContent !== nextLabel) {
+      label.textContent = nextLabel;
     }
   }
 
@@ -1091,9 +1034,12 @@
     const elAds = document.getElementById('bf-stat-ads');
     const elVid = document.getElementById('bf-stat-vid');
     const elDom = document.getElementById('bf-stat-dom');
-    if (elAds) elAds.textContent = String(stats.adsHidden + stats.clutterHidden);
-    if (elVid) elVid.textContent = String(stats.autoplayBlocked);
-    if (elDom) elDom.textContent = String(stats.prunedNodes);
+    const adsStr = String(stats.adsHidden + stats.clutterHidden);
+    const vidStr = String(stats.autoplayBlocked);
+    const domStr = String(stats.videosPaused);
+    if (elAds && elAds.textContent !== adsStr) elAds.textContent = adsStr;
+    if (elVid && elVid.textContent !== vidStr) elVid.textContent = vidStr;
+    if (elDom && elDom.textContent !== domStr) elDom.textContent = domStr;
   }
 
   function setModalOpen(open) {
@@ -1113,10 +1059,12 @@
       const key = box.getAttribute('data-cfg');
       box.checked = !!cfg[key];
     });
-    modal.querySelectorAll('input[type="text"][data-cfg], input[type="password"][data-cfg], select[data-cfg]').forEach((inp) => {
-      const key = inp.getAttribute('data-cfg');
-      if (cfg[key] !== undefined) inp.value = cfg[key];
-    });
+    modal
+      .querySelectorAll('input[type="text"][data-cfg], input[type="password"][data-cfg], select[data-cfg]')
+      .forEach((inp) => {
+        const key = inp.getAttribute('data-cfg');
+        if (cfg[key] !== undefined) inp.value = cfg[key];
+      });
     updateProviderVisibility();
   }
 
@@ -1128,11 +1076,13 @@
   }
 
   function ensureUi() {
-    if (!document.body || document.getElementById('bf-dock')) return;
+    if (!document.documentElement || document.getElementById('bf-dock')) return;
 
     const dock = document.createElement('div');
     dock.id = 'bf-dock';
-    dock.innerHTML = `
+    setSafeHtml(
+      dock,
+      `
       <button class="bf-pill-btn" id="bf-open-settings" title="BetterFacebook Settings (Ctrl + ,)">
         <span class="bf-dot"></span>
         <span>BetterFB</span>
@@ -1141,16 +1091,19 @@
         <span class="bf-dot"></span>
         <span class="bf-jp-text">JP Send: OFF</span>
       </button>
-    `;
+    `
+    );
 
     const backdrop = document.createElement('div');
     backdrop.id = 'bf-modal-backdrop';
-    backdrop.innerHTML = `
+    setSafeHtml(
+      backdrop,
+      `
       <div id="bf-modal" role="dialog" aria-label="BetterFacebook Settings">
         <div class="bf-header">
           <div class="bf-title">
             <span>⚡ BetterFacebook</span>
-            <span class="bf-badge">v0.1.0</span>
+            <span class="bf-badge">v0.1.1</span>
           </div>
           <button class="bf-close" id="bf-close-btn" title="Close (Esc)">✕</button>
         </div>
@@ -1166,7 +1119,7 @@
             <div class="bf-stats">
               <div class="bf-stat-card"><div class="bf-stat-val" id="bf-stat-ads">0</div><div class="bf-stat-lbl">Ads &amp; Clutter Hidden</div></div>
               <div class="bf-stat-card"><div class="bf-stat-val" id="bf-stat-vid">0</div><div class="bf-stat-lbl">Autoplay Blocked</div></div>
-              <div class="bf-stat-card"><div class="bf-stat-val" id="bf-stat-dom">0</div><div class="bf-stat-lbl">Old Posts Pruned</div></div>
+              <div class="bf-stat-card"><div class="bf-stat-val" id="bf-stat-dom">0</div><div class="bf-stat-lbl">Offscreen Videos Paused</div></div>
             </div>
 
             ${toggleRow('blockAds', 'Block Ads & Sponsored Posts', 'Strips Sponsored cards, Paid partnerships, and ad rails.')}
@@ -1186,12 +1139,12 @@
 
           <div class="bf-pane" data-pane="perf">
             ${toggleRow('blockAutoplay', 'Block Video Autoplay & Preload', 'Videos stay paused with zero background decoding until you click them.')}
-            ${toggleRow('potatoMode', 'Potato PC Armor', 'Enables GPU off-screen culling, disables heavy blurs, and prunes scrolled-past posts.')}
+            ${toggleRow('potatoMode', 'Potato PC Armor', 'Strips GPU blurs on overlays and auto-pauses off-screen videos without touching scroll FPS.')}
             ${toggleRow('closeToTray', 'Close to System Tray', 'Clicking X minimizes BetterFacebook to the Windows tray instead of quitting.')}
             ${toggleRow('suspendOnMinimize', 'Suspend RAM When Minimized', 'Suspends WebView2 & trims Windows working-set RAM while minimized or in tray.')}
 
             <div class="bf-actions-grid">
-              <button class="bf-btn primary" id="bf-trim-ram">🧹 Free RAM Now</button>
+              <button class="bf-btn primary" id="bf-trim-ram">🧹 Trim RAM Now</button>
               <button class="bf-btn" id="bf-fullscreen">⛶ Fullscreen (F11)</button>
               <button class="bf-btn" id="bf-go-home">🏠 Back to Home Feed</button>
               <button class="bf-btn danger" id="bf-quit-app">🚪 Quit BetterFacebook</button>
@@ -1263,9 +1216,11 @@
           </div>
         </div>
       </div>
-    `;
+    `
+    );
 
-    document.body.append(dock, backdrop);
+    // Mount on documentElement (outside document.body!) so UI updates NEVER re-trigger MutationObserver
+    document.documentElement.append(dock, backdrop);
 
     dock.querySelector('#bf-open-settings').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1282,7 +1237,6 @@
     });
     backdrop.querySelector('#bf-close-btn').addEventListener('click', () => setModalOpen(false));
 
-    // Tabs
     backdrop.querySelectorAll('.bf-tab').forEach((tab) => {
       tab.addEventListener('click', () => {
         const target = tab.getAttribute('data-tab');
@@ -1293,7 +1247,6 @@
       });
     });
 
-    // Instant checkbox toggles
     backdrop.querySelectorAll('input[type="checkbox"][data-cfg]').forEach((box) => {
       box.addEventListener('change', () => {
         const key = box.getAttribute('data-cfg');
@@ -1309,10 +1262,12 @@
     });
 
     const collectTextInputs = () => {
-      backdrop.querySelectorAll('input[type="text"][data-cfg], input[type="password"][data-cfg], select[data-cfg]').forEach((inp) => {
-        const key = inp.getAttribute('data-cfg');
-        cfg[key] = inp.value.trim();
-      });
+      backdrop
+        .querySelectorAll('input[type="text"][data-cfg], input[type="password"][data-cfg], select[data-cfg]')
+        .forEach((inp) => {
+          const key = inp.getAttribute('data-cfg');
+          cfg[key] = inp.value.trim();
+        });
     };
 
     const showTrStatus = (kind, msg) => {
@@ -1345,7 +1300,6 @@
       }
     });
 
-    // Quick actions
     backdrop.querySelector('#bf-go-chrono').addEventListener('click', () => {
       setModalOpen(false);
       location.href = 'https://www.facebook.com/?sk=h_chr';
@@ -1359,7 +1313,7 @@
       location.href = 'https://www.facebook.com/';
     });
     backdrop.querySelector('#bf-trim-ram').addEventListener('click', () => {
-      pruneScrolledDom(true);
+      window.__bfOnSuspend?.();
       invoke('trim_memory')?.catch(() => {});
     });
     backdrop.querySelector('#bf-fullscreen').addEventListener('click', () => {
@@ -1388,27 +1342,25 @@
     `;
   }
 
-  // ── 7. Boot & Throttled Observer ───────────────────────────────────────────
+  // ── 7. Safe Boot (Zero Synchronous DOM Mutations inside MutationObserver!) ─
   function bootDom() {
     syncRootClasses();
     injectStyles();
     ensureUi();
-    scheduleFeedScan();
-    if (cfg.translateIncoming) scheduleTranslateScan();
+    scheduleIdlePass();
 
-    const observer = new MutationObserver(() => {
-      if (!document.getElementById('bf-dock')) ensureUi();
-      scheduleFeedScan();
-      if (cfg.translateIncoming) scheduleTranslateScan();
-      updatePillState();
-    });
-
-    observer.observe(document.body, { childList: true, subtree: true });
+    if (document.body) {
+      const observer = new MutationObserver(() => {
+        // Strictly schedule a debounced idle pass; NEVER mutate DOM inside this callback!
+        scheduleIdlePass();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
   }
 
-  if (document.body) {
-    bootDom();
-  } else {
+  if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', bootDom, { once: true });
+  } else {
+    bootDom();
   }
 })();

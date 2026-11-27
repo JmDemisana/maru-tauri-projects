@@ -32,6 +32,7 @@ const TRACKING_PARAMS: &[&str] = &[
 
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static QUITTING: AtomicBool = AtomicBool::new(false);
+static IS_SUSPENDED: AtomicBool = AtomicBool::new(false);
 
 struct AppState {
     settings: Mutex<BetterFacebookSettings>,
@@ -46,6 +47,10 @@ fn is_internal_facebook_host(host: &str) -> bool {
         || h.ends_with(".facebook.com")
         || h == "messenger.com"
         || h.ends_with(".messenger.com")
+        || h == "meta.com"
+        || h.ends_with(".meta.com")
+        || h == "fbsbx.com"
+        || h.ends_with(".fbsbx.com")
 }
 
 fn unwrap_and_clean_url(raw: &Url, strip_tracking: bool) -> Url {
@@ -162,6 +167,11 @@ fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
     use windows::core::Interface;
 
+    // Only transition when suspension state actually changes (prevents resize COM spam!)
+    if IS_SUSPENDED.swap(suspend, Ordering::SeqCst) == suspend {
+        return;
+    }
+
     if suspend {
         let _ = window.eval("window.__bfOnSuspend?.();");
     }
@@ -192,6 +202,9 @@ fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
 
 #[cfg(not(target_os = "windows"))]
 fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
+    if IS_SUSPENDED.swap(suspend, Ordering::SeqCst) == suspend {
+        return;
+    }
     if suspend {
         let _ = window.eval("window.__bfOnSuspend?.();");
     }
@@ -307,20 +320,19 @@ fn handle_new_window(
     url: Url,
     features: tauri::webview::NewWindowFeatures,
 ) -> NewWindowResponse<tauri::Wry> {
-    // Unwrap external links immediately and route to OS default browser
     if url.as_str() != "about:blank" && !is_allowed_in_app_url(&url) {
         open_in_default_browser(app, &url);
         return NewWindowResponse::Deny;
     }
 
-    // Internal Facebook links without explicit popup geometry (e.g. target="_blank" posts/photos)
-    // navigate cleanly inside the main window instead of spawning extra windows
     let path_lower = url.path().to_ascii_lowercase();
-    let is_call_popup = path_lower.contains("call")
+    let is_call_or_oauth_popup = path_lower.contains("call")
         || path_lower.contains("rtc")
+        || path_lower.contains("oauth")
+        || path_lower.contains("login")
         || features.size().is_some();
 
-    if url.as_str() != "about:blank" && !is_call_popup {
+    if url.as_str() != "about:blank" && !is_call_or_oauth_popup {
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.navigate(url);
             let _ = main.set_focus();
@@ -336,7 +348,7 @@ fn handle_new_window(
     let app_for_load = app.clone();
     let init_cfg = current_settings(app);
 
-    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .window_features(features)
         .title("BetterFacebook")
         .initialization_script(build_inject_bundle(&init_cfg))
@@ -355,16 +367,11 @@ fn handle_new_window(
         .on_page_load(move |webview, payload| {
             if payload.event() == PageLoadEvent::Finished && is_allowed_in_app_url(payload.url()) {
                 let latest = current_settings(&app_for_load);
-                let _ = webview.eval(&build_inject_bundle(&latest));
                 if let Ok(json) = serde_json::to_string(&latest) {
                     let _ = webview.eval(&format!("window.__bfApplySettings?.({json});"));
                 }
             }
         });
-
-    if builder_needs_default_size(&label) {
-        builder = builder.inner_size(920.0, 700.0).center();
-    }
 
     match builder.build() {
         Ok(window) => {
@@ -374,10 +381,6 @@ fn handle_new_window(
         }
         Err(_) => NewWindowResponse::Deny,
     }
-}
-
-fn builder_needs_default_size(_label: &str) -> bool {
-    false
 }
 
 pub fn run() {
@@ -402,7 +405,6 @@ pub fn run() {
                 settings: Mutex::new(initial_settings.clone()),
             });
 
-            // System Tray setup
             if let Some(icon) = app.default_window_icon().cloned() {
                 let show_item =
                     MenuItem::with_id(app, "show", "Show BetterFacebook", true, None::<&str>)?;
@@ -416,7 +418,7 @@ pub fn run() {
                 let messenger_item =
                     MenuItem::with_id(app, "messenger", "Open Messenger", true, None::<&str>)?;
                 let ram_item =
-                    MenuItem::with_id(app, "trim_ram", "Free RAM Now", true, None::<&str>)?;
+                    MenuItem::with_id(app, "trim_ram", "Trim RAM Now", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
                 let quit_item =
                     MenuItem::with_id(app, "quit", "Quit BetterFacebook", true, None::<&str>)?;
@@ -524,7 +526,6 @@ pub fn run() {
                         && is_allowed_in_app_url(payload.url())
                     {
                         let latest = current_settings(&app_for_load);
-                        let _ = webview.eval(&build_inject_bundle(&latest));
                         if let Ok(json) = serde_json::to_string(&latest) {
                             let _ = webview.eval(&format!("window.__bfApplySettings?.({json});"));
                         }
