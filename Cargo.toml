@@ -13,6 +13,7 @@ members = [
     "apps/maru-characters/src-tauri",
     "apps/maru-scanner/src-tauri",
     "apps/nami-desk/src-tauri",
+    "apps/betterfacebook/src-tauri",
 ]
 
 [workspace.dependencies]

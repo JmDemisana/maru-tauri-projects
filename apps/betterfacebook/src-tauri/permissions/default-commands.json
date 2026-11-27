@@ -1,0 +1,22 @@
+{
+  "default": null,
+  "permission": [
+    {
+      "identifier": "default-commands",
+      "description": "Allow BetterFacebook settings persistence, external browser links, translation, and memory controls",
+      "commands": {
+        "allow": [
+          "get_settings",
+          "save_settings",
+          "open_external_url",
+          "translate_text",
+          "test_translation",
+          "toggle_main_fullscreen",
+          "trim_memory",
+          "quit_app"
+        ],
+        "deny": []
+      }
+    }
+  ]
+}
