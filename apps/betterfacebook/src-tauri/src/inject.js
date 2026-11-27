@@ -817,7 +817,18 @@
         width: 100% !important;
         max-width: var(--bf-feed-span, 100%) !important;
         margin-inline: auto !important;
+        overflow: hidden !important;
+        border-radius: 10px !important;
         box-sizing: border-box !important;
+      }
+
+      html[data-bf-home="1"] [data-bf-stories-box="1"]:not([data-bf-full-span]) {
+        margin-top: 12px !important;
+        margin-bottom: 16px !important;
+      }
+
+      html[data-bf-home="1"][data-bf-stories="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] {
+        margin-top: 12px !important;
       }
 
       html[data-bf-home="1"] [data-bf-stories-width="1"] {
@@ -957,10 +968,17 @@
     for (const banner of banners) {
       const insideContent =
         auth || !!banner.closest(`[role="main"], ${MODAL}, [role="complementary"]`);
-      if (insideContent) {
-        if (banner.hasAttribute('data-bf-masthead')) banner.removeAttribute('data-bf-masthead');
-      } else if (banner.getAttribute('data-bf-masthead') !== '1') {
-        banner.setAttribute('data-bf-masthead', '1');
+      const isGlobalMasthead =
+        !insideContent &&
+        !!banner.querySelector(
+          '[role="navigation"], input[type="search"], a[aria-label="Facebook" i], [aria-label*="Notifications" i], [aria-label*="Account" i], [aria-label*="Your profile" i]'
+        );
+      if (isGlobalMasthead) {
+        if (banner.getAttribute('data-bf-masthead') !== '1') {
+          banner.setAttribute('data-bf-masthead', '1');
+        }
+      } else if (banner.hasAttribute('data-bf-masthead')) {
+        banner.removeAttribute('data-bf-masthead');
       }
     }
   }
@@ -988,17 +1006,31 @@
 
     const main = document.querySelector('[role="main"]');
     const onE2eePath = curPath.includes('/messages/e2ee');
-    const hasDialog = Array.from(document.querySelectorAll(MODAL)).some(
+    const dialogs = Array.from(document.querySelectorAll(MODAL)).filter(
       (el) => el.getClientRects().length > 0
     );
+    const hasReadyDialog = dialogs.some((d) => {
+      if (d.querySelector('input, textarea')) return true;
+      const txtLen = (d.textContent || '').trim().length;
+      const hasDlgLoader = !!d.querySelector(
+        '[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'
+      );
+      return txtLen > 24 && !hasDlgLoader;
+    });
+    const hasStuckDialog = dialogs.length > 0 && !hasReadyDialog;
     const hasLoader = !!main?.querySelector(
       '[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'
     );
     const hasMessages = !!main?.querySelector(
-      '[data-scope="messages_table"], [aria-label*="Messages in conversation" i] [role="row"], [role="row"], [role="gridcell"]'
+      '[data-scope="messages_table"], [aria-label*="Messages in conversation" i] [role="row"]'
     );
 
-    if (hasDialog || hasMessages || !hasLoader || (!onE2eePath && !main)) {
+    if (
+      hasReadyDialog ||
+      (hasMessages && !hasStuckDialog) ||
+      (!hasLoader && !hasStuckDialog) ||
+      (!onE2eePath && !main && !hasStuckDialog)
+    ) {
       e2eeStuckSince = 0;
       removeE2eeHelper();
       return;
@@ -1008,7 +1040,7 @@
       e2eeStuckSince = Date.now();
       return;
     }
-    if (Date.now() - e2eeStuckSince < 6500) return;
+    if (Date.now() - e2eeStuckSince < 6000) return;
 
     if (!document.getElementById('bf-e2ee-helper') && document.body) {
       const box = document.createElement('div');
@@ -1016,7 +1048,7 @@
       box.setAttribute('role', 'status');
 
       const label = document.createElement('span');
-      label.textContent = 'Encrypted chat stuck loading?';
+      label.textContent = 'Encrypted chats or PIN prompt stuck?';
 
       const repairBtn = document.createElement('button');
       repairBtn.type = 'button';
@@ -1210,6 +1242,17 @@
     if (isMessengerPage()) scheduleScan();
   });
 
+  document.addEventListener(
+    'load',
+    (e) => {
+      const t = e.target;
+      if (watchedFeedEl && (t?.tagName === 'IMG' || t?.tagName === 'VIDEO') && watchedFeedEl.contains(t)) {
+        scheduleMasonryLayout(false);
+      }
+    },
+    true
+  );
+
   function stopObservingMasonry() {
     itemResizeObserver?.disconnect();
     observedMasonryItems = new WeakSet();
@@ -1221,6 +1264,7 @@
     feedEl.removeAttribute('data-bf-masonry');
     feedEl.style.removeProperty('height');
     feedEl._bfTotalH = 0;
+    feedEl._bfLastEffCols = 0;
     for (const ch of feedEl.children) {
       clearMasonryItem(ch);
     }
@@ -1228,7 +1272,7 @@
   }
 
   function clearMasonryItem(ch) {
-    if (!ch._bfMasonryStyled) return;
+    if (!ch._bfMasonryStyled && !ch._bfHasMounted && !ch._bfVirtualized) return;
     ch._bfMasonryStyled = false;
     ch._bfW = 0;
     ch._bfX = null;
@@ -1236,11 +1280,17 @@
     ch._bfCol = null;
     ch._bfLockedCol = null;
     ch._bfLockedCols = null;
+    ch._bfKnownH = 0;
+    ch._bfHasMounted = false;
+    ch._bfVirtualized = false;
     ch.style.removeProperty('position');
     ch.style.removeProperty('top');
     ch.style.removeProperty('left');
     ch.style.removeProperty('width');
     ch.style.removeProperty('max-width');
+    ch.style.removeProperty('min-height');
+    ch.style.removeProperty('max-height');
+    ch.style.removeProperty('overflow');
     ch.style.removeProperty('transform');
   }
 
@@ -1253,16 +1303,26 @@
     return el.hasAttribute('data-bf-inline-composer');
   }
 
-  function isLoadingOrSentinelUnit(ch, h) {
-    if (h < 24) return true;
-    const hasLoading = !!ch.querySelector(
+  function isPureSkeletonUnit(ch, h) {
+    if (h < 12) return true;
+    if ((ch.textContent || '').trim().length >= 18) return false;
+    return !!ch.querySelector(
       '[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'
     );
-    if (!hasLoading) return false;
-    return !(
-      ch.matches(POST_ITEM) ||
-      ch.querySelector(`${POST_ITEM}, [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]`)
+  }
+
+  function isUnitLiveRendered(ch) {
+    const markers = ch.querySelectorAll(
+      '[data-ad-rendering-role="profile_name"], [role="article"], [data-pagelet^="FeedUnit"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]'
     );
+    for (let i = 0; i < markers.length; i++) {
+      if (markers[i].offsetHeight > 0) return true;
+    }
+    const media = ch.querySelectorAll('img, video');
+    for (let i = 0; i < media.length; i++) {
+      if (media[i].offsetHeight > 24) return true;
+    }
+    return false;
   }
 
   function syncStoryWidth() {
@@ -1284,6 +1344,11 @@
       for (const ch of watchedFeedEl.children) {
         ch._bfLockedCol = null;
         ch._bfLockedCols = null;
+        ch._bfKnownH = 0;
+        ch._bfVirtualized = false;
+        ch.style.removeProperty('min-height');
+        ch.style.removeProperty('max-height');
+        ch.style.removeProperty('overflow');
       }
     }
     if (document.hidden || masonryRaf) return;
@@ -1310,6 +1375,19 @@
     }
 
     const effCols = wantCols === 3 ? (containerW < 1040 ? 2 : 3) : 2;
+    if (feedEl._bfLastEffCols && feedEl._bfLastEffCols !== effCols) {
+      for (const ch of feedEl.children) {
+        ch._bfLockedCol = null;
+        ch._bfLockedCols = null;
+        ch._bfKnownH = 0;
+        ch._bfVirtualized = false;
+        ch.style.removeProperty('min-height');
+        ch.style.removeProperty('max-height');
+        ch.style.removeProperty('overflow');
+      }
+    }
+    feedEl._bfLastEffCols = effCols;
+
     const PAD_X = MASONRY_SIDE_PADDING;
     const GAP = 16;
     const innerW = containerW - PAD_X * 2;
@@ -1323,12 +1401,16 @@
     const activeItems = [];
     const children = feedEl.children;
 
-    // Pass 1: Set column widths before batched height measurement
+    // Pass 1: Synchronously classify new cards before first paint, hide filtered items, and set column widths
     for (let i = 0; i < children.length; i++) {
       const ch = children[i];
       if (ch.nodeType !== 1) continue;
+      if (ch.dataset.bfChecked !== 'done' && !ch._bfHasMounted && !ch._bfVirtualized) {
+        processPostUnit(ch);
+      }
       if (isUnitHiddenBySettings(ch)) {
         if (observedMasonryItems.delete(ch)) itemResizeObserver?.unobserve(ch);
+        clearMasonryItem(ch);
         continue;
       }
 
@@ -1350,31 +1432,83 @@
       }
       if (ch._bfW !== targetW) {
         ch._bfW = targetW;
+        ch._bfKnownH = 0;
+        ch._bfVirtualized = false;
         ch.style.setProperty('width', `${targetW}px`, 'important');
         ch.style.setProperty('max-width', `${targetW}px`, 'important');
+        ch.style.removeProperty('min-height');
+        ch.style.removeProperty('max-height');
+        ch.style.removeProperty('overflow');
       }
 
       activeItems.push({ ch, isFullSpan });
     }
 
-    // Pass 2: Single batched DOM height read (zero layout thrashing)
+    // Pass 2: Single batched DOM read with scroll-virtualization height preservation
     const heights = new Array(activeItems.length);
+    const liveFlags = new Array(activeItems.length);
+    const wantVirtualFreeze = new Array(activeItems.length);
+    const feedTopRect = feedEl.getBoundingClientRect().top;
+    const feedDocTop = feedTopRect + window.scrollY;
+    const extStories = !cfg.hideStories
+      ? document.querySelector('[data-bf-stories-box="1"]:not([data-bf-full-span])')
+      : null;
+    const topPad = extStories && extStories.offsetHeight > 20 ? 0 : 12;
+
     for (let i = 0; i < activeItems.length; i++) {
-      heights[i] = activeItems[i].ch.offsetHeight;
+      const { ch, isFullSpan } = activeItems[i];
+      const rawH = ch.offsetHeight;
+      if (isFullSpan) {
+        heights[i] = rawH;
+        liveFlags[i] = true;
+        wantVirtualFreeze[i] = false;
+        continue;
+      }
+
+      const isLive = isUnitLiveRendered(ch);
+      liveFlags[i] = isLive;
+
+      const wasClicked = !!(lastClickedArea && (lastClickedArea === ch || ch.contains(lastClickedArea)));
+      const aboveViewport =
+        ch._bfHasMounted &&
+        ch._bfKnownH >= 48 &&
+        ch._bfY != null &&
+        feedDocTop + ch._bfY + ch._bfKnownH < window.scrollY - 64 &&
+        !wasClicked;
+
+      if (!isLive && ch._bfHasMounted && ch._bfKnownH >= 48) {
+        // Facebook virtualized this offscreen card: keep its exact measured height and lock its slot
+        // so cards above/below never collapse or rearrange into other columns while scrolling.
+        heights[i] = ch._bfKnownH;
+        wantVirtualFreeze[i] = true;
+      } else if (aboveViewport) {
+        // Completely offscreen above viewport: freeze height so columns stay rock steady during scroll.
+        heights[i] = ch._bfKnownH;
+        wantVirtualFreeze[i] = !!ch._bfVirtualized;
+      } else if (ch._bfVirtualized && isLive) {
+        // Re-entered viewport after virtualization: unfreeze height lock this frame cleanly.
+        heights[i] = ch._bfKnownH || rawH;
+        wantVirtualFreeze[i] = false;
+      } else {
+        heights[i] = rawH;
+        wantVirtualFreeze[i] = false;
+        if (isLive && rawH >= 48) {
+          ch._bfHasMounted = true;
+          ch._bfKnownH = rawH;
+        }
+      }
     }
 
     // Record synchronous scroll anchor before updating transform positions
     let scrollAnchor = null;
     let prevAnchorY = 0;
-    const feedTopRect = feedEl.getBoundingClientRect().top;
     if (window.scrollY > 32) {
-      const feedDocTop = feedTopRect + window.scrollY;
       const targetDocY = window.scrollY + 72;
       let bestDist = Infinity;
       for (let i = 0; i < activeItems.length; i++) {
         const { ch, isFullSpan } = activeItems[i];
         const h = heights[i];
-        if (isFullSpan || ch._bfY == null || isLoadingOrSentinelUnit(ch, h)) continue;
+        if (isFullSpan || ch._bfY == null || (!ch._bfHasMounted && isPureSkeletonUnit(ch, h))) continue;
         const itemTop = feedDocTop + ch._bfY;
         if (itemTop + h < window.scrollY || itemTop > window.scrollY + window.innerHeight) continue;
         if (lastClickedArea && (lastClickedArea === ch || ch.contains(lastClickedArea))) {
@@ -1391,12 +1525,24 @@
       }
     }
 
-    // Pass 3: Shortest-column waterfall placement + batched translate3d writes
-    const colHeights = new Array(effCols).fill(0);
+    // Pass 3: Shortest-column waterfall placement + batched translate3d writes + virtual freeze locks
+    const colHeights = new Array(effCols).fill(topPad);
 
     for (let i = 0; i < activeItems.length; i++) {
       const { ch, isFullSpan } = activeItems[i];
       const h = heights[i];
+
+      if (wantVirtualFreeze[i] && !ch._bfVirtualized) {
+        ch._bfVirtualized = true;
+        ch.style.setProperty('min-height', `${h}px`, 'important');
+        ch.style.setProperty('max-height', `${h}px`, 'important');
+        ch.style.setProperty('overflow', 'hidden', 'important');
+      } else if (!wantVirtualFreeze[i] && ch._bfVirtualized) {
+        ch._bfVirtualized = false;
+        ch.style.removeProperty('min-height');
+        ch.style.removeProperty('max-height');
+        ch.style.removeProperty('overflow');
+      }
 
       if (isFullSpan) {
         const y = Math.round(Math.max(...colHeights));
@@ -1417,7 +1563,7 @@
         if (colHeights[c] < colHeights[shortestCol]) shortestCol = c;
       }
 
-      if (isLoadingOrSentinelUnit(ch, h)) {
+      if (h < 12 && !ch._bfHasMounted) {
         const x = PAD_X + shortestCol * (colWidth + GAP);
         const y = Math.round(colHeights[shortestCol]);
         if (ch._bfX !== x || ch._bfY !== y) {
@@ -1425,18 +1571,18 @@
           ch._bfY = y;
           ch.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`, 'important');
         }
-        if (h >= 24) {
-          colHeights[shortestCol] = y + Math.min(h, 96) + GAP;
-        }
         continue;
       }
 
+      const isSkeleton = !ch._bfHasMounted && !liveFlags[i] && isPureSkeletonUnit(ch, h);
       let col = shortestCol;
-      if (ch._bfLockedCol != null && ch._bfLockedCols === effCols && ch._bfLockedCol < effCols) {
-        col = ch._bfLockedCol;
-      } else if (h >= 40) {
-        ch._bfLockedCol = col;
-        ch._bfLockedCols = effCols;
+      if (!isSkeleton) {
+        if (ch._bfLockedCol != null && ch._bfLockedCols === effCols && ch._bfLockedCol < effCols) {
+          col = ch._bfLockedCol;
+        } else if (h >= 40) {
+          ch._bfLockedCol = col;
+          ch._bfLockedCols = effCols;
+        }
       }
 
       ch._bfCol = col;
@@ -1451,6 +1597,7 @@
         ch.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`, 'important');
       }
 
+      // Always advance column height by the full measured/cached height so cards never overlap.
       colHeights[col] = y + h + GAP;
     }
 
@@ -1717,10 +1864,11 @@
     for (const h3 of headings) {
       const label = (h3.textContent || '').trim();
       if (/feed posts|news feed|mga post|^posts$/i.test(label) && !/stories|reels/i.test(label)) {
-        const next = h3.nextElementSibling;
-        if (next && next.tagName === 'DIV' && next.children.length >= 1) return next;
-        const pNext = h3.parentElement?.nextElementSibling;
-        if (pNext && pNext.tagName === 'DIV' && pNext.children.length >= 1) return pNext;
+        let cur = h3;
+        for (let up = 0; up < 3 && cur && cur !== main; up++, cur = cur.parentElement) {
+          const next = cur.nextElementSibling;
+          if (next && next.tagName === 'DIV' && next.children.length >= 1) return next;
+        }
       }
     }
 
@@ -1771,8 +1919,8 @@
             const prev = cur.previousElementSibling;
             const parentPrev = parent.previousElementSibling;
             const hasFeedHeaderBefore =
-              (prev && (prev.tagName === 'H3' || isStoriesOrComposerNode(prev))) ||
-              (parentPrev && (parentPrev.tagName === 'H3' || isStoriesOrComposerNode(parentPrev)));
+              (prev && (prev.tagName === 'H3' || !!prev.querySelector?.('h3') || isStoriesOrComposerNode(prev))) ||
+              (parentPrev && (parentPrev.tagName === 'H3' || !!parentPrev.querySelector?.('h3') || isStoriesOrComposerNode(parentPrev)));
             const hasFeedSibling = Array.from(parent.children).some(
               (sib) =>
                 sib !== cur &&
@@ -1881,12 +2029,15 @@
               checkRelayPropObject(props.story) ||
               checkRelayPropObject(props.node) ||
               checkRelayPropObject(props.feedEdge) ||
-              checkRelayPropObject(props.unit);
+              checkRelayPropObject(props.edge) ||
+              checkRelayPropObject(props.feedUnit) ||
+              checkRelayPropObject(props.unit) ||
+              checkRelayPropObject(props.data);
             if (hit) return hit;
           }
         } else if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) {
           let fib = domNode[key];
-          for (let up = 0; up < 9 && fib; up++, fib = fib.return) {
+          for (let up = 0; up < 18 && fib; up++, fib = fib.return) {
             if (seenFibers.has(fib)) break;
             seenFibers.add(fib);
             const p = fib.memoizedProps;
@@ -1896,7 +2047,10 @@
                 checkRelayPropObject(p.story) ||
                 checkRelayPropObject(p.node) ||
                 checkRelayPropObject(p.feedEdge) ||
-                checkRelayPropObject(p.unit);
+                checkRelayPropObject(p.edge) ||
+                checkRelayPropObject(p.feedUnit) ||
+                checkRelayPropObject(p.unit) ||
+                checkRelayPropObject(p.data);
               if (hit) return hit;
             }
           }
@@ -1954,13 +2108,30 @@
 
     if (onHome) {
       if (
-        headText.includes('Suggested for you') ||
-        headText.includes('Mungkahi para sa iyo') ||
-        headText.includes('People You May Know') ||
-        headText.includes('Mga Taong Baka Kilala Mo') ||
-        headText.includes('Groups You Might Like')
+        /\b(?:suggested for you|mungkahi para sa iyo|people you may know|mga taong baka kilala mo|groups you might like|pages you might like)\b/i.test(
+          headText
+        ) ||
+        unit.querySelector('[aria-label*="People you may know" i], [aria-label*="Groups you might like" i]')
       ) {
         return 'suggested';
+      }
+
+      // Facebook often renders unfollowed Suggested Pages / Groups using only `· Follow` or `· Join`
+      // inside the post's outer author header (`profileHeaders[0]`, excluding shared inner attachments).
+      const profileHeaders = unit.querySelectorAll('[data-ad-rendering-role="profile_name"]');
+      if (profileHeaders.length > 0) {
+        const header = profileHeaders[0];
+        const headerTxt = (header.textContent || '').replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
+        if (/[·•]\s*(?:Follow|Join|Subaybayan|Sumali)\s*$/i.test(headerTxt)) {
+          return 'suggested';
+        }
+        const headerActions = header.querySelectorAll('[role="button"], a[role="link"], span');
+        for (let i = 0; i < headerActions.length && i < 12; i++) {
+          const actionTxt = (headerActions[i].textContent || '').replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
+          if (/^(?:Follow|Join|Subaybayan|Sumali)$/i.test(actionTxt)) {
+            return 'suggested';
+          }
+        }
       }
     }
     return null;
@@ -2004,7 +2175,7 @@
   }
 
   function processPostUnit(unit) {
-    if (unit.dataset.bfChecked === 'done') return;
+    if (unit.dataset.bfChecked === 'done' || unit._bfVirtualized) return;
 
     if (isStoriesOrComposerNode(unit)) {
       unit.setAttribute('data-bf-full-span', '1');
@@ -2027,13 +2198,17 @@
     }
 
     const textLen = (unit.textContent || '').trim().length;
-    if (textLen > 45) {
+    const hasHeader = !!unit.querySelector('[data-ad-rendering-role="profile_name"], [role="article"]');
+    if (hasHeader && textLen > 45) {
       unit.dataset.bfChecked = 'done';
       finishHydratingUnit(unit);
     } else if (!hydratingUnits.has(unit)) {
       const observer = new MutationObserver(() => queuePostUnit(unit));
       observer.observe(unit, { childList: true, subtree: true, characterData: true });
-      const timer = setTimeout(() => finishHydratingUnit(unit), 12000);
+      const timer = setTimeout(() => {
+        unit.dataset.bfChecked = 'done';
+        finishHydratingUnit(unit);
+      }, 12000);
       hydratingUnits.set(unit, { observer, timer });
     }
   }
@@ -2227,7 +2402,8 @@
 
   function scheduleScan() {
     if (!booted || document.hidden || scanTimer) return;
-    const delay = isHomeFeedPage() && !watchedFeedEl ? 60 : 180;
+    const delay =
+      isHomeFeedPage() && !watchedFeedEl ? (Number(cfg.feedColumns) > 1 ? 16 : 60) : 180;
     scanTimer = setTimeout(() => {
       scanTimer = 0;
       refreshPage();

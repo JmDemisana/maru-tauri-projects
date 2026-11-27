@@ -5,6 +5,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const DEFAULT_FB_ORIGIN: &str = "https://www.facebook.com";
+const E2EE_CLEAN_MARKER: &str = ".bf-e2ee-v3-clean";
+const LEGACY_E2EE_CLEAN_MARKER: &str = ".bf-e2ee-v2-clean";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProfile {
@@ -18,6 +22,7 @@ pub struct BetterFacebookSettings {
     // Multi-Account Isolated Sessions
     pub active_account_id: String,
     pub accounts: Vec<AccountProfile>,
+    pub preferred_fb_origin: String,
 
     // Feed Layout & Cleanliness
     pub feed_columns: u8,
@@ -39,6 +44,7 @@ impl Default for BetterFacebookSettings {
                 id: "account-1".to_string(),
                 name: "Account 1".to_string(),
             }],
+            preferred_fb_origin: DEFAULT_FB_ORIGIN.to_string(),
             feed_columns: 1,
             block_ads: true,
             hide_suggested: true,
@@ -47,6 +53,15 @@ impl Default for BetterFacebookSettings {
             block_autoplay: true,
             close_to_tray: true,
         }
+    }
+}
+
+pub fn normalize_fb_origin(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+    if trimmed == "https://web.facebook.com" || trimmed == "web.facebook.com" {
+        "https://web.facebook.com".to_string()
+    } else {
+        DEFAULT_FB_ORIGIN.to_string()
     }
 }
 
@@ -130,10 +145,26 @@ pub fn repair_e2ee_storage(account_id: &str) -> Result<(), String> {
     }
     let eb = eb_webview_dir(account_id);
     let default_dir = eb.join("Default");
-    remove_dir_all_retry(&default_dir.join("IndexedDB"))?;
-    remove_dir_all_retry(&default_dir.join("Service Worker"))?;
+    // Preserve login cookies (Network/Cookies), Preferences, and Local State keys while clearing
+    // IndexedDB, Service Worker, Local/Session Storage, OPFS File System, and stale caches so
+    // Messenger E2EE Secure Storage cleanly re-bootstraps and prompts for the 6-digit PIN.
+    for subdir in [
+        "IndexedDB",
+        "Service Worker",
+        "Local Storage",
+        "Session Storage",
+        "File System",
+        "WebStorage",
+        "blob_storage",
+        "Shared Dictionary",
+        "Cache",
+        "Code Cache",
+    ] {
+        remove_dir_all_retry(&default_dir.join(subdir))?;
+    }
+    let _ = fs::remove_file(eb.join(LEGACY_E2EE_CLEAN_MARKER));
     fs::create_dir_all(&eb).map_err(|e| format!("Could not create WebView directory: {e}"))?;
-    fs::write(eb.join(".bf-e2ee-v2-clean"), b"ok")
+    fs::write(eb.join(E2EE_CLEAN_MARKER), b"ok")
         .map_err(|e| format!("Could not write E2EE marker: {e}"))?;
     Ok(())
 }
@@ -143,7 +174,7 @@ pub fn ensure_e2ee_migrated(account_id: &str) {
         return;
     }
     let eb = eb_webview_dir(account_id);
-    let marker = eb.join(".bf-e2ee-v2-clean");
+    let marker = eb.join(E2EE_CLEAN_MARKER);
     if !marker.exists() {
         if eb.join("Default").exists() {
             let _ = repair_e2ee_storage(account_id);
@@ -151,6 +182,14 @@ pub fn ensure_e2ee_migrated(account_id: &str) {
             let _ = fs::create_dir_all(&eb);
             let _ = fs::write(&marker, b"ok");
         }
+    }
+}
+
+pub fn ensure_all_e2ee_migrated(settings: &BetterFacebookSettings) {
+    ensure_e2ee_migrated("account-1");
+    ensure_e2ee_migrated(&settings.active_account_id);
+    for account in &settings.accounts {
+        ensure_e2ee_migrated(&account.id);
     }
 }
 
@@ -177,6 +216,17 @@ pub fn load_early() -> BetterFacebookSettings {
     }
     if !cfg.accounts.iter().any(|a| a.id == cfg.active_account_id) {
         cfg.active_account_id = cfg.accounts[0].id.clone();
+    }
+    cfg.preferred_fb_origin = normalize_fb_origin(&cfg.preferred_fb_origin);
+    if cfg.preferred_fb_origin == DEFAULT_FB_ORIGIN
+        && eb_webview_dir(&cfg.active_account_id)
+            .join("Default")
+            .join("IndexedDB")
+            .join("https_web.facebook.com_0.indexeddb.leveldb")
+            .exists()
+    {
+        cfg.preferred_fb_origin = "https://web.facebook.com".to_string();
+        let _ = save_early(&cfg);
     }
     cfg.feed_columns = cfg.feed_columns.clamp(1, 3);
     cfg

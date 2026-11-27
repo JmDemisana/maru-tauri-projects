@@ -1,8 +1,8 @@
 pub mod settings;
 
 use settings::{
-    ensure_e2ee_migrated, load_early, profile_webview_dir, repair_e2ee_storage, save_early,
-    wipe_profile, AccountProfile, BetterFacebookSettings,
+    ensure_all_e2ee_migrated, normalize_fb_origin, profile_webview_dir, repair_e2ee_storage,
+    load_early, save_early, wipe_profile, AccountProfile, BetterFacebookSettings,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
@@ -19,8 +19,12 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
-const FACEBOOK_HOME_URL: &str = "https://www.facebook.com/";
-const MESSENGER_URL: &str = "https://www.facebook.com/messages/";
+fn fb_origin_url(settings: &BetterFacebookSettings, path: &str) -> String {
+    let base = normalize_fb_origin(&settings.preferred_fb_origin);
+    let clean_path = if path.starts_with('/') { path } else { "/" };
+    format!("{base}{clean_path}")
+}
+
 const SIDEBAR_WIDTH_LOGICAL: f64 = 204.0;
 const INITIAL_WIDTH: f64 = 1360.0;
 const INITIAL_HEIGHT: f64 = 860.0;
@@ -94,67 +98,6 @@ fn is_facebook_web_host(host: &str) -> bool {
     matches!(
         host.to_ascii_lowercase().as_str(),
         "facebook.com" | "www.facebook.com" | "web.facebook.com"
-    )
-}
-
-fn desktop_edge_user_agent() -> String {
-    let mut best_ver: Option<[u32; 4]> = None;
-    #[cfg(target_os = "windows")]
-    {
-        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-        for key in ["ProgramFiles(x86)", "ProgramFiles"] {
-            if let Some(base) = std::env::var_os(key) {
-                dirs.push(
-                    std::path::PathBuf::from(base)
-                        .join("Microsoft")
-                        .join("EdgeWebView")
-                        .join("Application"),
-                );
-            }
-        }
-        let fallback_dir =
-            std::path::PathBuf::from(r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application");
-        if !dirs.contains(&fallback_dir) {
-            dirs.push(fallback_dir);
-        }
-
-        for dir in dirs {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let Some(s) = name.to_str() else {
-                    continue;
-                };
-                if !s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                    continue;
-                }
-                let mut parts = [0u32; 4];
-                let mut count = 0usize;
-                let mut valid = true;
-                for seg in s.split('.') {
-                    if count >= 4 {
-                        valid = false;
-                        break;
-                    }
-                    let Ok(num) = seg.parse::<u32>() else {
-                        valid = false;
-                        break;
-                    };
-                    parts[count] = num;
-                    count += 1;
-                }
-                if valid && count >= 1 && parts[0] >= 100 && best_ver.map_or(true, |cur| parts > cur)
-                {
-                    best_ver = Some(parts);
-                }
-            }
-        }
-    }
-    let major = best_ver.map_or(146, |v| v[0]);
-    format!(
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36 Edg/{major}.0.0.0"
     )
 }
 
@@ -646,6 +589,7 @@ fn save_settings(
     let mut cleaned = BetterFacebookSettings {
         active_account_id: guard.active_account_id.clone(),
         accounts: guard.accounts.clone(),
+        preferred_fb_origin: guard.preferred_fb_origin.clone(),
         ..settings
     };
     cleaned.feed_columns = cleaned.feed_columns.clamp(1, 3);
@@ -1007,7 +951,7 @@ pub fn run() {
     }
 
     let initial_settings = load_early();
-    ensure_e2ee_migrated(&initial_settings.active_account_id);
+    ensure_all_e2ee_migrated(&initial_settings);
     #[cfg(target_os = "windows")]
     BLOCK_ADS.store(initial_settings.block_ads, Ordering::Relaxed);
     let active_profile_dir = profile_webview_dir(&initial_settings.active_account_id);
@@ -1024,11 +968,10 @@ pub fn run() {
 
     let start_minimized = args.iter().any(|a| a == "--minimized" || a == "--tray");
     let start_url = if args.iter().any(|a| a == "--messenger") {
-        MESSENGER_URL
+        fb_origin_url(&initial_settings, "/messages/")
     } else {
-        FACEBOOK_HOME_URL
+        fb_origin_url(&initial_settings, "/")
     };
-    let fb_user_agent = desktop_edge_user_agent();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -1140,7 +1083,8 @@ pub fn run() {
                         }
                         "messenger" => {
                             restore_and_focus_main(app);
-                            let _ = navigate_fb(app.clone(), MESSENGER_URL.to_string());
+                            let url = fb_origin_url(&current_settings(app), "/messages/");
+                            let _ = navigate_fb(app.clone(), url);
                         }
                         "restart_messenger" => restart_messenger(app),
                         "repair_e2ee" => {
@@ -1213,13 +1157,12 @@ pub fn run() {
             )?;
 
             // 2. Isolated Facebook Content WebView
-            let start_url = Url::parse(start_url).expect("valid Facebook URL");
+            let start_url = Url::parse(&start_url).expect("valid Facebook URL");
             let app_for_nav = app.handle().clone();
             let app_for_new_win = app.handle().clone();
             let app_for_load = app.handle().clone();
 
             let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
-                .user_agent(&fb_user_agent)
                 .background_color(Color(24, 25, 26, 255))
                 .initialization_script(build_inject_bundle(&initial_settings))
                 .on_navigation(move |target| {
@@ -1268,6 +1211,20 @@ pub fn run() {
                     if payload.event() == PageLoadEvent::Finished
                         && is_allowed_in_app_url(payload.url())
                     {
+                        if let Some(host) = payload.url().host_str() {
+                            let lower = host.to_ascii_lowercase();
+                            if lower == "web.facebook.com" || lower == "www.facebook.com" {
+                                let detected = format!("https://{lower}");
+                                if let Some(state) = app_for_load.try_state::<AppState>() {
+                                    if let Ok(mut guard) = state.settings.lock() {
+                                        if guard.preferred_fb_origin != detected {
+                                            guard.preferred_fb_origin = detected;
+                                            let _ = save_early(&guard);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let latest = current_settings(&app_for_load);
                         if let Ok(json) = serde_json::to_string(&latest) {
                             let _ = webview.eval(&format!("window.__bfApplySettings?.({json});"));
