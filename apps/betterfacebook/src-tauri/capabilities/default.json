@@ -1,11 +1,9 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "betterfacebook-remote",
-  "description": "Allow BetterFacebook enhancements, settings, external link routing, and Messenger translation on Facebook and Messenger pages",
-  "windows": [
-    "main",
-    "bf-popup-*"
-  ],
+  "description": "Permissions for the Facebook content webview",
+  "windows": ["main", "bf-popup-*"],
+  "webviews": ["fb", "bf-popup-*"],
   "remote": {
     "urls": [
       "https://facebook.com",

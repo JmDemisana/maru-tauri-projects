@@ -1,7 +1,7 @@
 [package]
 name = "betterfacebook"
-version = "0.2.0"
-description = "Native iPad-style, ad-free, potato-friendly Facebook & Messenger desktop client"
+version = "0.3.0"
+description = "Clean, ad-free, multi-account Facebook & Messenger desktop client"
 authors = ["Maru"]
 edition = "2021"
 
@@ -13,12 +13,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-opener = "2"
 serde = { workspace = true }
 serde_json = { workspace = true }
-reqwest = { workspace = true }
-tokio = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.38"

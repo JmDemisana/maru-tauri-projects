@@ -3,19 +3,23 @@
   "permission": [
     {
       "identifier": "default-commands",
-      "description": "Allow BetterFacebook settings, window chrome controls, external links, translation, and RAM controls",
+      "description": "Allow BetterFacebook shell navigation, settings, multi-account management, external links, and RAM controls",
       "commands": {
         "allow": [
           "get_settings",
           "save_settings",
+          "navigate_fb",
+          "fb_history_action",
+          "set_overlay_open",
+          "report_stats",
+          "get_stats",
+          "add_account",
+          "rename_account",
+          "switch_account",
+          "remove_account",
+          "logout_current_fb",
           "open_external_url",
-          "translate_text",
-          "test_translation",
           "toggle_main_fullscreen",
-          "window_minimize",
-          "window_toggle_maximize",
-          "window_close",
-          "window_start_dragging",
           "trim_memory",
           "quit_app"
         ],

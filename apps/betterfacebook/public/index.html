@@ -1,2 +1,1036 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><title>BetterFacebook</title></head><body style="background:#18191a;color:#e4e6eb;font-family:system-ui,sans-serif"></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>BetterFacebook</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --rail-w: 216px;
+      --bg-rail: #15171b;
+      --bg-pane: #101215;
+      --bg-card: #181b20;
+      --bg-hover: #21252d;
+      --border: #262a33;
+      --text: #eef0f4;
+      --muted: #949aa6;
+      --accent: #2d88ff;
+      --accent-soft: rgba(45, 136, 255, 0.15);
+      --green: #34d399;
+      --danger: #f87171;
+      --font: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg-pane);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 13px;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    #app {
+      display: flex;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ── Permanent Left Sidebar ── */
+    #sidebar {
+      width: var(--rail-w);
+      min-width: var(--rail-w);
+      height: 100%;
+      background: var(--bg-rail);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 12px 10px;
+      gap: 10px;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 4px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.01em;
+      color: #fff;
+    }
+    .brand-badge {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: linear-gradient(180deg, #2d88ff, #1662d4);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 14px;
+      color: #fff;
+      box-shadow: 0 2px 8px rgba(45, 136, 255, 0.35);
+    }
+
+    .hist-btns {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .icon-btn {
+      width: 25px;
+      height: 25px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.12s, color 0.12s;
+    }
+    .icon-btn:hover { background: var(--bg-hover); color: #fff; }
+    .icon-btn svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* Search */
+    .search-box {
+      position: relative;
+    }
+    .search-box svg {
+      position: absolute;
+      left: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 14px;
+      height: 14px;
+      stroke: var(--muted);
+      fill: none;
+      stroke-width: 2;
+      pointer-events: none;
+    }
+    .search-box input {
+      width: 100%;
+      height: 32px;
+      background: #1e2128;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 0 10px 0 31px;
+      font-family: var(--font);
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .search-box input:focus {
+      border-color: var(--accent);
+      background: #121418;
+    }
+
+    /* Navigation Tabs */
+    .nav-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-right: 2px;
+    }
+    .nav-list::-webkit-scrollbar { width: 4px; }
+    .nav-list::-webkit-scrollbar-thumb { background: #2c313c; border-radius: 99px; }
+
+    .nav-btn {
+      position: relative;
+      width: 100%;
+      height: 36px;
+      border: none;
+      border-radius: 8px;
+      background: transparent;
+      color: #b2b8c4;
+      font-family: var(--font);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 0 11px;
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.12s, color 0.12s;
+    }
+    .nav-btn svg {
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .nav-btn:hover {
+      background: var(--bg-hover);
+      color: #fff;
+    }
+    .nav-btn.active {
+      background: var(--accent-soft);
+      color: #5ca8ff;
+    }
+    .nav-btn.active::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 8px;
+      bottom: 8px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: var(--accent);
+    }
+
+    /* Quick Column Switcher in Sidebar */
+    .col-picker-wrap {
+      background: #1a1d24;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .col-picker-lbl {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      padding: 0 2px;
+    }
+    .shield-mini {
+      color: var(--green);
+      font-weight: 700;
+    }
+    .seg-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      background: #121419;
+      padding: 3px;
+      border-radius: 7px;
+    }
+    .seg-btn {
+      height: 24px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s;
+    }
+    .seg-btn:hover { color: #fff; }
+    .seg-btn.active {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    /* Footer: Account Card & Settings */
+    .rail-footer {
+      border-top: 1px solid var(--border);
+      padding-top: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .account-card {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: #1b1e25;
+      color: var(--text);
+      padding: 7px 9px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.12s, background 0.12s;
+    }
+    .account-card:hover, .account-card.active {
+      border-color: var(--accent);
+      background: #212631;
+    }
+    .acc-avatar {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #3b82f6, #6366f1);
+      color: #fff;
+      font-weight: 700;
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .acc-meta {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .acc-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .acc-sub {
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+
+    /* ── Right Full-Pane Overlay (Settings & Accounts) ── */
+    #overlay-pane {
+      flex: 1;
+      height: 100%;
+      overflow-y: auto;
+      display: none;
+      background: var(--bg-pane);
+      padding: 32px 36px 48px;
+    }
+    #overlay-pane.open { display: block; }
+
+    .pane-container {
+      max-width: 640px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    .pane-header h1 {
+      font-size: 20px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .pane-header p {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .btn {
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid #323744;
+      background: #1f232b;
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .btn:hover { border-color: var(--accent); color: #6bb0ff; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.primary:hover { background: #1d76ec; color: #fff; }
+    .btn.danger { color: var(--danger); border-color: rgba(248, 113, 113, 0.3); }
+    .btn.danger:hover { background: rgba(248, 113, 113, 0.14); border-color: var(--danger); }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #7f8796;
+    }
+
+    /* Visual Column Cards */
+    .cols-cards {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .col-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: #13151a;
+      padding: 12px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+      transition: border-color 0.14s, background 0.14s, color 0.14s;
+    }
+    .col-card:hover { border-color: #3f4656; color: #fff; }
+    .col-card.active {
+      border-color: var(--accent);
+      background: rgba(45, 136, 255, 0.1);
+      color: #fff;
+    }
+    .col-preview {
+      width: 100%;
+      height: 32px;
+      display: grid;
+      gap: 4px;
+    }
+    .col-preview span {
+      background: #2c3240;
+      border-radius: 4px;
+    }
+    .col-card.active .col-preview span { background: var(--accent); }
+    .col-card strong { font-size: 12.5px; }
+
+    /* Clean Switch Rows */
+    .switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 9px 2px;
+      border-bottom: 1px solid #222630;
+      cursor: pointer;
+    }
+    .switch-row:last-child { border-bottom: none; padding-bottom: 2px; }
+    .sw-text { display: flex; flex-direction: column; gap: 2px; }
+    .sw-title { font-size: 13.5px; font-weight: 600; color: #f1f3f7; }
+    .sw-desc { font-size: 12px; color: var(--muted); line-height: 1.4; }
+
+    .switch { position: relative; width: 40px; height: 22px; flex-shrink: 0; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; inset: 0;
+      background: #323744;
+      border-radius: 999px;
+      transition: background 0.15s;
+    }
+    .slider::before {
+      content: '';
+      position: absolute;
+      width: 16px; height: 16px;
+      left: 3px; top: 3px;
+      background: #fff;
+      border-radius: 50%;
+      transition: transform 0.15s;
+    }
+    .switch input:checked + .slider { background: var(--accent); }
+    .switch input:checked + .slider::before { transform: translateX(18px); }
+
+    /* Accounts Manager List */
+    .acc-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .acc-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #13161b;
+      border: 1px solid var(--border);
+    }
+    .acc-item.current {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(16, 185, 129, 0.06);
+    }
+    .acc-item-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+    .pill-active {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--green);
+      background: rgba(52, 211, 153, 0.14);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .acc-item-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .inline-form {
+      display: flex;
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .inline-form input {
+      flex: 1;
+      height: 34px;
+      background: #121419;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 0 11px;
+      font-family: var(--font);
+      font-size: 13px;
+      outline: none;
+    }
+    .inline-form input:focus { border-color: var(--accent); }
+    .toast-msg {
+      font-size: 12px;
+      color: var(--green);
+      min-height: 18px;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="brand-row">
+        <div class="brand">
+          <span class="brand-badge">f</span>
+          <span>BetterFB</span>
+        </div>
+        <div class="hist-btns">
+          <button class="icon-btn" id="btn-back" title="Back">
+            <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <button class="icon-btn" id="btn-fwd" title="Forward">
+            <svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+          <button class="icon-btn" id="btn-reload" title="Reload Page">
+            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <form class="search-box" id="search-form">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="search-input" type="text" placeholder="Search Facebook..." autocomplete="off" />
+      </form>
+
+      <nav class="nav-list">
+        <button class="nav-btn active" data-route="home" data-url="https://www.facebook.com/">
+          <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1z"/></svg>
+          <span>Home Feed</span>
+        </button>
+        <button class="nav-btn" data-route="recent" data-url="https://www.facebook.com/?sk=h_chr">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+          <span>Most Recent</span>
+        </button>
+        <button class="nav-btn" data-route="messenger" data-url="https://www.facebook.com/messages/">
+          <svg viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.8 7.3L3 20.5l1.7-5A8.5 8.5 0 1 1 21 11.5z"/><path d="m8.5 13 2.5-2.5 2 2 2.5-2.5"/></svg>
+          <span>Messenger</span>
+        </button>
+        <button class="nav-btn" data-route="notifications" data-url="https://www.facebook.com/notifications/">
+          <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span>Notifications</span>
+        </button>
+        <button class="nav-btn" data-route="friends" data-url="https://www.facebook.com/friends/">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5c0-3.1 2.9-5.2 6.5-5.2s6.5 2.1 6.5 5.2"/><path d="M16 11h5"/><path d="M18.5 8.5v5"/></svg>
+          <span>Friends</span>
+        </button>
+        <button class="nav-btn" data-route="groups" data-url="https://www.facebook.com/groups/feed/">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><circle cx="16.5" cy="9.5" r="2.5"/><path d="M3 19.5c0-3 2.7-5 6-5s6 2 6 5"/><path d="M15 14.8c2.4.3 4.5 1.8 4.5 4.2"/></svg>
+          <span>Groups</span>
+        </button>
+        <button class="nav-btn" data-route="marketplace" data-url="https://www.facebook.com/marketplace/">
+          <svg viewBox="0 0 24 24"><path d="M3 9h18l-1.5 11a1 1 0 0 1-1 .9H5.5a1 1 0 0 1-1-.9L3 9z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/></svg>
+          <span>Marketplace</span>
+        </button>
+        <button class="nav-btn" data-route="saved" data-url="https://www.facebook.com/saved/">
+          <svg viewBox="0 0 24 24"><path d="m19 21-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          <span>Saved</span>
+        </button>
+        <button class="nav-btn" data-route="profile" data-url="https://www.facebook.com/me/">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/></svg>
+          <span>My Profile</span>
+        </button>
+      </nav>
+
+      <div class="col-picker-wrap">
+        <div class="col-picker-lbl">
+          <span>Post Columns</span>
+          <span class="shield-mini" id="rail-blocked">0 ads hidden</span>
+        </div>
+        <div class="seg-row" id="rail-cols">
+          <button class="seg-btn active" data-cols="1">1 Col</button>
+          <button class="seg-btn" data-cols="2">2 Col</button>
+          <button class="seg-btn" data-cols="3">3 Col</button>
+        </div>
+      </div>
+
+      <div class="rail-footer">
+        <button class="account-card" id="btn-open-accounts" title="Switch or manage isolated accounts">
+          <span class="acc-avatar" id="rail-acc-initial">A</span>
+          <span class="acc-meta">
+            <span class="acc-name" id="rail-acc-name">Account 1</span>
+            <span class="acc-sub">Switch or Log Out</span>
+          </span>
+        </button>
+
+        <button class="nav-btn" id="btn-open-settings">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Full-Pane Native Settings & Accounts Views -->
+    <main id="overlay-pane">
+      <!-- View 1: Settings -->
+      <div class="pane-container" id="view-settings" style="display:none">
+        <div class="pane-header">
+          <div>
+            <h1>Settings</h1>
+            <p>Customize your feed layout, ad blocking, and app behavior.</p>
+          </div>
+          <button class="btn primary" data-close-overlay="1">Back to Facebook</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Home Feed Layout</div>
+          <div class="cols-cards" id="settings-cols">
+            <div class="col-card" data-cols="1">
+              <div class="col-preview" style="grid-template-columns: 1fr"><span></span></div>
+              <strong>1 Column</strong>
+            </div>
+            <div class="col-card" data-cols="2">
+              <div class="col-preview" style="grid-template-columns: 1fr 1fr"><span></span><span></span></div>
+              <strong>2 Columns</strong>
+            </div>
+            <div class="col-card" data-cols="3">
+              <div class="col-preview" style="grid-template-columns: 1fr 1fr 1fr"><span></span><span></span><span></span></div>
+              <strong>3 Columns</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Feed Cleanup</div>
+
+          <label class="switch-row">
+            <div class="sw-text">
+              <span class="sw-title">Hide Ads &amp; Sponsored Posts</span>
+              <span class="sw-desc">Removes sponsored ads and paid promotions across Facebook.</span>
+            </div>
+            <span class="switch"><input type="checkbox" data-cfg="blockAds" /><span class="slider"></span></span>
+          </label>
+
+          <label class="switch-row">
+            <div class="sw-text">
+              <span class="sw-title">Hide "Suggested for You"</span>
+              <span class="sw-desc">Only show posts from friends, groups, and pages you actually follow.</span>
+            </div>
+            <span class="switch"><input type="checkbox" data-cfg="hideSuggested" /><span class="slider"></span></span>
+          </label>
+
+          <label class="switch-row">
+            <div class="sw-text">
+              <span class="sw-title">Hide Reels &amp; Short Videos</span>
+              <span class="sw-desc">Removes Reels carousels from your Home Feed.</span>
+            </div>
+            <span class="switch"><input type="checkbox" data-cfg="hideReels" /><span class="slider"></span></span>
+          </label>
+
+          <label class="switch-row">
+            <div class="sw-text">
+              <span class="sw-title">Hide Stories Bar</span>
+              <span class="sw-desc">Hides the Stories bar at the top of Home.</span>
+            </div>
+            <span class="switch"><input type="checkbox" data-cfg="hideStories" /><span class="slider"></span></span>
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Playback &amp; App Behavior</div>
+
+          <label class="switch-row">
+            <div class="sw-text">
+              <span class="sw-title">Stop Videos from Autoplaying</span>
+              <span class="sw-desc">Videos stay paused and don't eat memory until you click play.</span>
+            </div>
+            <span class="switch"><input type="checkbox" data-cfg="blockAutoplay" /><span class="slider"></span></span>
+          </label>
+
+          <label class="switch-row">
+            <div class="sw-text">
+              <span class="sw-title">Minimize to System Tray on Close</span>
+              <span class="sw-desc">Clicking X suspends BetterFacebook in the system tray using minimal RAM.</span>
+            </div>
+            <span class="switch"><input type="checkbox" data-cfg="closeToTray" /><span class="slider"></span></span>
+          </label>
+
+          <div style="display:flex;gap:10px;padding-top:6px">
+            <button class="btn" id="btn-trim-ram">Free Up Memory Now</button>
+            <button class="btn" id="btn-fullscreen">Fullscreen (F11)</button>
+            <button class="btn danger" id="btn-quit" style="margin-left:auto">Quit App</button>
+          </div>
+          <div class="toast-msg" id="settings-toast"></div>
+        </div>
+      </div>
+
+      <!-- View 2: Isolated Accounts & Log Out -->
+      <div class="pane-container" id="view-accounts" style="display:none">
+        <div class="pane-header">
+          <div>
+            <h1>Accounts &amp; Sessions</h1>
+            <p>Each account has its own separate session. Switching closes the current one so only one runs at a time.</p>
+          </div>
+          <button class="btn primary" data-close-overlay="1">Back to Facebook</button>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Saved Account Slots</div>
+          <div class="acc-list" id="accounts-list"></div>
+
+          <form class="inline-form" id="add-account-form">
+            <input id="new-account-name" type="text" placeholder="New account label (e.g. Personal, School)..." autocomplete="off" />
+            <button class="btn primary" type="submit">+ Add &amp; Switch</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Current Session</div>
+          <p style="font-size:12.5px;color:var(--muted);line-height:1.45">
+            Want to sign out of <strong id="logout-acc-label" style="color:#fff">this account</strong>? Logging out clears only this slot's login session without touching any of your other saved accounts.
+          </p>
+          <div style="display:flex;align-items:center;gap:10px;padding-top:4px">
+            <button class="btn danger" id="btn-logout-slot">Log Out of This Account</button>
+            <span class="toast-msg" id="accounts-toast"></span>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
+
+      let cfg = Object.assign(
+        {
+          activeAccountId: 'account-1',
+          accounts: [{ id: 'account-1', name: 'Account 1' }],
+          feedColumns: 1,
+          blockAds: true,
+          hideSuggested: true,
+          hideReels: true,
+          hideStories: false,
+          blockAutoplay: true,
+          closeToTray: true,
+        },
+        window.__BF_INITIAL_SETTINGS__ || {}
+      );
+
+      let activeOverlay = null; // null | 'settings' | 'accounts'
+      let currentRouteKey = 'home';
+      let confirmLogoutArmed = false;
+
+      invoke('get_settings')
+        ?.then((loaded) => {
+          if (loaded) {
+            cfg = Object.assign(cfg, loaded);
+            renderAll();
+          }
+        })
+        .catch(() => {});
+
+      window.__shellApplySettings = (next) => {
+        if (!next) return;
+        cfg = Object.assign(cfg, next);
+        renderAll();
+      };
+
+      window.__shellSyncState = ({ adsBlocked, routeKey }) => {
+        if (typeof adsBlocked === 'number') {
+          const el = document.getElementById('rail-blocked');
+          if (el) el.textContent = `${adsBlocked} ${adsBlocked === 1 ? 'ad' : 'ads'} hidden`;
+        }
+        if (routeKey && !activeOverlay) {
+          currentRouteKey = routeKey;
+          syncNavHighlight();
+        }
+      };
+
+      window.__shellOpenSettings = () => openOverlay('settings');
+      window.__shellOverlayClosed = () => {
+        activeOverlay = null;
+        renderOverlayState();
+      };
+
+      function openOverlay(which) {
+        if (activeOverlay === which) {
+          closeOverlay();
+          return;
+        }
+        activeOverlay = which;
+        confirmLogoutArmed = false;
+        renderAll();
+        invoke('set_overlay_open', { open: true })?.catch(() => {});
+      }
+
+      function closeOverlay() {
+        activeOverlay = null;
+        confirmLogoutArmed = false;
+        renderOverlayState();
+        invoke('set_overlay_open', { open: false })?.catch(() => {});
+      }
+
+      function renderOverlayState() {
+        const pane = document.getElementById('overlay-pane');
+        const vSet = document.getElementById('view-settings');
+        const vAcc = document.getElementById('view-accounts');
+        pane.classList.toggle('open', !!activeOverlay);
+        vSet.style.display = activeOverlay === 'settings' ? 'flex' : 'none';
+        vAcc.style.display = activeOverlay === 'accounts' ? 'flex' : 'none';
+        document.getElementById('btn-open-settings').classList.toggle('active', activeOverlay === 'settings');
+        document.getElementById('btn-open-accounts').classList.toggle('active', activeOverlay === 'accounts');
+        syncNavHighlight();
+      }
+
+      function syncNavHighlight() {
+        document.querySelectorAll('.nav-btn[data-route]').forEach((btn) => {
+          const match = !activeOverlay && btn.getAttribute('data-route') === currentRouteKey;
+          btn.classList.toggle('active', match);
+        });
+      }
+
+      function saveCfg() {
+        renderAll();
+        invoke('save_settings', { settings: cfg })?.catch(() => {});
+      }
+
+      function renderAll() {
+        const activeAcc =
+          (cfg.accounts || []).find((a) => a.id === cfg.activeAccountId) ||
+          (cfg.accounts || [])[0] || { id: 'account-1', name: 'Account 1' };
+
+        document.getElementById('rail-acc-name').textContent = activeAcc.name;
+        document.getElementById('rail-acc-initial').textContent =
+          (activeAcc.name.trim()[0] || 'A').toUpperCase();
+        document.getElementById('logout-acc-label').textContent = activeAcc.name;
+
+        const cols = Number(cfg.feedColumns) || 1;
+        document.querySelectorAll('#rail-cols .seg-btn').forEach((b) => {
+          b.classList.toggle('active', Number(b.getAttribute('data-cols')) === cols);
+        });
+        document.querySelectorAll('#settings-cols .col-card').forEach((c) => {
+          c.classList.toggle('active', Number(c.getAttribute('data-cols')) === cols);
+        });
+
+        document.querySelectorAll('input[type="checkbox"][data-cfg]').forEach((box) => {
+          const k = box.getAttribute('data-cfg');
+          box.checked = !!cfg[k];
+        });
+
+        renderAccountsList();
+        renderOverlayState();
+      }
+
+      function renderAccountsList() {
+        const list = document.getElementById('accounts-list');
+        list.replaceChildren();
+        (cfg.accounts || []).forEach((acc) => {
+          const isCurrent = acc.id === cfg.activeAccountId;
+          const row = document.createElement('div');
+          row.className = 'acc-item' + (isCurrent ? ' current' : '');
+
+          const left = document.createElement('div');
+          left.className = 'acc-item-left';
+
+          const av = document.createElement('span');
+          av.className = 'acc-avatar';
+          av.textContent = (acc.name.trim()[0] || 'A').toUpperCase();
+
+          const title = document.createElement('strong');
+          title.style.fontSize = '13.5px';
+          title.textContent = acc.name;
+
+          left.append(av, title);
+          if (isCurrent) {
+            const badge = document.createElement('span');
+            badge.className = 'pill-active';
+            badge.textContent = 'Active';
+            left.appendChild(badge);
+          }
+
+          const actions = document.createElement('div');
+          actions.className = 'acc-item-actions';
+
+          if (!isCurrent) {
+            const swBtn = document.createElement('button');
+            swBtn.className = 'btn primary';
+            swBtn.textContent = 'Switch';
+            swBtn.onclick = () => invoke('switch_account', { accountId: acc.id });
+            actions.appendChild(swBtn);
+          }
+
+          const renBtn = document.createElement('button');
+          renBtn.className = 'btn';
+          renBtn.textContent = 'Rename';
+          renBtn.onclick = () => {
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.value = acc.name;
+            input.style.cssText = 'height:28px;background:#0e1014;border:1px solid #2d88ff;border-radius:6px;color:#fff;padding:0 8px;font-size:12.5px;width:150px;outline:none';
+            title.replaceWith(input);
+            input.focus();
+            input.select();
+            const commit = async () => {
+              const val = input.value.trim();
+              if (val && val !== acc.name) {
+                const updated = await invoke('rename_account', { accountId: acc.id, name: val }).catch(() => null);
+                if (updated) cfg = updated;
+              }
+              renderAll();
+            };
+            input.onkeydown = (ev) => {
+              if (ev.key === 'Enter') commit();
+              if (ev.key === 'Escape') renderAll();
+            };
+            input.onblur = commit;
+          };
+          actions.appendChild(renBtn);
+
+          if ((cfg.accounts || []).length > 1) {
+            const delBtn = document.createElement('button');
+            delBtn.className = 'btn danger';
+            delBtn.textContent = 'Remove';
+            delBtn.onclick = async () => {
+              const updated = await invoke('remove_account', { accountId: acc.id }).catch((err) => {
+                document.getElementById('accounts-toast').textContent = String(err);
+                return null;
+              });
+              if (updated) {
+                cfg = updated;
+                renderAll();
+              }
+            };
+            actions.appendChild(delBtn);
+          }
+
+          row.append(left, actions);
+          list.appendChild(row);
+        });
+      }
+
+      // Wire events
+      document.querySelectorAll('.nav-btn[data-url]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          currentRouteKey = btn.getAttribute('data-route') || 'home';
+          activeOverlay = null;
+          renderOverlayState();
+          invoke('navigate_fb', { url: btn.getAttribute('data-url') });
+        });
+      });
+
+      document.getElementById('btn-back').onclick = () => invoke('fb_history_action', { action: 'back' });
+      document.getElementById('btn-fwd').onclick = () => invoke('fb_history_action', { action: 'forward' });
+      document.getElementById('btn-reload').onclick = () => invoke('fb_history_action', { action: 'reload' });
+
+      document.getElementById('search-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const q = document.getElementById('search-input').value.trim();
+        if (!q) return;
+        currentRouteKey = '';
+        activeOverlay = null;
+        renderOverlayState();
+        invoke('navigate_fb', { url: `https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}` });
+      });
+
+      document.querySelectorAll('#rail-cols .seg-btn, #settings-cols .col-card').forEach((el) => {
+        el.addEventListener('click', () => {
+          cfg.feedColumns = Number(el.getAttribute('data-cols')) || 1;
+          saveCfg();
+        });
+      });
+
+      document.querySelectorAll('input[type="checkbox"][data-cfg]').forEach((box) => {
+        box.addEventListener('change', () => {
+          const k = box.getAttribute('data-cfg');
+          cfg[k] = box.checked;
+          saveCfg();
+        });
+      });
+
+      document.getElementById('btn-open-settings').onclick = () => openOverlay('settings');
+      document.getElementById('btn-open-accounts').onclick = () => openOverlay('accounts');
+      document.querySelectorAll('[data-close-overlay]').forEach((b) => {
+        b.onclick = closeOverlay;
+      });
+
+      document.getElementById('btn-trim-ram').onclick = () => {
+        invoke('trim_memory');
+        const t = document.getElementById('settings-toast');
+        t.textContent = 'Memory trimmed!';
+        setTimeout(() => { t.textContent = ''; }, 2500);
+      };
+      document.getElementById('btn-fullscreen').onclick = () => invoke('toggle_main_fullscreen');
+      document.getElementById('btn-quit').onclick = () => invoke('quit_app');
+
+      document.getElementById('add-account-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = document.getElementById('new-account-name').value.trim();
+        invoke('add_account', { name });
+      });
+
+      const logoutBtn = document.getElementById('btn-logout-slot');
+      logoutBtn.onclick = () => {
+        if (!confirmLogoutArmed) {
+          confirmLogoutArmed = true;
+          logoutBtn.textContent = 'Click Again to Confirm Log Out';
+          setTimeout(() => {
+            confirmLogoutArmed = false;
+            logoutBtn.textContent = 'Log Out of This Account';
+          }, 4000);
+          return;
+        }
+        invoke('logout_current_fb');
+      };
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && activeOverlay) closeOverlay();
+      });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

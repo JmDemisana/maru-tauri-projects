@@ -1,22 +1,28 @@
 pub mod settings;
-pub mod translator;
 
-use settings::{load_from_disk, save_to_disk, BetterFacebookSettings};
+use settings::{
+    load_early, profile_webview_dir, save_early, AccountProfile, BetterFacebookSettings,
+};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Mutex,
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::{NewWindowResponse, PageLoadEvent},
-    AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    webview::{NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder},
+    window::WindowBuilder,
+    AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, Theme,
+    Url, WebviewUrl, WindowEvent,
 };
 use tauri_plugin_opener::OpenerExt;
 
 const FACEBOOK_HOME_URL: &str = "https://www.facebook.com/";
-const FACEBOOK_CHRONO_URL: &str = "https://www.facebook.com/?sk=h_chr";
-const MESSENGER_URL: &str = "https://www.facebook.com/messages/t/";
+const MESSENGER_URL: &str = "https://www.facebook.com/messages/";
+const SIDEBAR_WIDTH_LOGICAL: f64 = 216.0;
+const INITIAL_WIDTH: f64 = 1360.0;
+const INITIAL_HEIGHT: f64 = 860.0;
 
 const TRACKING_PARAMS: &[&str] = &[
     "fbclid",
@@ -30,9 +36,10 @@ const TRACKING_PARAMS: &[&str] = &[
     "__tn__",
 ];
 
-static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static IS_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+static ADS_BLOCKED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 struct AppState {
     settings: Mutex<BetterFacebookSettings>,
@@ -53,7 +60,7 @@ fn is_internal_facebook_host(host: &str) -> bool {
         || h.ends_with(".fbsbx.com")
 }
 
-fn unwrap_and_clean_url(raw: &Url, strip_tracking: bool) -> Url {
+fn unwrap_and_clean_url(raw: &Url) -> Url {
     let mut resolved = raw.clone();
     if let Some(host) = resolved.host_str() {
         let h = host.to_ascii_lowercase();
@@ -77,7 +84,7 @@ fn unwrap_and_clean_url(raw: &Url, strip_tracking: bool) -> Url {
         }
     }
 
-    if strip_tracking && matches!(resolved.scheme(), "http" | "https") {
+    if matches!(resolved.scheme(), "http" | "https") {
         let kept: Vec<(String, String)> = resolved
             .query_pairs()
             .filter(|(k, _)| {
@@ -128,8 +135,7 @@ fn current_settings(app: &AppHandle) -> BetterFacebookSettings {
 }
 
 fn open_in_default_browser(app: &AppHandle, raw: &Url) {
-    let strip = current_settings(app).strip_tracking;
-    let cleaned = unwrap_and_clean_url(raw, strip);
+    let cleaned = unwrap_and_clean_url(raw);
     if matches!(cleaned.scheme(), "http" | "https") {
         let _ = app.opener().open_url(cleaned.as_str(), None::<&str>);
     }
@@ -141,6 +147,66 @@ fn build_inject_bundle(settings: &BetterFacebookSettings) -> String {
         "window.__BF_INITIAL_SETTINGS__ = {json};\n{}",
         include_str!("inject.js")
     )
+}
+
+fn relayout_webviews(app: &AppHandle) {
+    let Some(win) = app.get_window("main") else {
+        return;
+    };
+    if win.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Ok(phys) = win.inner_size() else {
+        return;
+    };
+    if phys.width == 0 || phys.height == 0 {
+        return;
+    }
+
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let sidebar_phys = ((SIDEBAR_WIDTH_LOGICAL * scale).round() as u32).min(phys.width);
+    let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
+
+    if let Some(shell) = app.get_webview("shell") {
+        let shell_w = if overlay_open {
+            phys.width
+        } else {
+            sidebar_phys
+        };
+        let _ = shell.set_position(PhysicalPosition::new(0i32, 0i32));
+        let _ = shell.set_size(PhysicalSize::new(shell_w, phys.height));
+    }
+
+    if let Some(fb) = app.get_webview("fb") {
+        if overlay_open {
+            let _ = fb.hide();
+        } else {
+            let fb_w = phys.width.saturating_sub(sidebar_phys);
+            let _ = fb.set_position(PhysicalPosition::new(sidebar_phys as i32, 0i32));
+            let _ = fb.set_size(PhysicalSize::new(fb_w, phys.height));
+            let _ = fb.show();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_previous_pid(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(handle, 3000);
+            let _ = CloseHandle(handle);
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(180));
+}
+
+#[cfg(not(target_os = "windows"))]
+fn wait_for_previous_pid(_pid: u32) {
+    std::thread::sleep(std::time::Duration::from_millis(400));
 }
 
 #[cfg(target_os = "windows")]
@@ -245,7 +311,7 @@ fn is_blocked_telemetry_or_ad_uri(uri: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn install_webview2_network_blocker(window: &WebviewWindow) {
+fn install_webview2_network_blocker(webview: &Webview) {
     use webview2_com::{
         take_pwstr,
         Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
@@ -253,7 +319,7 @@ fn install_webview2_network_blocker(window: &WebviewWindow) {
     };
     use windows::core::{HSTRING, PWSTR};
 
-    let _ = window.with_webview(|wv| unsafe {
+    let _ = webview.with_webview(|wv| unsafe {
         let controller = wv.controller();
         let Ok(core) = controller.CoreWebView2() else {
             return;
@@ -307,10 +373,10 @@ fn install_webview2_network_blocker(window: &WebviewWindow) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn install_webview2_network_blocker(_window: &WebviewWindow) {}
+fn install_webview2_network_blocker(_webview: &Webview) {}
 
 #[cfg(target_os = "windows")]
-fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
+fn set_fb_suspended(app: &AppHandle, suspend: bool) {
     use webview2_com::{
         Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler,
     };
@@ -320,29 +386,33 @@ fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
         return;
     }
 
-    if suspend {
-        let _ = window.eval("window.__bfOnSuspend?.();");
-    }
-
-    let _ = window.with_webview(move |wv| unsafe {
-        let controller = wv.controller();
+    if let Some(fb) = app.get_webview("fb") {
         if suspend {
-            let _ = controller.SetIsVisible(false);
-            if let Ok(core) = controller.CoreWebView2() {
-                if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
-                    let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
-                    let _ = core3.TrySuspend(&handler);
-                }
-            }
-        } else {
-            if let Ok(core) = controller.CoreWebView2() {
-                if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
-                    let _ = core3.Resume();
-                }
-            }
-            let _ = controller.SetIsVisible(true);
+            let _ = fb.eval("window.__bfOnSuspend?.();");
         }
-    });
+        let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
+        let _ = fb.with_webview(move |wv| unsafe {
+            let controller = wv.controller();
+            if suspend {
+                let _ = controller.SetIsVisible(false);
+                if let Ok(core) = controller.CoreWebView2() {
+                    if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                        let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                        let _ = core3.TrySuspend(&handler);
+                    }
+                }
+            } else {
+                if let Ok(core) = controller.CoreWebView2() {
+                    if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
+                        let _ = core3.Resume();
+                    }
+                }
+                if !overlay_open {
+                    let _ = controller.SetIsVisible(true);
+                }
+            }
+        });
+    }
 
     if suspend {
         trim_process_working_set();
@@ -350,21 +420,49 @@ fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
+fn set_fb_suspended(app: &AppHandle, suspend: bool) {
     if IS_SUSPENDED.swap(suspend, Ordering::SeqCst) == suspend {
         return;
     }
     if suspend {
-        let _ = window.eval("window.__bfOnSuspend?.();");
+        if let Some(fb) = app.get_webview("fb") {
+            let _ = fb.eval("window.__bfOnSuspend?.();");
+        }
     }
 }
 
 fn restore_and_focus_main(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        set_webview_suspended(&window, false);
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+    set_fb_suspended(app, false);
+    if let Some(win) = app.get_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    relayout_webviews(app);
+}
+
+fn restart_into_profile(app: &AppHandle, wipe_profile_id: Option<&str>) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let my_pid = std::process::id().to_string();
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--wait-pid").arg(my_pid);
+    if let Some(wipe_id) = wipe_profile_id {
+        cmd.arg("--wipe-profile").arg(wipe_id);
+    }
+    cmd.spawn().map_err(|e| e.to_string())?;
+    QUITTING.store(true, Ordering::SeqCst);
+    app.exit(0);
+    Ok(())
+}
+
+fn broadcast_settings(app: &AppHandle, settings: &BetterFacebookSettings) {
+    if let Ok(json) = serde_json::to_string(settings) {
+        if let Some(fb) = app.get_webview("fb") {
+            let _ = fb.eval(&format!("window.__bfApplySettings?.({json});"));
+        }
+        if let Some(shell) = app.get_webview("shell") {
+            let _ = shell.eval(&format!("window.__shellApplySettings?.({json});"));
+        }
     }
 }
 
@@ -382,26 +480,229 @@ fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
     settings: BetterFacebookSettings,
-) -> Result<(), String> {
-    save_to_disk(&app, &settings)?;
+) -> Result<BetterFacebookSettings, String> {
+    let mut cleaned = settings;
+    cleaned.feed_columns = cleaned.feed_columns.clamp(1, 3);
+    save_early(&cleaned)?;
     if let Ok(mut guard) = state.settings.lock() {
-        *guard = settings.clone();
+        *guard = cleaned.clone();
     }
+    broadcast_settings(&app, &cleaned);
+    Ok(cleaned)
+}
 
-    if let Ok(json) = serde_json::to_string(&settings) {
-        let script = format!("window.__bfApplySettings?.({json});");
-        for (_, win) in app.webview_windows() {
-            let _ = win.eval(&script);
+#[tauri::command]
+fn navigate_fb(app: AppHandle, url: String) -> Result<(), String> {
+    let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
+    if !is_allowed_in_app_url(&parsed) {
+        open_in_default_browser(&app, &parsed);
+        return Ok(());
+    }
+    if OVERLAY_OPEN.swap(false, Ordering::SeqCst) {
+        relayout_webviews(&app);
+        if let Some(shell) = app.get_webview("shell") {
+            let _ = shell.eval("window.__shellOverlayClosed?.();");
         }
+    }
+    if let Some(fb) = app.get_webview("fb") {
+        if let Ok(escaped) = serde_json::to_string(parsed.as_str()) {
+            let _ = fb.eval(&format!(
+                "if (window.__bfSpaNavigate) {{ window.__bfSpaNavigate({escaped}); }} else {{ window.location.href = {escaped}; }}"
+            ));
+        } else {
+            let _ = fb.navigate(parsed);
+        }
+        let _ = fb.set_focus();
     }
     Ok(())
 }
 
 #[tauri::command]
+fn fb_history_action(app: AppHandle, action: String) -> Result<(), String> {
+    if OVERLAY_OPEN.swap(false, Ordering::SeqCst) {
+        relayout_webviews(&app);
+        if let Some(shell) = app.get_webview("shell") {
+            let _ = shell.eval("window.__shellOverlayClosed?.();");
+        }
+    }
+    if let Some(fb) = app.get_webview("fb") {
+        let js = match action.as_str() {
+            "back" => "window.history.back();",
+            "forward" => "window.history.forward();",
+            "reload" => "window.location.reload();",
+            _ => return Ok(()),
+        };
+        let _ = fb.eval(js);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_overlay_open(app: AppHandle, open: bool) {
+    OVERLAY_OPEN.store(open, Ordering::SeqCst);
+    relayout_webviews(&app);
+}
+
+#[tauri::command]
+fn report_stats(app: AppHandle, ads_blocked: usize, route_key: String) {
+    ADS_BLOCKED_COUNT.store(ads_blocked, Ordering::Relaxed);
+    if let Some(shell) = app.get_webview("shell") {
+        if let Ok(rk) = serde_json::to_string(&route_key) {
+            let _ = shell.eval(&format!(
+                "window.__shellSyncState?.({{ adsBlocked: {ads_blocked}, routeKey: {rk} }});"
+            ));
+        }
+    }
+}
+
+#[tauri::command]
+fn get_stats() -> usize {
+    ADS_BLOCKED_COUNT.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn add_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<(), String> {
+    let label = if name.trim().is_empty() {
+        let count = state.settings.lock().map(|g| g.accounts.len() + 1).unwrap_or(2);
+        format!("Account {count}")
+    } else {
+        name.trim().to_string()
+    };
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(2);
+    let new_id = format!("account-{stamp}");
+
+    let mut next = state
+        .settings
+        .lock()
+        .map_err(|_| "Failed to lock settings".to_string())?
+        .clone();
+
+    next.accounts.push(AccountProfile {
+        id: new_id.clone(),
+        name: label,
+    });
+    next.active_account_id = new_id;
+    save_early(&next)?;
+
+    restart_into_profile(&app, None)
+}
+
+#[tauri::command]
+fn rename_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    name: String,
+) -> Result<BetterFacebookSettings, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Account name cannot be empty".to_string());
+    }
+    let mut next = state
+        .settings
+        .lock()
+        .map_err(|_| "Failed to lock settings".to_string())?
+        .clone();
+    if let Some(acc) = next.accounts.iter_mut().find(|a| a.id == account_id) {
+        acc.name = trimmed.to_string();
+    }
+    save_early(&next)?;
+    if let Ok(mut guard) = state.settings.lock() {
+        *guard = next.clone();
+    }
+    broadcast_settings(&app, &next);
+    Ok(next)
+}
+
+#[tauri::command]
+fn switch_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<(), String> {
+    let mut next = state
+        .settings
+        .lock()
+        .map_err(|_| "Failed to lock settings".to_string())?
+        .clone();
+
+    if !next.accounts.iter().any(|a| a.id == account_id) {
+        return Err("Account profile not found".to_string());
+    }
+    if next.active_account_id == account_id {
+        OVERLAY_OPEN.store(false, Ordering::SeqCst);
+        relayout_webviews(&app);
+        return Ok(());
+    }
+
+    next.active_account_id = account_id;
+    save_early(&next)?;
+    restart_into_profile(&app, None)
+}
+
+#[tauri::command]
+fn remove_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<BetterFacebookSettings, String> {
+    let mut next = state
+        .settings
+        .lock()
+        .map_err(|_| "Failed to lock settings".to_string())?
+        .clone();
+
+    if next.accounts.len() <= 1 {
+        return Err("Keep at least one account slot, or use Log Out to clear this session.".to_string());
+    }
+
+    let was_active = next.active_account_id == account_id;
+    next.accounts.retain(|a| a.id != account_id);
+    if was_active {
+        next.active_account_id = next.accounts[0].id.clone();
+    }
+    save_early(&next)?;
+
+    if was_active {
+        restart_into_profile(&app, Some(&account_id))?;
+        return Ok(next);
+    }
+
+    let dir = profile_webview_dir(&account_id).join("EBWebView");
+    let _ = std::fs::remove_dir_all(dir);
+    if account_id != "account-1" {
+        let _ = std::fs::remove_dir_all(profile_webview_dir(&account_id));
+    }
+
+    if let Ok(mut guard) = state.settings.lock() {
+        *guard = next.clone();
+    }
+    broadcast_settings(&app, &next);
+    Ok(next)
+}
+
+#[tauri::command]
+fn logout_current_fb(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let active_id = state
+        .settings
+        .lock()
+        .map(|g| g.active_account_id.clone())
+        .unwrap_or_else(|_| "account-1".to_string());
+    restart_into_profile(&app, Some(&active_id))
+}
+
+#[tauri::command]
 fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
     let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
-    let strip = current_settings(&app).strip_tracking;
-    let cleaned = unwrap_and_clean_url(&parsed, strip);
+    let cleaned = unwrap_and_clean_url(&parsed);
     if !matches!(cleaned.scheme(), "http" | "https") {
         return Err("Only HTTP(S) external URLs are permitted".to_string());
     }
@@ -411,39 +712,9 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn translate_text(
-    state: State<'_, AppState>,
-    direction: String,
-    text: String,
-) -> Result<Option<String>, String> {
-    let cfg = state
-        .settings
-        .lock()
-        .map(|s| s.clone())
-        .map_err(|_| "Failed to read settings".to_string())?;
-    translator::translate(&cfg, &direction, &text).await
-}
-
-#[tauri::command]
-async fn test_translation(
-    state: State<'_, AppState>,
-    settings: Option<BetterFacebookSettings>,
-) -> Result<Option<String>, String> {
-    let cfg = match settings {
-        Some(s) => s,
-        None => state
-            .settings
-            .lock()
-            .map(|s| s.clone())
-            .map_err(|_| "Failed to read settings".to_string())?,
-    };
-    translator::translate(&cfg, "test", "おはようございます、元気ですか？").await
-}
-
-#[tauri::command]
 fn toggle_main_fullscreen(app: AppHandle) -> Result<bool, String> {
     let window = app
-        .get_webview_window("main")
+        .get_window("main")
         .ok_or_else(|| "Main window unavailable".to_string())?;
     let next = !window.is_fullscreen().map_err(|e| e.to_string())?;
     window.set_fullscreen(next).map_err(|e| e.to_string())?;
@@ -451,61 +722,9 @@ fn toggle_main_fullscreen(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn window_minimize(app: AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window unavailable".to_string())?;
-    window.minimize().map_err(|e| e.to_string())?;
-    if current_settings(&app).suspend_on_minimize {
-        set_webview_suspended(&window, true);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn window_toggle_maximize(app: AppHandle) -> Result<bool, String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window unavailable".to_string())?;
-    let is_max = window.is_maximized().map_err(|e| e.to_string())?;
-    if is_max {
-        window.unmaximize().map_err(|e| e.to_string())?;
-    } else {
-        window.maximize().map_err(|e| e.to_string())?;
-    }
-    Ok(!is_max)
-}
-
-#[tauri::command]
-fn window_close(app: AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window unavailable".to_string())?;
-    let cfg = current_settings(&app);
-    if cfg.close_to_tray {
-        window.hide().map_err(|e| e.to_string())?;
-        if cfg.suspend_on_minimize {
-            set_webview_suspended(&window, true);
-        }
-    } else {
-        QUITTING.store(true, Ordering::SeqCst);
-        app.exit(0);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn window_start_dragging(app: AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window unavailable".to_string())?;
-    window.start_dragging().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
 fn trim_memory(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.eval("window.__bfOnSuspend?.();");
+    if let Some(fb) = app.get_webview("fb") {
+        let _ = fb.eval("window.__bfOnSuspend?.();");
     }
     trim_process_working_set();
 }
@@ -516,77 +735,34 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
-fn handle_new_window(
-    app: &AppHandle,
-    url: Url,
-    features: tauri::webview::NewWindowFeatures,
-) -> NewWindowResponse<tauri::Wry> {
-    if url.as_str() != "about:blank" && !is_allowed_in_app_url(&url) {
-        open_in_default_browser(app, &url);
-        return NewWindowResponse::Deny;
-    }
-
-    let path_lower = url.path().to_ascii_lowercase();
-    let is_call_or_oauth_popup = path_lower.contains("call")
-        || path_lower.contains("rtc")
-        || path_lower.contains("oauth")
-        || path_lower.contains("login")
-        || features.size().is_some();
-
-    if url.as_str() != "about:blank" && !is_call_or_oauth_popup {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.navigate(url);
-            let _ = main.set_focus();
-        }
-        return NewWindowResponse::Deny;
-    }
-
-    let id = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let label = format!("bf-popup-{id}");
-    let popup_label = label.clone();
-    let app_for_nav = app.clone();
-    let app_for_nested = app.clone();
-    let app_for_load = app.clone();
-    let init_cfg = current_settings(app);
-
-    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
-        .window_features(features)
-        .title("BetterFacebook")
-        .initialization_script(build_inject_bundle(&init_cfg))
-        .on_navigation(move |target| {
-            if is_allowed_in_app_url(target) {
-                true
-            } else {
-                open_in_default_browser(&app_for_nav, target);
-                if let Some(w) = app_for_nav.get_webview_window(&popup_label) {
-                    let _ = w.close();
-                }
-                false
-            }
-        })
-        .on_new_window(move |target, feat| handle_new_window(&app_for_nested, target, feat))
-        .on_page_load(move |webview, payload| {
-            if payload.event() == PageLoadEvent::Finished && is_allowed_in_app_url(payload.url()) {
-                let latest = current_settings(&app_for_load);
-                if let Ok(json) = serde_json::to_string(&latest) {
-                    let _ = webview.eval(&format!("window.__bfApplySettings?.({json});"));
-                }
-            }
-        });
-
-    match builder.build() {
-        Ok(window) => {
-            install_webview2_network_blocker(&window);
-            let _ = window.show();
-            let _ = window.set_focus();
-            NewWindowResponse::Create { window }
-        }
-        Err(_) => NewWindowResponse::Deny,
-    }
-}
-
 pub fn run() {
-    // Configure potato-friendly Chromium flags before WebView2 boots
+    let args: Vec<String> = std::env::args().collect();
+
+    // Wait for previous instance to release locks cleanly during single-instance account switch
+    if let Some(idx) = args.iter().position(|a| a == "--wait-pid") {
+        if let Some(pid_str) = args.get(idx + 1) {
+            if let Ok(pid) = pid_str.parse::<u32>() {
+                wait_for_previous_pid(pid);
+            }
+        }
+    }
+
+    // Optional clean session wipe when logging out or removing an active slot
+    if let Some(idx) = args.iter().position(|a| a == "--wipe-profile") {
+        if let Some(wipe_id) = args.get(idx + 1) {
+            let eb_dir = profile_webview_dir(wipe_id).join("EBWebView");
+            let _ = std::fs::remove_dir_all(&eb_dir);
+            if wipe_id != "account-1" {
+                let _ = std::fs::remove_dir_all(profile_webview_dir(wipe_id));
+            }
+        }
+    }
+
+    let initial_settings = load_early();
+    let active_profile_dir = profile_webview_dir(&initial_settings.active_account_id);
+    let _ = std::fs::create_dir_all(&active_profile_dir);
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &active_profile_dir);
+
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
         std::env::set_var(
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
@@ -594,7 +770,6 @@ pub fn run() {
         );
     }
 
-    let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized" || a == "--tray");
 
     tauri::Builder::default()
@@ -602,19 +777,22 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
+            navigate_fb,
+            fb_history_action,
+            set_overlay_open,
+            report_stats,
+            get_stats,
+            add_account,
+            rename_account,
+            switch_account,
+            remove_account,
+            logout_current_fb,
             open_external_url,
-            translate_text,
-            test_translation,
             toggle_main_fullscreen,
-            window_minimize,
-            window_toggle_maximize,
-            window_close,
-            window_start_dragging,
             trim_memory,
             quit_app
         ])
         .setup(move |app| {
-            let initial_settings = load_from_disk(app.handle());
             app.manage(AppState {
                 settings: Mutex::new(initial_settings.clone()),
             });
@@ -622,17 +800,12 @@ pub fn run() {
             if let Some(icon) = app.default_window_icon().cloned() {
                 let show_item =
                     MenuItem::with_id(app, "show", "Show BetterFacebook", true, None::<&str>)?;
-                let settings_item = MenuItem::with_id(
-                    app,
-                    "settings",
-                    "BetterFacebook Settings (Ctrl+,)",
-                    true,
-                    None::<&str>,
-                )?;
+                let settings_item =
+                    MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
                 let messenger_item =
                     MenuItem::with_id(app, "messenger", "Open Messenger", true, None::<&str>)?;
                 let ram_item =
-                    MenuItem::with_id(app, "trim_ram", "Trim RAM Now", true, None::<&str>)?;
+                    MenuItem::with_id(app, "trim_ram", "Free Up Memory", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
                 let quit_item =
                     MenuItem::with_id(app, "quit", "Quit BetterFacebook", true, None::<&str>)?;
@@ -656,22 +829,24 @@ pub fn run() {
                     .on_menu_event(|app, event| match event.id.as_ref() {
                         "show" => restore_and_focus_main(app),
                         "settings" => {
+                            OVERLAY_OPEN.store(true, Ordering::SeqCst);
                             restore_and_focus_main(app);
-                            if let Some(w) = app.get_webview_window("main") {
-                                let _ = w.eval("window.__bfOpenSettings?.();");
+                            if let Some(shell) = app.get_webview("shell") {
+                                let _ = shell.eval("window.__shellOpenSettings?.();");
                             }
                         }
                         "messenger" => {
+                            OVERLAY_OPEN.store(false, Ordering::SeqCst);
                             restore_and_focus_main(app);
-                            if let Some(w) = app.get_webview_window("main") {
+                            if let Some(fb) = app.get_webview("fb") {
                                 if let Ok(url) = Url::parse(MESSENGER_URL) {
-                                    let _ = w.navigate(url);
+                                    let _ = fb.navigate(url);
                                 }
                             }
                         }
                         "trim_ram" => {
-                            if let Some(w) = app.get_webview_window("main") {
-                                let _ = w.eval("window.__bfOnSuspend?.();");
+                            if let Some(fb) = app.get_webview("fb") {
+                                let _ = fb.eval("window.__bfOnSuspend?.();");
                             }
                             trim_process_working_set();
                         }
@@ -689,14 +864,12 @@ pub fn run() {
                         } = event
                         {
                             let app = tray.app_handle();
-                            if let Some(w) = app.get_webview_window("main") {
+                            if let Some(w) = app.get_window("main") {
                                 let visible = w.is_visible().unwrap_or(false)
                                     && !w.is_minimized().unwrap_or(false);
                                 if visible {
                                     let _ = w.hide();
-                                    if current_settings(app).suspend_on_minimize {
-                                        set_webview_suspended(&w, true);
-                                    }
+                                    set_fb_suspended(app, true);
                                 } else {
                                     restore_and_focus_main(app);
                                 }
@@ -706,25 +879,46 @@ pub fn run() {
                     .build(app)?;
             }
 
-            let start_url_str = if initial_settings.chronological_feed {
-                FACEBOOK_CHRONO_URL
-            } else {
-                FACEBOOK_HOME_URL
-            };
-            let start_url = Url::parse(start_url_str).expect("valid Facebook start URL");
+            let active_name = initial_settings
+                .accounts
+                .iter()
+                .find(|a| a.id == initial_settings.active_account_id)
+                .map(|a| a.name.as_str())
+                .unwrap_or("Account 1");
 
+            let mut win_builder = WindowBuilder::new(app, "main")
+                .title(format!("BetterFacebook ({active_name})"))
+                .theme(Some(Theme::Dark))
+                .inner_size(INITIAL_WIDTH, INITIAL_HEIGHT)
+                .min_inner_size(860.0, 560.0)
+                .center()
+                .visible(!start_minimized);
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                win_builder = win_builder.icon(icon)?;
+            }
+
+            let window = win_builder.build()?;
+
+            // 1. Permanent Native Sidebar & Settings WebView (local index.html)
+            let shell_init_json =
+                serde_json::to_string(&initial_settings).unwrap_or_else(|_| "{}".to_string());
+            let shell_builder = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
+                .initialization_script(format!("window.__BF_INITIAL_SETTINGS__ = {shell_init_json};"));
+
+            let _shell_webview = window.add_child(
+                shell_builder,
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
+            )?;
+
+            // 2. Isolated Facebook Content WebView
+            let start_url = Url::parse(FACEBOOK_HOME_URL).expect("valid Facebook URL");
             let app_for_nav = app.handle().clone();
             let app_for_new_win = app.handle().clone();
             let app_for_load = app.handle().clone();
 
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(start_url))
-                .title("BetterFacebook")
-                .decorations(false)
-                .shadow(true)
-                .inner_size(1320.0, 860.0)
-                .min_inner_size(800.0, 560.0)
-                .center()
-                .visible(!start_minimized)
+            let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
                 .initialization_script(build_inject_bundle(&initial_settings))
                 .on_navigation(move |target| {
                     if is_allowed_in_app_url(target) {
@@ -735,7 +929,24 @@ pub fn run() {
                     }
                 })
                 .on_new_window(move |target, features| {
-                    handle_new_window(&app_for_new_win, target, features)
+                    if target.as_str() != "about:blank" && !is_allowed_in_app_url(&target) {
+                        open_in_default_browser(&app_for_new_win, &target);
+                        return NewWindowResponse::Deny;
+                    }
+                    let path_lower = target.path().to_ascii_lowercase();
+                    let is_popup = path_lower.contains("call")
+                        || path_lower.contains("rtc")
+                        || path_lower.contains("oauth")
+                        || path_lower.contains("login")
+                        || features.size().is_some();
+
+                    if target.as_str() != "about:blank" && !is_popup {
+                        if let Some(fb) = app_for_new_win.get_webview("fb") {
+                            let _ = fb.navigate(target);
+                        }
+                        return NewWindowResponse::Deny;
+                    }
+                    NewWindowResponse::Allow
                 })
                 .on_page_load(move |webview, payload| {
                     if payload.event() == PageLoadEvent::Finished
@@ -746,13 +957,19 @@ pub fn run() {
                             let _ = webview.eval(&format!("window.__bfApplySettings?.({json});"));
                         }
                     }
-                })
-                .build()?;
+                });
 
-            install_webview2_network_blocker(&window);
+            let fb_webview = window.add_child(
+                fb_builder,
+                LogicalPosition::new(SIDEBAR_WIDTH_LOGICAL, 0.0),
+                LogicalSize::new(INITIAL_WIDTH - SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
+            )?;
 
-            if start_minimized && initial_settings.suspend_on_minimize {
-                set_webview_suspended(&window, true);
+            install_webview2_network_blocker(&fb_webview);
+            relayout_webviews(app.handle());
+
+            if start_minimized {
+                set_fb_suspended(app.handle(), true);
             }
 
             let app_for_events = app.handle().clone();
@@ -764,26 +981,21 @@ pub fn run() {
                     let cfg = current_settings(&app_for_events);
                     if cfg.close_to_tray {
                         api.prevent_close();
-                        if let Some(w) = app_for_events.get_webview_window("main") {
+                        if let Some(w) = app_for_events.get_window("main") {
                             let _ = w.hide();
-                            if cfg.suspend_on_minimize {
-                                set_webview_suspended(&w, true);
-                            }
                         }
+                        set_fb_suspended(&app_for_events, true);
                     }
                 }
                 WindowEvent::Resized(_) => {
-                    let Some(w) = app_for_events.get_webview_window("main") else {
+                    let Some(w) = app_for_events.get_window("main") else {
                         return;
                     };
-                    let cfg = current_settings(&app_for_events);
-                    if !cfg.suspend_on_minimize {
-                        return;
-                    }
                     if w.is_minimized().unwrap_or(false) {
-                        set_webview_suspended(&w, true);
+                        set_fb_suspended(&app_for_events, true);
                     } else if w.is_visible().unwrap_or(false) {
-                        set_webview_suspended(&w, false);
+                        set_fb_suspended(&app_for_events, false);
+                        relayout_webviews(&app_for_events);
                     }
                 }
                 _ => {}
