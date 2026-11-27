@@ -919,9 +919,12 @@
   }
 
   function pushRouteAndStats() {
+    const htmlCls = document.documentElement?.className || '';
+    const isLight = htmlCls.includes('__fb-light-mode');
     invoke('report_stats', {
       adsBlocked: blockedCount,
       routeKey: currentRouteKey(),
+      isLight,
     })?.catch(() => {});
   }
 

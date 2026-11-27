@@ -20,7 +20,7 @@ use tauri_plugin_opener::OpenerExt;
 
 const FACEBOOK_HOME_URL: &str = "https://www.facebook.com/";
 const MESSENGER_URL: &str = "https://www.facebook.com/messages/";
-const SIDEBAR_WIDTH_LOGICAL: f64 = 216.0;
+const SIDEBAR_WIDTH_LOGICAL: f64 = 224.0;
 const INITIAL_WIDTH: f64 = 1360.0;
 const INITIAL_HEIGHT: f64 = 860.0;
 
@@ -544,12 +544,16 @@ fn set_overlay_open(app: AppHandle, open: bool) {
 }
 
 #[tauri::command]
-fn report_stats(app: AppHandle, ads_blocked: usize, route_key: String) {
+fn report_stats(app: AppHandle, ads_blocked: usize, route_key: String, is_light: Option<bool>) {
     ADS_BLOCKED_COUNT.store(ads_blocked, Ordering::Relaxed);
+    let light = is_light.unwrap_or(false);
+    if let Some(win) = app.get_window("main") {
+        let _ = win.set_theme(Some(if light { Theme::Light } else { Theme::Dark }));
+    }
     if let Some(shell) = app.get_webview("shell") {
         if let Ok(rk) = serde_json::to_string(&route_key) {
             let _ = shell.eval(&format!(
-                "window.__shellSyncState?.({{ adsBlocked: {ads_blocked}, routeKey: {rk} }});"
+                "window.__shellSyncState?.({{ adsBlocked: {ads_blocked}, routeKey: {rk}, isLight: {light} }});"
             ));
         }
     }
@@ -879,15 +883,8 @@ pub fn run() {
                     .build(app)?;
             }
 
-            let active_name = initial_settings
-                .accounts
-                .iter()
-                .find(|a| a.id == initial_settings.active_account_id)
-                .map(|a| a.name.as_str())
-                .unwrap_or("Account 1");
-
             let mut win_builder = WindowBuilder::new(app, "main")
-                .title(format!("BetterFacebook ({active_name})"))
+                .title("Facebook")
                 .theme(Some(Theme::Dark))
                 .inner_size(INITIAL_WIDTH, INITIAL_HEIGHT)
                 .min_inner_size(860.0, 560.0)
