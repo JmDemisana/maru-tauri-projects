@@ -108,7 +108,7 @@ fn is_allowed_in_app_url(url: &Url) -> bool {
             let Some(host) = url.host_str() else {
                 return false;
             };
-            if host == "tauri.localhost" {
+            if host == "tauri.localhost" || host == "ipc.localhost" {
                 return true;
             }
             let p = url.path().to_ascii_lowercase();
@@ -145,10 +145,20 @@ fn build_inject_bundle(settings: &BetterFacebookSettings) -> String {
 
 #[cfg(target_os = "windows")]
 fn trim_process_working_set() {
+    use std::collections::HashSet;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
     use windows::Win32::System::Memory::{
         SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
     };
-    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SET_QUOTA,
+    };
+
     unsafe {
         let _ = SetProcessWorkingSetSizeEx(
             GetCurrentProcess(),
@@ -156,6 +166,60 @@ fn trim_process_working_set() {
             usize::MAX,
             SETPROCESSWORKINGSETSIZEEX_FLAGS::default(),
         );
+
+        let self_pid = GetCurrentProcessId();
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return;
+        };
+
+        let mut entries: Vec<(u32, u32)> = Vec::new();
+        let mut pe = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+
+        if Process32FirstW(snap, &mut pe).is_ok() {
+            loop {
+                entries.push((pe.th32ProcessID, pe.th32ParentProcessID));
+                if Process32NextW(snap, &mut pe).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+
+        let mut tree_pids: HashSet<u32> = HashSet::new();
+        tree_pids.insert(self_pid);
+        for _ in 0..3 {
+            let mut added = false;
+            for &(pid, ppid) in &entries {
+                if tree_pids.contains(&ppid) && tree_pids.insert(pid) {
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+
+        for pid in tree_pids {
+            if pid == self_pid {
+                continue;
+            }
+            if let Ok(handle) = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+                false,
+                pid,
+            ) {
+                let _ = SetProcessWorkingSetSizeEx(
+                    handle,
+                    usize::MAX,
+                    usize::MAX,
+                    SETPROCESSWORKINGSETSIZEEX_FLAGS::default(),
+                );
+                let _ = CloseHandle(handle);
+            }
+        }
     }
 }
 
@@ -163,11 +227,95 @@ fn trim_process_working_set() {
 fn trim_process_working_set() {}
 
 #[cfg(target_os = "windows")]
+fn is_blocked_telemetry_or_ad_uri(uri: &str) -> bool {
+    let lower = uri.to_ascii_lowercase();
+    if lower.contains("ipc.localhost") || lower.contains("tauri.localhost") {
+        return false;
+    }
+    lower.contains("doubleclick.net/")
+        || lower.contains("googleadservices.com/")
+        || lower.contains("googlesyndication.com/")
+        || lower.contains("google-analytics.com/")
+        || lower.contains("fbthirdpartypixel.com/")
+        || lower.contains("://pixel.facebook.com/")
+        || lower.contains("://an.facebook.com/")
+        || lower.contains("/ajax/bz?")
+        || lower.ends_with("/ajax/bz")
+        || lower.contains("/ajax/browser_error_reports/")
+}
+
+#[cfg(target_os = "windows")]
+fn install_webview2_network_blocker(window: &WebviewWindow) {
+    use webview2_com::{
+        take_pwstr,
+        Microsoft::Web::WebView2::Win32::COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        WebResourceRequestedEventHandler,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    let _ = window.with_webview(|wv| unsafe {
+        let controller = wv.controller();
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+        let env = wv.environment();
+
+        let filters = [
+            "*://*.doubleclick.net/*",
+            "*://*.googleadservices.com/*",
+            "*://*.googlesyndication.com/*",
+            "*://*.google-analytics.com/*",
+            "*://*.fbthirdpartypixel.com/*",
+            "*://pixel.facebook.com/*",
+            "*://an.facebook.com/*",
+            "https://*.facebook.com/ajax/bz*",
+            "https://*.facebook.com/ajax/browser_error_reports/*",
+            "https://*.messenger.com/ajax/bz*",
+        ];
+
+        for pattern in filters {
+            let f = HSTRING::from(pattern);
+            let _ = core.AddWebResourceRequestedFilter(&f, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        }
+
+        let mut token = 0i64;
+        let status_text = HSTRING::from("No Content");
+        let headers_text = HSTRING::from("Access-Control-Allow-Origin: *");
+
+        let _ = core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let req = args.Request()?;
+                let mut raw_uri = PWSTR::null();
+                req.Uri(&mut raw_uri)?;
+                let uri = take_pwstr(raw_uri);
+
+                if is_blocked_telemetry_or_ad_uri(&uri) {
+                    if let Ok(resp) =
+                        env.CreateWebResourceResponse(None, 204, &status_text, &headers_text)
+                    {
+                        let _ = args.SetResponse(&resp);
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        );
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn install_webview2_network_blocker(_window: &WebviewWindow) {}
+
+#[cfg(target_os = "windows")]
 fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::ICoreWebView2_3, TrySuspendCompletedHandler,
+    };
     use windows::core::Interface;
 
-    // Only transition when suspension state actually changes (prevents resize COM spam!)
     if IS_SUSPENDED.swap(suspend, Ordering::SeqCst) == suspend {
         return;
     }
@@ -182,7 +330,8 @@ fn set_webview_suspended(window: &WebviewWindow, suspend: bool) {
             let _ = controller.SetIsVisible(false);
             if let Ok(core) = controller.CoreWebView2() {
                 if let Ok(core3) = core.cast::<ICoreWebView2_3>() {
-                    let _ = core3.TrySuspend(None);
+                    let handler = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
+                    let _ = core3.TrySuspend(&handler);
                 }
             }
         } else {
@@ -302,6 +451,58 @@ fn toggle_main_fullscreen(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
+fn window_minimize(app: AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable".to_string())?;
+    window.minimize().map_err(|e| e.to_string())?;
+    if current_settings(&app).suspend_on_minimize {
+        set_webview_suspended(&window, true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(app: AppHandle) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable".to_string())?;
+    let is_max = window.is_maximized().map_err(|e| e.to_string())?;
+    if is_max {
+        window.unmaximize().map_err(|e| e.to_string())?;
+    } else {
+        window.maximize().map_err(|e| e.to_string())?;
+    }
+    Ok(!is_max)
+}
+
+#[tauri::command]
+fn window_close(app: AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable".to_string())?;
+    let cfg = current_settings(&app);
+    if cfg.close_to_tray {
+        window.hide().map_err(|e| e.to_string())?;
+        if cfg.suspend_on_minimize {
+            set_webview_suspended(&window, true);
+        }
+    } else {
+        QUITTING.store(true, Ordering::SeqCst);
+        app.exit(0);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn window_start_dragging(app: AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window unavailable".to_string())?;
+    window.start_dragging().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn trim_memory(app: AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.eval("window.__bfOnSuspend?.();");
@@ -375,6 +576,7 @@ fn handle_new_window(
 
     match builder.build() {
         Ok(window) => {
+            install_webview2_network_blocker(&window);
             let _ = window.show();
             let _ = window.set_focus();
             NewWindowResponse::Create { window }
@@ -384,6 +586,14 @@ fn handle_new_window(
 }
 
 pub fn run() {
+    // Configure potato-friendly Chromium flags before WebView2 boots
+    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+        std::env::set_var(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--disable-features=msVisualSearch,msEdgeSidebarV2,Translate,BackForwardCache --renderer-process-limit=2 --enable-gpu-rasterization --enable-zero-copy",
+        );
+    }
+
     let args: Vec<String> = std::env::args().collect();
     let start_minimized = args.iter().any(|a| a == "--minimized" || a == "--tray");
 
@@ -396,6 +606,10 @@ pub fn run() {
             translate_text,
             test_translation,
             toggle_main_fullscreen,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
+            window_start_dragging,
             trim_memory,
             quit_app
         ])
@@ -505,8 +719,10 @@ pub fn run() {
 
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(start_url))
                 .title("BetterFacebook")
-                .inner_size(1280.0, 840.0)
-                .min_inner_size(760.0, 520.0)
+                .decorations(false)
+                .shadow(true)
+                .inner_size(1320.0, 860.0)
+                .min_inner_size(800.0, 560.0)
                 .center()
                 .visible(!start_minimized)
                 .initialization_script(build_inject_bundle(&initial_settings))
@@ -532,6 +748,8 @@ pub fn run() {
                     }
                 })
                 .build()?;
+
+            install_webview2_network_blocker(&window);
 
             if start_minimized && initial_settings.suspend_on_minimize {
                 set_webview_suspended(&window, true);

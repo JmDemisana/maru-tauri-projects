@@ -3,7 +3,7 @@
   "permission": [
     {
       "identifier": "default-commands",
-      "description": "Allow BetterFacebook settings persistence, external browser links, translation, and memory controls",
+      "description": "Allow BetterFacebook settings, window chrome controls, external links, translation, and RAM controls",
       "commands": {
         "allow": [
           "get_settings",
@@ -12,6 +12,10 @@
           "translate_text",
           "test_translation",
           "toggle_main_fullscreen",
+          "window_minimize",
+          "window_toggle_maximize",
+          "window_close",
+          "window_start_dragging",
           "trim_memory",
           "quit_app"
         ],

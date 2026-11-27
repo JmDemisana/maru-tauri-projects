@@ -6,6 +6,10 @@ use tauri::{AppHandle, Manager};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BetterFacebookSettings {
+    // Native iPad App Shell
+    pub ipad_shell: bool,
+    pub sidebar_expanded: bool,
+
     // Feed & Ads
     pub block_ads: bool,
     pub hide_suggested: bool,
@@ -42,11 +46,14 @@ pub struct BetterFacebookSettings {
 impl Default for BetterFacebookSettings {
     fn default() -> Self {
         Self {
+            ipad_shell: true,
+            sidebar_expanded: false,
+
             block_ads: true,
             hide_suggested: true,
             hide_reels: true,
             hide_stories: false,
-            hide_right_sidebar: false,
+            hide_right_sidebar: true,
             strip_tracking: true,
             auto_expand_text: false,
             chronological_feed: false,

@@ -345,10 +345,10 @@
       "description": "Permission identifier",
       "oneOf": [
         {
-          "description": "Allow BetterFacebook settings persistence, external browser links, translation, and memory controls",
+          "description": "Allow BetterFacebook settings, window chrome controls, external links, translation, and RAM controls",
           "type": "string",
           "const": "default-commands",
-          "markdownDescription": "Allow BetterFacebook settings persistence, external browser links, translation, and memory controls"
+          "markdownDescription": "Allow BetterFacebook settings, window chrome controls, external links, translation, and RAM controls"
         },
         {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",
