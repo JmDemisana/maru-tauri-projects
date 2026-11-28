@@ -157,7 +157,10 @@
       parsed.search === location.search &&
       parsed.hash === location.hash
     ) {
-      if (isHomeFeedPage()) window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (isHomeFeedPage()) {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+        location.reload();
+      }
       return;
     }
 
