@@ -6,6 +6,8 @@
   // Disable Facebook's `sw?s=push` Service Worker in embedded WebView2: when active, it intercepts
   // `/static_resources/webworker/init_script/?worker_type=MODULE` (`$__swbundle__MAWMainV4WebWorkerBundle`)
   // and deadlocks Messenger's E2EE Module WebWorker bootstrap with 10s timeouts on subsequent launches.
+  // Do NOT delete the cached worker bundle from AsyncStorage: that forces a cold network fetch on
+  // every launch, which made E2EE look "stuck" and pushed people into resetting their PIN.
   try {
     if ('serviceWorker' in navigator && navigator.serviceWorker) {
       navigator.serviceWorker
@@ -19,92 +21,14 @@
       navigator.serviceWorker.register = () =>
         Promise.reject(new DOMException('ServiceWorker disabled in desktop client', 'SecurityError'));
     }
-    indexedDB.databases?.()?.then((dbs) => {
-      const asyncDb = dbs?.find((d) => d?.name === 'AsyncStorage');
-      if (!asyncDb) return;
-      const req = indexedDB.open('AsyncStorage', asyncDb.version);
-      req.onsuccess = () => {
-        try {
-          const db = req.result;
-          if (db.objectStoreNames.contains('AsyncStorage')) {
-            db.transaction('AsyncStorage', 'readwrite')
-              .objectStore('AsyncStorage')
-              .delete('$__swbundle__MAWMainV4WebWorkerBundle');
-          }
-          db.close();
-        } catch {}
-      };
-    })?.catch(() => {});
   } catch {}
 
-  const restoreFlags = [
-    'maw_eb_has_restored_in_current_session',
-    'maw_eb_has_restored_in_current_session_temp',
-  ];
-
-  function hasSavedRecoveryCode({ name, version }) {
-    return new Promise((resolve, reject) => {
-      const open = indexedDB.open(name, version);
-      open.onupgradeneeded = () => open.transaction.abort();
-      open.onerror = () => reject(open.error);
-      open.onblocked = () => reject(new Error('Messenger recovery database is busy'));
-      open.onsuccess = () => {
-        const db = open.result;
-        try {
-          if (!db.objectStoreNames.contains('persisted_recovery_code')) {
-            db.close();
-            resolve(false);
-            return;
-          }
-          const count = db
-            .transaction('persisted_recovery_code', 'readonly')
-            .objectStore('persisted_recovery_code')
-            .count();
-          count.onsuccess = () => {
-            db.close();
-            resolve(count.result > 0);
-          };
-          count.onerror = () => {
-            db.close();
-            reject(count.error);
-          };
-        } catch (error) {
-          db.close();
-          reject(error);
-        }
-      };
-    });
-  }
-
-  async function clearStaleMessengerRestoreFlags() {
-    if (location.protocol !== 'https:' || !isFacebookWebHost(location.hostname)) return;
-
-    // A closed WebView loses session-only recovery keys, but Meta's restore flags survive in
-    // localStorage. Keep them when Secure Storage has saved a recovery code for this profile.
-    const checkedKey = '__bf_checked_messenger_restore';
-    try {
-      if (sessionStorage.getItem(checkedKey)) return;
-      const savedFlags = restoreFlags.map((key) => localStorage.getItem(key));
-      if (savedFlags.every((value) => value === null)) {
-        sessionStorage.setItem(checkedKey, '1');
-        return;
-      }
-      const databases = await indexedDB.databases();
-      const recoveryDatabases = databases.filter(({ name }) => name?.startsWith('recovery_code_v1_'));
-      const savedCodes = await Promise.all(recoveryDatabases.map(hasSavedRecoveryCode));
-      sessionStorage.setItem(checkedKey, '1');
-      if (savedCodes.some(Boolean)) return;
-      if (restoreFlags.some((key, index) => localStorage.getItem(key) !== savedFlags[index])) return;
-
-      for (const key of restoreFlags) localStorage.removeItem(key);
-      if (/^\/messages(?:\/|$)/.test(location.pathname)) location.reload();
-    } catch {
-      // Preserve recovery flags if the browser cannot verify the saved recovery state.
-    }
-  }
-
-  void clearStaleMessengerRestoreFlags();
-
+  // Messenger's Secure Storage owns the `maw_eb_has_restored_in_current_session*` flags and its
+  // recovery state. Earlier builds guessed at database names (`recovery_code_v1_*`), which never
+  // exist in Meta's current web build (the real DBs are `messenger_web_ebdb_v1_*`,
+  // `messenger_web_signal_v3_*`, `messenger_web_metadata_v1_*`). That made the guard always
+  // "fail", delete Meta's flags, and reload /messages on every session, so the PIN prompt kept
+  // coming back. Never touch these flags from the desktop shell again.
   const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
 
   const DEFAULT_SETTINGS = {
@@ -1222,8 +1146,9 @@
       e2eeStuckSince = Date.now();
       return;
     }
-    // Give Meta's E2EE WebWorker enough time (~22s) to finish cold decryption before offering repair.
-    if (Date.now() - e2eeStuckSince < 22000) return;
+    // Give Meta's E2EE WebWorker enough time (60s) to finish cold decryption. The old 22s
+    // threshold fired on a perfectly healthy slow cold start and pushed people into resetting.
+    if (Date.now() - e2eeStuckSince < 60000) return;
 
     if (!document.getElementById('bf-e2ee-helper') && document.body) {
       const box = document.createElement('div');
@@ -1242,17 +1167,33 @@
         location.reload();
       };
 
+      let repairArmed = false;
+      let repairArmTimer = 0;
       const repairBtn = document.createElement('button');
       repairBtn.type = 'button';
       repairBtn.className = 'bf-e2ee-repair';
       repairBtn.style.background = 'rgba(255, 255, 255, 0.14)';
-      repairBtn.textContent = 'Reset & Ask for PIN';
+      repairBtn.textContent = 'Repair Messenger';
       repairBtn.onclick = () => {
+        // Soft repair never deletes the E2EE device key, but a second tap avoids accidental
+        // restarts while Messenger is still decrypting.
+        if (!repairArmed) {
+          repairArmed = true;
+          repairBtn.textContent = 'Tap again to confirm';
+          clearTimeout(repairArmTimer);
+          repairArmTimer = setTimeout(() => {
+            repairArmed = false;
+            repairBtn.textContent = 'Repair Messenger';
+          }, 5000);
+          return;
+        }
+        clearTimeout(repairArmTimer);
+        repairArmed = false;
         repairBtn.disabled = true;
-        repairBtn.textContent = 'Resetting…';
+        repairBtn.textContent = 'Repairing…';
         invoke('repair_messenger_e2ee')?.catch(() => {
           repairBtn.disabled = false;
-          repairBtn.textContent = 'Reset & Ask for PIN';
+          repairBtn.textContent = 'Repair Messenger';
         });
       };
 

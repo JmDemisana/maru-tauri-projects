@@ -145,20 +145,16 @@ pub fn repair_e2ee_storage(account_id: &str) -> Result<(), String> {
     }
     let eb = eb_webview_dir(account_id);
     let default_dir = eb.join("Default");
-    // Preserve login cookies (Network/Cookies), Preferences, and Local State keys while clearing
-    // IndexedDB, Service Worker, Local/Session Storage, OPFS File System, and stale caches so
-    // Messenger E2EE Secure Storage cleanly re-bootstraps and prompts for the 6-digit PIN.
+    // Soft repair only. Never touch IndexedDB, Local/Session Storage, OPFS (`File System`), or
+    // WebStorage: Messenger keeps its E2EE device key and Secure Storage recovery state there,
+    // so deleting them is what forced the 6-digit PIN to be re-entered (or reset) every launch.
+    // Everything cleared below is a rebuildable cache.
     for subdir in [
-        "IndexedDB",
-        "Service Worker",
-        "Local Storage",
-        "Session Storage",
-        "File System",
-        "WebStorage",
-        "blob_storage",
-        "Shared Dictionary",
         "Cache",
         "Code Cache",
+        "Service Worker",
+        "Shared Dictionary",
+        "blob_storage",
     ] {
         remove_dir_all_retry(&default_dir.join(subdir))?;
     }
@@ -169,43 +165,21 @@ pub fn repair_e2ee_storage(account_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn clean_ephemeral_worker_caches(account_id: &str) {
-    if !is_valid_account_id(account_id) {
-        return;
-    }
-    let default_dir = eb_webview_dir(account_id).join("Default");
-    if !default_dir.exists() {
-        return;
-    }
-    // Clear Service Worker (`sw?s=push` `$__swbundle__` interceptor), Zstd Shared Dictionary,
-    // V8 Code Cache, and Session Storage while keeping IndexedDB, Local Storage, and Cookies intact
-    // so Messenger E2EE Module Workers never deadlock on subsequent launches and never re-ask for PIN.
-    for subdir in [
-        "Service Worker",
-        "Shared Dictionary",
-        "Code Cache",
-        "Session Storage",
-    ] {
-        let _ = remove_dir_all_retry(&default_dir.join(subdir));
-    }
-}
-
 pub fn ensure_e2ee_migrated(account_id: &str) {
     if !is_valid_account_id(account_id) {
         return;
     }
     let eb = eb_webview_dir(account_id);
     let marker = eb.join(E2EE_CLEAN_MARKER);
-    if !marker.exists() {
-        if eb.join("Default").exists() {
-            let _ = repair_e2ee_storage(account_id);
-        } else {
-            let _ = fs::create_dir_all(&eb);
-            let _ = fs::write(&marker, b"ok");
-        }
-    } else {
-        clean_ephemeral_worker_caches(account_id);
+    if marker.exists() {
+        return;
     }
+    // Never wipe an existing profile on a marker bump. Older builds did that and silently
+    // destroyed Messenger's Secure Storage device key, which is exactly why the PIN kept
+    // "disappearing". Only stamp the marker; existing storage is always preserved.
+    let _ = fs::create_dir_all(&eb);
+    let _ = fs::write(&marker, b"ok");
+    let _ = fs::remove_file(eb.join(LEGACY_E2EE_CLEAN_MARKER));
 }
 
 pub fn ensure_all_e2ee_migrated(settings: &BetterFacebookSettings) {
@@ -224,8 +198,11 @@ pub fn settings_file_path() -> PathBuf {
 
 pub fn load_early() -> BetterFacebookSettings {
     let path = settings_file_path();
-    let Ok(raw) = fs::read_to_string(path) else {
-        return BetterFacebookSettings::default();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        let mut fresh = BetterFacebookSettings::default();
+        fresh.preferred_fb_origin = detect_existing_origin(&fresh.active_account_id);
+        let _ = save_early(&fresh);
+        return fresh;
     };
     let mut cfg: BetterFacebookSettings = serde_json::from_str(&raw).unwrap_or_default();
     let mut seen = HashSet::new();
@@ -241,18 +218,23 @@ pub fn load_early() -> BetterFacebookSettings {
         cfg.active_account_id = cfg.accounts[0].id.clone();
     }
     cfg.preferred_fb_origin = normalize_fb_origin(&cfg.preferred_fb_origin);
-    if cfg.preferred_fb_origin == DEFAULT_FB_ORIGIN
-        && eb_webview_dir(&cfg.active_account_id)
-            .join("Default")
-            .join("IndexedDB")
-            .join("https_web.facebook.com_0.indexeddb.leveldb")
-            .exists()
-    {
-        cfg.preferred_fb_origin = "https://web.facebook.com".to_string();
-        let _ = save_early(&cfg);
-    }
     cfg.feed_columns = cfg.feed_columns.clamp(1, 3);
     cfg
+}
+
+fn detect_existing_origin(account_id: &str) -> String {
+    let indexed = eb_webview_dir(account_id).join("Default").join("IndexedDB");
+    if indexed
+        .join("https_web.facebook.com_0.indexeddb.leveldb")
+        .exists()
+        && !indexed
+            .join("https_www.facebook.com_0.indexeddb.leveldb")
+            .exists()
+    {
+        "https://web.facebook.com".to_string()
+    } else {
+        DEFAULT_FB_ORIGIN.to_string()
+    }
 }
 
 pub fn save_early(settings: &BetterFacebookSettings) -> Result<(), String> {

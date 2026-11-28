@@ -1,14 +1,14 @@
 pub mod settings;
 
 use settings::{
-    ensure_all_e2ee_migrated, normalize_fb_origin, profile_webview_dir, repair_e2ee_storage,
-    load_early, save_early, wipe_profile, AccountProfile, BetterFacebookSettings,
+    ensure_all_e2ee_migrated, load_early, normalize_fb_origin, profile_webview_dir,
+    repair_e2ee_storage, save_early, wipe_profile, AccountProfile, BetterFacebookSettings,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     Mutex,
 };
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -238,7 +238,8 @@ fn wait_for_previous_pid(pid: u32) {
     };
     unsafe {
         if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            let _ = WaitForSingleObject(handle, 4500);
+            // WebView2 needs time to flush IndexedDB/LevelDB (Messenger E2EE state) on exit.
+            let _ = WaitForSingleObject(handle, 15000);
             let _ = CloseHandle(handle);
         }
     }
@@ -511,6 +512,14 @@ fn release_single_instance() {
     }
 }
 
+fn close_webviews(app: &AppHandle) {
+    for label in ["fb", "shell"] {
+        if let Some(webview) = app.get_webview(label) {
+            let _ = webview.close();
+        }
+    }
+}
+
 fn restart_app(app: &AppHandle, args: &[&str]) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let my_pid = std::process::id().to_string();
@@ -524,7 +533,20 @@ fn restart_app(app: &AppHandle, args: &[&str]) -> Result<(), String> {
     cmd.spawn().map_err(|e| e.to_string())?;
     QUITTING.store(true, Ordering::SeqCst);
     release_single_instance();
-    app.exit(0);
+    if let Some(win) = app.get_window("main") {
+        let _ = win.hide();
+    }
+    // Close the WebView2 controllers first so IndexedDB/LevelDB (Messenger's E2EE device key)
+    // is flushed before the host process exits. The replacement process waits for both PIDs.
+    close_webviews(app);
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        if webview_pid != 0 {
+            wait_for_previous_pid(webview_pid);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        app_handle.exit(0);
+    });
     Ok(())
 }
 
@@ -620,13 +642,18 @@ fn navigate_fb(app: AppHandle, url: String) -> Result<(), String> {
     }
     close_overlay(&app);
     if let Some(fb) = app.get_webview("fb") {
-        if let Ok(cur_url) = fb.url() {
-            if let (Some(cur_host), Some(target_host)) = (cur_url.host_str(), parsed.host_str()) {
-                if is_facebook_web_host(cur_host)
-                    && is_facebook_web_host(target_host)
-                    && !cur_host.eq_ignore_ascii_case(target_host)
-                {
-                    let _ = parsed.set_host(Some(cur_host));
+        if let Some(target_host) = parsed.host_str().map(str::to_string) {
+            if is_facebook_web_host(&target_host) {
+                // Pin every in-app navigation to the configured Facebook origin. WebView2 keeps
+                // IndexedDB per origin, so letting a click drift to www.facebook.com hid all of
+                // Messenger's E2EE device keys and triggered the PIN prompt again.
+                let canonical = fb_origin_url(&current_settings(&app), "/");
+                if let Ok(canonical_url) = Url::parse(&canonical) {
+                    if let Some(host) = canonical_url.host_str() {
+                        if !target_host.eq_ignore_ascii_case(host) {
+                            let _ = parsed.set_host(Some(host));
+                        }
+                    }
                 }
             }
         }
@@ -903,7 +930,18 @@ fn repair_messenger_e2ee(app: AppHandle, state: State<'_, AppState>) -> Result<(
 fn quit_app(app: AppHandle) {
     QUITTING.store(true, Ordering::SeqCst);
     release_single_instance();
-    app.exit(0);
+    if let Some(win) = app.get_window("main") {
+        let _ = win.hide();
+    }
+    let webview_pid = WEBVIEW_BROWSER_PID.load(Ordering::Relaxed);
+    close_webviews(&app);
+    std::thread::spawn(move || {
+        if webview_pid != 0 {
+            wait_for_previous_pid(webview_pid);
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        app.exit(0);
+    });
 }
 
 pub fn run() {
@@ -1098,11 +1136,7 @@ pub fn run() {
                         "trim_ram" => {
                             trim_memory(app.clone());
                         }
-                        "quit" => {
-                            QUITTING.store(true, Ordering::SeqCst);
-                            release_single_instance();
-                            app.exit(0);
-                        }
+                        "quit" => quit_app(app.clone()),
                         _ => {}
                     })
                     .on_tray_icon_event(|tray, event| {
@@ -1211,20 +1245,10 @@ pub fn run() {
                     if payload.event() == PageLoadEvent::Finished
                         && is_allowed_in_app_url(payload.url())
                     {
-                        if let Some(host) = payload.url().host_str() {
-                            let lower = host.to_ascii_lowercase();
-                            if lower == "web.facebook.com" || lower == "www.facebook.com" {
-                                let detected = format!("https://{lower}");
-                                if let Some(state) = app_for_load.try_state::<AppState>() {
-                                    if let Ok(mut guard) = state.settings.lock() {
-                                        if guard.preferred_fb_origin != detected {
-                                            guard.preferred_fb_origin = detected;
-                                            let _ = save_early(&guard);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        // Never rewrite `preferred_fb_origin` from the loaded host. WebView2
+                        // storage (IndexedDB, where Messenger keeps its E2EE device key) is
+                        // per-origin, so one www/web flip made Secure Storage look empty and
+                        // re-asked for the PIN. The origin stays pinned in settings instead.
                         let latest = current_settings(&app_for_load);
                         if let Ok(json) = serde_json::to_string(&latest) {
                             let _ = webview.eval(&format!("window.__bfApplySettings?.({json});"));
@@ -1263,6 +1287,7 @@ pub fn run() {
                     } else {
                         QUITTING.store(true, Ordering::SeqCst);
                         release_single_instance();
+                        close_webviews(&app_for_events);
                     }
                 }
                 WindowEvent::Resized(_) => {
