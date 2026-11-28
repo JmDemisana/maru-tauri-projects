@@ -1,21 +1,59 @@
-name: Build BetterFacebook
+name: BetterFacebook Release
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Stable release tag (e.g. betterfacebook-v1.0.0)"
+        required: true
+      release_title:
+        description: "Optional custom GitHub Release title"
+        required: false
   push:
-    branches: [main]
-    paths:
-      - "apps/betterfacebook/**"
-      - ".github/workflows/build-betterfacebook.yml"
     tags:
+      - "betterfacebook-v*"
       - "betterfacebook/v*"
+      - "!*rotator*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: betterfacebook-stable-release
+  cancel-in-progress: false
 
 jobs:
-  windows-build:
+  windows-release:
     runs-on: windows-latest
+
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: Resolve release tag and version
+        shell: pwsh
+        run: |
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          $ver = $tag -replace '^betterfacebook[-/]v', ''
+          $title = if ($env:INPUT_TITLE) {
+            $env:INPUT_TITLE
+          } elseif ($ver -eq "1.0.0") {
+            "BetterFacebook 1.0.0 (Initial Stable Release)"
+          } else {
+            "BetterFacebook $ver"
+          }
+          $sha = (git rev-parse HEAD).Trim()
+          "BF_RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BF_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BF_RELEASE_TITLE=$title" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BF_SHA=$sha" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Building $title from $sha (tag $tag)"
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_TITLE: ${{ inputs.release_title }}
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -32,17 +70,89 @@ jobs:
         working-directory: apps/betterfacebook/src-tauri
         run: cargo tauri build
 
+      - name: Stage versioned and latest stable assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out, latest | Out-Null
+          $exe = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          $msi = Get-ChildItem "target/release/bundle/msi" -Filter "*.msi" | Select-Object -First 1
+          if (-not $exe) { throw "Missing NSIS setup EXE" }
+
+          $ver = $env:BF_VERSION
+          $exeName = "BetterFacebook_${ver}_x64-setup.exe"
+          Copy-Item $exe.FullName "out/$exeName"
+          Copy-Item $exe.FullName "latest/BetterFacebook-latest-x64-setup.exe"
+
+          $exeHash = (Get-FileHash "out/$exeName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $outHashes = @("$exeHash  $exeName")
+          $latestHashes = @("$exeHash  BetterFacebook-latest-x64-setup.exe")
+
+          $msiName = ""
+          $msiHash = ""
+          $msiSize = 0
+          if ($msi) {
+            $msiName = $msi.Name
+            Copy-Item $msi.FullName "out/$msiName"
+            Copy-Item $msi.FullName "latest/BetterFacebook-latest-x64.msi"
+            $msiSize = (Get-Item "out/$msiName").Length
+            $msiHash = (Get-FileHash "out/$msiName" -Algorithm SHA256).Hash.ToLowerInvariant()
+            $outHashes += "$msiHash  $msiName"
+            $latestHashes += "$msiHash  BetterFacebook-latest-x64.msi"
+          }
+
+          $outHashes | Set-Content -Path "out/SHA256SUMS.txt" -Encoding utf8
+          $latestHashes | Set-Content -Path "latest/SHA256SUMS.txt" -Encoding utf8
+
+          $meta = [ordered]@{
+            version = $ver
+            tag = $env:BF_RELEASE_TAG
+            commit = $env:BF_SHA
+            sha256 = $exeHash
+            exeSize = (Get-Item "out/$exeName").Length
+            msiSha256 = $msiHash
+            msiSize = $msiSize
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path "out/update.json" -Encoding utf8
+          Copy-Item "out/update.json" "latest/update.json"
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: betterfacebook-windows
-          path: target/release/bundle/nsis/*.exe
+          path: out/*
           if-no-files-found: error
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/betterfacebook/v')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $tag = "${{ github.ref_name }}"
-          gh release create $tag target/release/bundle/nsis/*.exe target/release/bundle/msi/*.msi --title "BetterFacebook $tag" --generate-notes
+      - name: Publish official GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.BF_RELEASE_TAG }}
+          target_commitish: ${{ env.BF_SHA }}
+          name: ${{ env.BF_RELEASE_TITLE }}
+          draft: false
+          prerelease: false
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          body_path: apps/betterfacebook/README.md
+          files: |
+            out/*
+
+      - name: Publish rolling latest stable download release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: betterfacebook-latest
+          target_commitish: ${{ env.BF_SHA }}
+          name: BetterFacebook Latest Stable (${{ env.BF_VERSION }})
+          draft: false
+          prerelease: false
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            latest/*
+          body: |
+            Current stable release: **BetterFacebook ${{ env.BF_VERSION }}**.
+
+            [Release notes](https://github.com/${{ github.repository }}/releases/tag/${{ env.BF_RELEASE_TAG }})
+
+      - name: Point stable download tag at published commit
+        shell: bash
+        run: git push origin "+HEAD:refs/tags/betterfacebook-latest"
