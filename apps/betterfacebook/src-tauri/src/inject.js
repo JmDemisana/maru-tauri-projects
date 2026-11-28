@@ -164,6 +164,16 @@
       return;
     }
 
+    // Always perform a clean document load when entering Messenger from another Facebook tab
+    // so Messenger's E2EE WebWorker initializes cleanly instead of reusing a Home-tab worker.
+    const enteringMessenger =
+      (targetPath === '/messages' || targetPath.startsWith('/messages/')) &&
+      !normPath(location.pathname).startsWith('/messages');
+    if (enteringMessenger) {
+      location.assign(parsed.href);
+      return;
+    }
+
     if (parsed.origin === location.origin && !parsed.hash) {
       const links = document.querySelectorAll(
         '[data-bf-masthead="1"] a[href], div[role="banner"] a[href], [role="navigation"] a[href]'
@@ -1091,9 +1101,12 @@
     const hasMessages = !!main?.querySelector(
       '[data-scope="messages_table"], [aria-label*="Messages in conversation" i] [role="row"]'
     );
+    const hasIdleEmptyPane =
+      !onE2eePath && !hasStuckDialog && /no chats selected/i.test(main?.textContent || '');
 
     if (
       hasReadyDialog ||
+      hasIdleEmptyPane ||
       (hasMessages && !hasStuckDialog) ||
       (!hasLoader && !hasStuckDialog) ||
       (!onE2eePath && !main && !hasStuckDialog)
@@ -1107,7 +1120,8 @@
       e2eeStuckSince = Date.now();
       return;
     }
-    if (Date.now() - e2eeStuckSince < 6000) return;
+    // Give Meta's E2EE WebWorker enough time (~22s) to finish cold decryption before offering repair.
+    if (Date.now() - e2eeStuckSince < 22000) return;
 
     if (!document.getElementById('bf-e2ee-helper') && document.body) {
       const box = document.createElement('div');
@@ -1115,18 +1129,28 @@
       box.setAttribute('role', 'status');
 
       const label = document.createElement('span');
-      label.textContent = 'Encrypted chats or PIN prompt stuck?';
+      label.textContent = 'Encrypted chat taking unusually long?';
+
+      const reloadBtn = document.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'bf-e2ee-repair';
+      reloadBtn.textContent = 'Reload';
+      reloadBtn.onclick = () => {
+        reloadBtn.disabled = true;
+        location.reload();
+      };
 
       const repairBtn = document.createElement('button');
       repairBtn.type = 'button';
       repairBtn.className = 'bf-e2ee-repair';
-      repairBtn.textContent = 'Repair & Ask for PIN';
+      repairBtn.style.background = 'rgba(255, 255, 255, 0.14)';
+      repairBtn.textContent = 'Reset & Ask for PIN';
       repairBtn.onclick = () => {
         repairBtn.disabled = true;
-        repairBtn.textContent = 'Repairing…';
+        repairBtn.textContent = 'Resetting…';
         invoke('repair_messenger_e2ee')?.catch(() => {
           repairBtn.disabled = false;
-          repairBtn.textContent = 'Repair & Ask for PIN';
+          repairBtn.textContent = 'Reset & Ask for PIN';
         });
       };
 
@@ -1141,7 +1165,7 @@
         removeE2eeHelper();
       };
 
-      box.append(label, repairBtn, dismissBtn);
+      box.append(label, reloadBtn, repairBtn, dismissBtn);
       document.body.appendChild(box);
     }
   }
