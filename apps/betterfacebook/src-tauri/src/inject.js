@@ -1585,6 +1585,8 @@
       feedEl.style.setProperty('height', `${totalH}px`, 'important');
     }
 
+    window.__bfFinishLoading?.();
+
     if (scrollAnchor && scrollAnchor._bfY != null) {
       const drift = scrollAnchor._bfY - prevAnchorY;
       if (drift !== 0 && Math.abs(drift) < 3000) {

@@ -57,8 +57,20 @@
   const timeout = setTimeout(finish, 4500);
   window.__bfFinishLoading = () => {
     const root = document.documentElement;
-    if (root?.hasAttribute('data-bf-shell') && document.getElementById('bf-content-style')) {
-      finish();
+    if (!root?.hasAttribute('data-bf-shell') || !document.getElementById('bf-content-style')) {
+      return;
     }
+    const isHome =
+      (location.pathname === '/' || location.pathname === '') &&
+      !location.hostname.includes('messenger.com') &&
+      root.getAttribute('data-bf-auth') !== '1';
+    const wantMultiCol =
+      Number(root.getAttribute('data-bf-cols') || window.__BF_INITIAL_SETTINGS__?.feedColumns || 1) > 1;
+    if (isHome && wantMultiCol && window.innerWidth >= 560) {
+      if (!document.querySelector('[data-bf-feed-list="1"][data-bf-masonry="1"]')) {
+        return;
+      }
+    }
+    finish();
   };
 })();
