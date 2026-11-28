@@ -6,9 +6,9 @@ use settings::{
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
-    Mutex,
+    Arc, Mutex,
 };
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -1239,7 +1239,10 @@ pub fn run() {
             let app_for_new_win = app.handle().clone();
             let app_for_load = app.handle().clone();
             let startup_thread_for_nav = startup_thread.clone();
+            let startup_thread_deadline = Instant::now() + Duration::from_secs(24);
             let allow_thread_fallback = AtomicBool::new(true);
+            let fallback_navigation = Arc::new(AtomicBool::new(false));
+            let fallback_for_load = fallback_navigation.clone();
 
             let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
                 .background_color(Color(24, 25, 26, 255))
@@ -1256,33 +1259,56 @@ pub fn run() {
                     if !is_encrypted_messenger_thread(target) {
                         return true;
                     }
-                    if target.fragment() == Some(NATIVE_MESSENGER_THREAD_FRAGMENT)
-                        && startup_thread_for_nav.as_ref().is_some_and(|startup| {
-                            startup.origin() == target.origin()
-                                && startup.path() == target.path()
+                    let same_startup_thread =
+                        startup_thread_for_nav.as_ref().is_some_and(|startup| {
+                            startup.path().trim_end_matches('/')
+                                == target.path().trim_end_matches('/')
                                 && startup.query() == target.query()
-                        })
-                        && allow_thread_fallback.swap(false, Ordering::Relaxed)
-                    {
-                        return true;
+                        });
+                    if same_startup_thread {
+                        if fallback_navigation.load(Ordering::Relaxed) {
+                            return true;
+                        }
+                        if target.fragment() == Some(NATIVE_MESSENGER_THREAD_FRAGMENT)
+                            && allow_thread_fallback.swap(false, Ordering::Relaxed)
+                        {
+                            fallback_navigation.store(true, Ordering::Relaxed);
+                            return true;
+                        }
                     }
 
                     // A full document load discards the working Messenger session. Leave SPA
-                    // thread changes alone and restart only the native navigation to a thread.
+                    // thread changes alone. Queue the restart from outside NavigationStarting so
+                    // WebView2 cancels this request before we close its controller.
                     let app = app_for_nav.clone();
                     let url = target.as_str().to_owned();
-                    app_for_nav
-                        .run_on_main_thread(move || {
-                            if !QUITTING.load(Ordering::SeqCst) {
-                                if let Err(error) = restart_app(&app, &["--messenger-thread", &url])
-                                {
-                                    eprintln!(
-                                        "Could not reopen the encrypted conversation: {error}"
-                                    );
-                                }
+                    std::thread::spawn(move || {
+                        let app_for_restart = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if QUITTING.load(Ordering::SeqCst) {
+                                return;
                             }
-                        })
-                        .is_err()
+                            // During startup, a partially hydrated link can request a plain page
+                            // load. Let the inbox keep trying until its single marked fallback.
+                            if same_startup_thread
+                                && Instant::now() < startup_thread_deadline
+                                && app_for_restart
+                                    .get_webview("fb")
+                                    .and_then(|view| view.url().ok())
+                                    .is_some_and(|current| {
+                                        current.path().trim_end_matches('/') == "/messages"
+                                    })
+                            {
+                                return;
+                            }
+                            if let Err(error) =
+                                restart_app(&app_for_restart, &["--messenger-thread", &url])
+                            {
+                                eprintln!("Could not reopen the encrypted conversation: {error}");
+                            }
+                        });
+                    });
+                    false
                 })
                 .on_new_window(move |target, features| {
                     if target.as_str() != "about:blank" && !is_allowed_in_app_url(&target) {
@@ -1322,6 +1348,9 @@ pub fn run() {
                     NewWindowResponse::Deny
                 })
                 .on_page_load(move |webview, payload| {
+                    if payload.event() == PageLoadEvent::Finished {
+                        fallback_for_load.store(false, Ordering::Relaxed);
+                    }
                     if payload.event() == PageLoadEvent::Finished
                         && is_allowed_in_app_url(payload.url())
                     {
