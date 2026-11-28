@@ -37,6 +37,74 @@
     })?.catch(() => {});
   } catch {}
 
+  const restoreFlags = [
+    'maw_eb_has_restored_in_current_session',
+    'maw_eb_has_restored_in_current_session_temp',
+  ];
+
+  function hasSavedRecoveryCode({ name, version }) {
+    return new Promise((resolve, reject) => {
+      const open = indexedDB.open(name, version);
+      open.onupgradeneeded = () => open.transaction.abort();
+      open.onerror = () => reject(open.error);
+      open.onblocked = () => reject(new Error('Messenger recovery database is busy'));
+      open.onsuccess = () => {
+        const db = open.result;
+        try {
+          if (!db.objectStoreNames.contains('persisted_recovery_code')) {
+            db.close();
+            resolve(false);
+            return;
+          }
+          const count = db
+            .transaction('persisted_recovery_code', 'readonly')
+            .objectStore('persisted_recovery_code')
+            .count();
+          count.onsuccess = () => {
+            db.close();
+            resolve(count.result > 0);
+          };
+          count.onerror = () => {
+            db.close();
+            reject(count.error);
+          };
+        } catch (error) {
+          db.close();
+          reject(error);
+        }
+      };
+    });
+  }
+
+  async function clearStaleMessengerRestoreFlags() {
+    if (location.protocol !== 'https:' || !isFacebookWebHost(location.hostname)) return;
+
+    // A closed WebView loses session-only recovery keys, but Meta's restore flags survive in
+    // localStorage. Keep them when Secure Storage has saved a recovery code for this profile.
+    const checkedKey = '__bf_checked_messenger_restore';
+    try {
+      if (sessionStorage.getItem(checkedKey)) return;
+      const savedFlags = restoreFlags.map((key) => localStorage.getItem(key));
+      if (savedFlags.every((value) => value === null)) {
+        sessionStorage.setItem(checkedKey, '1');
+        return;
+      }
+      const databases = await indexedDB.databases();
+      const recoveryDatabases = databases.filter(({ name }) => name?.startsWith('recovery_code_v1_'));
+      const savedCodes = await Promise.all(recoveryDatabases.map(hasSavedRecoveryCode));
+      sessionStorage.setItem(checkedKey, '1');
+      if (savedCodes.some(Boolean)) return;
+      if (restoreFlags.some((key, index) => localStorage.getItem(key) !== savedFlags[index])) return;
+
+      for (const key of restoreFlags) localStorage.removeItem(key);
+      if (/^\/messages(?:\/|$)/.test(location.pathname)) location.reload();
+    } catch {
+      // Preserve recovery flags if the browser cannot verify the saved recovery state.
+    }
+  }
+
+  void clearStaleMessengerRestoreFlags();
+
   const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
 
   const DEFAULT_SETTINGS = {
@@ -1133,7 +1201,7 @@
       '[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'
     );
     const hasMessages = !!main?.querySelector(
-      '[data-scope="messages_table"], [aria-label*="Messages in conversation" i] [role="row"]'
+      '[data-scope="messages_table"], [aria-label*="Messages in conversation" i] [role="row"], [role="log"] [role="listitem"], [aria-label^="React with " i]'
     );
     const hasIdleEmptyPane =
       !onE2eePath && !hasStuckDialog && /no chats selected/i.test(main?.textContent || '');
