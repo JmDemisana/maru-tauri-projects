@@ -3,93 +3,68 @@
   if (window.__betterFacebookBooted) return;
   window.__betterFacebookBooted = true;
 
-  const messengerThreadHandoffKey = '__bf_messenger_thread_handoff';
+  function openStartupMessengerThread() {
+    const requested = window.__BF_STARTUP_MESSENGER_THREAD__;
+    delete window.__BF_STARTUP_MESSENGER_THREAD__;
+    if (!requested) return;
 
-  function isEncryptedThreadUrl(url) {
-    return url.origin === location.origin && !url.username && !url.password &&
-      /^\/messages\/e2ee\/t\/[\w-]+\/?$/.test(url.pathname);
-  }
-
-  function prepareEncryptedThreadNavigation() {
-    if (location.protocol !== 'https:' || !isFacebookWebHost(location.hostname)) return false;
-
-    const current = new URL(location.href);
-    const inbox = new URL('/messages/', current);
-    const destination = url => `${normPath(url.pathname)}${url.search}${url.hash}`;
-    const clearHandoff = () => sessionStorage.removeItem(messengerThreadHandoffKey);
-    const saveHandoff = url => sessionStorage.setItem(messengerThreadHandoffKey, JSON.stringify({
-      url: url.href,
-      expires: Date.now() + 20000,
-    }));
-    try {
-      const saved = JSON.parse(sessionStorage.getItem(messengerThreadHandoffKey));
-      const candidate = saved?.url && saved.expires > Date.now() ? new URL(saved.url) : null;
-      const target = candidate && isEncryptedThreadUrl(candidate) ? candidate : null;
-      if (isEncryptedThreadUrl(current)) {
-        if (target && destination(target) === destination(current)) {
-          // A native fallback or an unhandled link already attempted this document load.
-          clearHandoff();
-          return false;
-        }
-        saveHandoff(current);
-        location.replace(inbox.href);
-        return true;
-      }
-
-      if (!target || normPath(current.pathname) !== normPath(inbox.pathname)) {
-        if (saved) clearHandoff();
-        return false;
-      }
-
-      const inboxUrl = location.href;
-      const deadline = Date.now() + 12000;
-      function openFromInbox() {
-        if (location.href !== inboxUrl) {
-          clearHandoff();
-          return;
-        }
-        if (Date.now() >= deadline) {
-          // Archived or unloaded rows may be absent. Keep the exact URL and try it once.
-          saveHandoff(target);
-          location.replace(target.href);
-          return;
-        }
-
-        const link = document.readyState !== 'loading' &&
-          [...document.querySelectorAll('a[href*="/messages/e2ee/t/"]')].find(anchor => {
-            if (!anchor.getClientRects().length || !['', '_self'].includes(anchor.target)) return false;
-            const linkUrl = new URL(anchor.href);
-            return isEncryptedThreadUrl(linkUrl) && destination(linkUrl) === destination(target);
-          });
-        if (link) {
-          saveHandoff(target);
-          const suppressNativeFallback = event => {
-            if (event.composedPath().includes(link)) event.preventDefault();
-          };
-          // Let Meta's delegated click handlers navigate. An unhydrated link should stay in the inbox.
-          window.addEventListener('click', suppressNativeFallback);
-          try {
-            link.click();
-          } finally {
-            window.removeEventListener('click', suppressNativeFallback);
-          }
-          if (location.href !== inboxUrl) {
-            clearHandoff();
-            return;
-          }
-        }
-        setTimeout(openFromInbox, link ? 1800 : 250);
-      }
-      setTimeout(openFromInbox, 750);
-    } catch {
-      // Keep the original navigation when session storage is unavailable.
+    const target = new URL(requested.url);
+    if (target.origin !== location.origin) return;
+    if (location.hash === '#__bf_native_messenger_thread' &&
+        target.pathname === location.pathname && target.search === location.search) {
+      history.replaceState(history.state, '', target.href);
+      return;
     }
-    return false;
+    if (normPath(location.pathname) !== '/messages') return;
+    const startupMarker = '__bf_opened_startup_messenger_thread';
+    try {
+      if (sessionStorage.getItem(startupMarker) === requested.id) return;
+      sessionStorage.setItem(startupMarker, requested.id);
+    } catch {
+      return;
+    }
+
+    const inboxUrl = location.href;
+    const deadline = Date.now() + 16000;
+    const matches = url => url.origin === target.origin &&
+      normPath(url.pathname) === normPath(target.pathname) &&
+      url.search === target.search && url.hash === target.hash;
+    let linkReadyAt = 0;
+    function followThreadLink() {
+      if (location.href !== inboxUrl) return;
+      if (Date.now() >= deadline) {
+        // If Meta hasn't rendered this thread, allow one native load of the original URL.
+        const fallback = new URL(target);
+        fallback.hash = '__bf_native_messenger_thread';
+        location.replace(fallback.href);
+        return;
+      }
+      const link = document.readyState !== 'loading' &&
+        [...document.querySelectorAll('a[href*="/messages/e2ee/t/"]')].find(anchor =>
+          anchor.getClientRects().length && ['', '_self'].includes(anchor.target) &&
+          matches(new URL(anchor.href))
+        );
+      if (!link) linkReadyAt = 0;
+      else if (!linkReadyAt) linkReadyAt = Date.now() + 3500;
+      // Messenger may render the row before its encrypted history worker is ready.
+      const ready = link && Date.now() >= linkReadyAt;
+      if (ready) {
+        const blockUnhydratedLink = event => {
+          if (event.composedPath().includes(link)) event.preventDefault();
+        };
+        window.addEventListener('click', blockUnhydratedLink);
+        try {
+          link.click();
+        } finally {
+          window.removeEventListener('click', blockUnhydratedLink);
+        }
+      }
+      if (location.href === inboxUrl) setTimeout(followThreadLink, ready ? 1800 : 250);
+    }
+    setTimeout(followThreadLink, 250);
   }
 
-  // Full-document E2EE URLs can start before Messenger initializes the conversation worker.
-  // Enter through the inbox and let Meta open the thread in that same document.
-  if (prepareEncryptedThreadNavigation()) return;
+  openStartupMessengerThread();
 
   // Disable Facebook's `sw?s=push` Service Worker in embedded WebView2: when active, it intercepts
   // `/static_resources/webworker/init_script/?worker_type=MODULE` (`$__swbundle__MAWMainV4WebWorkerBundle`)

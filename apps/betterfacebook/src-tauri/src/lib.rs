@@ -101,6 +101,24 @@ fn is_facebook_web_host(host: &str) -> bool {
     )
 }
 
+const NATIVE_MESSENGER_THREAD_FRAGMENT: &str = "__bf_native_messenger_thread";
+
+fn is_encrypted_messenger_thread(url: &Url) -> bool {
+    let Some(id) = url.path().strip_prefix("/messages/e2ee/t/") else {
+        return false;
+    };
+    let id = id.strip_suffix('/').unwrap_or(id);
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(is_facebook_web_host)
+        && !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 fn unwrap_and_clean_url(raw: &Url) -> Url {
     let mut resolved = raw.clone();
     if is_external_redirect_shim(&resolved) {
@@ -171,10 +189,20 @@ fn open_in_default_browser(app: &AppHandle, raw: &Url) {
     }
 }
 
-fn build_inject_bundle(settings: &BetterFacebookSettings) -> String {
+fn build_inject_bundle(settings: &BetterFacebookSettings, startup_thread: Option<&Url>) -> String {
     let json = serde_json::to_string(settings).unwrap_or_else(|_| "{}".to_string());
+    let thread_init = startup_thread.map_or_else(String::new, |thread| {
+        let config = serde_json::json!({
+            "url": thread.as_str(),
+            "origin": thread.origin().ascii_serialization(),
+            "id": format!("{}-{:?}", std::process::id(), SystemTime::now()),
+        });
+        format!(
+            "(() => {{ const thread = {config}; if (window === window.top && location.origin === thread.origin) window.__BF_STARTUP_MESSENGER_THREAD__ = thread; }})();"
+        )
+    });
     format!(
-        "window.__BF_INITIAL_SETTINGS__ = {json};\n{}\n{}",
+        "window.__BF_INITIAL_SETTINGS__ = {json};\n{thread_init}\n{}\n{}",
         include_str!("loading.js"),
         include_str!("inject.js")
     )
@@ -1005,7 +1033,22 @@ pub fn run() {
     }
 
     let start_minimized = args.iter().any(|a| a == "--minimized" || a == "--tray");
-    let start_url = if args.iter().any(|a| a == "--messenger") {
+    let startup_thread = args
+        .windows(2)
+        .find(|pair| pair[0] == "--messenger-thread")
+        .and_then(|pair| Url::parse(&pair[1]).ok())
+        .filter(is_encrypted_messenger_thread)
+        .map(|mut thread| {
+            if let Ok(origin) =
+                Url::parse(&normalize_fb_origin(&initial_settings.preferred_fb_origin))
+            {
+                let _ = thread.set_host(origin.host_str());
+            }
+            thread
+        });
+    let start_url = if let Some(thread) = &startup_thread {
+        format!("{}/messages/", thread.origin().ascii_serialization())
+    } else if args.iter().any(|a| a == "--messenger") {
         fb_origin_url(&initial_settings, "/messages/")
     } else {
         fb_origin_url(&initial_settings, "/")
@@ -1195,18 +1238,51 @@ pub fn run() {
             let app_for_nav = app.handle().clone();
             let app_for_new_win = app.handle().clone();
             let app_for_load = app.handle().clone();
+            let startup_thread_for_nav = startup_thread.clone();
+            let allow_thread_fallback = AtomicBool::new(true);
 
             let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
                 .background_color(Color(24, 25, 26, 255))
-                .initialization_script(build_inject_bundle(&initial_settings))
+                .initialization_script(build_inject_bundle(
+                    &initial_settings,
+                    startup_thread.as_ref(),
+                ))
                 .on_navigation(move |target| {
                     // Handle Facebook's explicit external-link redirects at the top level.
                     if is_external_redirect_shim(target) {
                         open_in_default_browser(&app_for_nav, target);
-                        false
-                    } else {
-                        true
+                        return false;
                     }
+                    if !is_encrypted_messenger_thread(target) {
+                        return true;
+                    }
+                    if target.fragment() == Some(NATIVE_MESSENGER_THREAD_FRAGMENT)
+                        && startup_thread_for_nav.as_ref().is_some_and(|startup| {
+                            startup.origin() == target.origin()
+                                && startup.path() == target.path()
+                                && startup.query() == target.query()
+                        })
+                        && allow_thread_fallback.swap(false, Ordering::Relaxed)
+                    {
+                        return true;
+                    }
+
+                    // A full document load discards the working Messenger session. Leave SPA
+                    // thread changes alone and restart only the native navigation to a thread.
+                    let app = app_for_nav.clone();
+                    let url = target.as_str().to_owned();
+                    app_for_nav
+                        .run_on_main_thread(move || {
+                            if !QUITTING.load(Ordering::SeqCst) {
+                                if let Err(error) = restart_app(&app, &["--messenger-thread", &url])
+                                {
+                                    eprintln!(
+                                        "Could not reopen the encrypted conversation: {error}"
+                                    );
+                                }
+                            }
+                        })
+                        .is_err()
                 })
                 .on_new_window(move |target, features| {
                     if target.as_str() != "about:blank" && !is_allowed_in_app_url(&target) {
@@ -1215,6 +1291,10 @@ pub fn run() {
                     }
                     if target.as_str() == "about:blank" || features.size().is_some() {
                         return NewWindowResponse::Allow;
+                    }
+                    if is_encrypted_messenger_thread(&target) {
+                        let _ = navigate_fb(app_for_new_win.clone(), target.to_string());
+                        return NewWindowResponse::Deny;
                     }
                     let path_lower = target.path().to_ascii_lowercase();
                     let host_lower = target.host_str().unwrap_or("").to_ascii_lowercase();
