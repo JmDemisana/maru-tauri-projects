@@ -22,6 +22,70 @@
   let booted = false;
   let receivedSettings = false;
 
+  // Prevent Facebook's Comet feed virtualizer from unmounting/truncating already-rendered
+  // Home feed posts when they scroll out of view (eliminates blank voids & layout jumps).
+  try {
+    const NativeIO = window.IntersectionObserver;
+    if (typeof NativeIO === 'function') {
+      const mountedFeedTargets = new WeakSet();
+      window.IntersectionObserver = function BetterFbIntersectionObserver(callback, options) {
+        if (typeof callback !== 'function') return new NativeIO(callback, options);
+        const wrappedCallback = function (entries, observer) {
+          if (!booted || !watchedFeedEl || !isHomeFeedPage()) {
+            return callback.call(this, entries, observer);
+          }
+          const filtered = [];
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            const target = entry.target;
+            if (
+              target &&
+              target.nodeType === 1 &&
+              watchedFeedEl.contains(target) &&
+              target.tagName !== 'VIDEO' &&
+              !target.closest('[data-bf-stories-box], [data-bf-full-span], video')
+            ) {
+              let unit = target;
+              while (unit && unit.parentElement !== watchedFeedEl) {
+                unit = unit.parentElement;
+              }
+              const isFeedUnit =
+                unit &&
+                unit.parentElement === watchedFeedEl &&
+                !unit.hasAttribute('data-bf-stories-box') &&
+                !unit.hasAttribute('data-bf-full-span');
+              if (isFeedUnit) {
+                const isRealPost = !!unit.querySelector(
+                  '[data-ad-rendering-role="profile_name"], [role="article"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]'
+                );
+                if (entry.isIntersecting) {
+                  if (
+                    isRealPost ||
+                    !target.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"]')
+                  ) {
+                    mountedFeedTargets.add(target);
+                  }
+                  filtered.push(entry);
+                  continue;
+                }
+                if (isRealPost && mountedFeedTargets.has(target)) {
+                  // Swallow offscreen exit so Comet never unmounts or truncates this post.
+                  continue;
+                }
+              }
+            }
+            filtered.push(entry);
+          }
+          if (filtered.length > 0) {
+            return callback.call(this, filtered, observer);
+          }
+        };
+        return new NativeIO(wrappedCallback, options);
+      };
+      window.IntersectionObserver.prototype = NativeIO.prototype;
+    }
+  } catch {}
+
   invoke('get_settings')
     ?.then((loaded) => {
       if (!receivedSettings) window.__bfApplySettings(loaded);
@@ -1272,7 +1336,7 @@
   }
 
   function clearMasonryItem(ch) {
-    if (!ch._bfMasonryStyled && !ch._bfHasMounted && !ch._bfVirtualized) return;
+    if (!ch._bfMasonryStyled) return;
     ch._bfMasonryStyled = false;
     ch._bfW = 0;
     ch._bfX = null;
@@ -1280,17 +1344,11 @@
     ch._bfCol = null;
     ch._bfLockedCol = null;
     ch._bfLockedCols = null;
-    ch._bfKnownH = 0;
-    ch._bfHasMounted = false;
-    ch._bfVirtualized = false;
     ch.style.removeProperty('position');
     ch.style.removeProperty('top');
     ch.style.removeProperty('left');
     ch.style.removeProperty('width');
     ch.style.removeProperty('max-width');
-    ch.style.removeProperty('min-height');
-    ch.style.removeProperty('max-height');
-    ch.style.removeProperty('overflow');
     ch.style.removeProperty('transform');
   }
 
@@ -1309,20 +1367,6 @@
     return !!ch.querySelector(
       '[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'
     );
-  }
-
-  function isUnitLiveRendered(ch) {
-    const markers = ch.querySelectorAll(
-      '[data-ad-rendering-role="profile_name"], [role="article"], [data-pagelet^="FeedUnit"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]'
-    );
-    for (let i = 0; i < markers.length; i++) {
-      if (markers[i].offsetHeight > 0) return true;
-    }
-    const media = ch.querySelectorAll('img, video');
-    for (let i = 0; i < media.length; i++) {
-      if (media[i].offsetHeight > 24) return true;
-    }
-    return false;
   }
 
   function syncStoryWidth() {
@@ -1344,11 +1388,6 @@
       for (const ch of watchedFeedEl.children) {
         ch._bfLockedCol = null;
         ch._bfLockedCols = null;
-        ch._bfKnownH = 0;
-        ch._bfVirtualized = false;
-        ch.style.removeProperty('min-height');
-        ch.style.removeProperty('max-height');
-        ch.style.removeProperty('overflow');
       }
     }
     if (document.hidden || masonryRaf) return;
@@ -1379,11 +1418,6 @@
       for (const ch of feedEl.children) {
         ch._bfLockedCol = null;
         ch._bfLockedCols = null;
-        ch._bfKnownH = 0;
-        ch._bfVirtualized = false;
-        ch.style.removeProperty('min-height');
-        ch.style.removeProperty('max-height');
-        ch.style.removeProperty('overflow');
       }
     }
     feedEl._bfLastEffCols = effCols;
@@ -1405,7 +1439,7 @@
     for (let i = 0; i < children.length; i++) {
       const ch = children[i];
       if (ch.nodeType !== 1) continue;
-      if (ch.dataset.bfChecked !== 'done' && !ch._bfHasMounted && !ch._bfVirtualized) {
+      if (ch.dataset.bfChecked !== 'done') {
         processPostUnit(ch);
       }
       if (isUnitHiddenBySettings(ch)) {
@@ -1432,22 +1466,15 @@
       }
       if (ch._bfW !== targetW) {
         ch._bfW = targetW;
-        ch._bfKnownH = 0;
-        ch._bfVirtualized = false;
         ch.style.setProperty('width', `${targetW}px`, 'important');
         ch.style.setProperty('max-width', `${targetW}px`, 'important');
-        ch.style.removeProperty('min-height');
-        ch.style.removeProperty('max-height');
-        ch.style.removeProperty('overflow');
       }
 
       activeItems.push({ ch, isFullSpan });
     }
 
-    // Pass 2: Single batched DOM read with scroll-virtualization height preservation
+    // Pass 2: Single batched DOM height read (zero layout thrashing)
     const heights = new Array(activeItems.length);
-    const liveFlags = new Array(activeItems.length);
-    const wantVirtualFreeze = new Array(activeItems.length);
     const feedTopRect = feedEl.getBoundingClientRect().top;
     const feedDocTop = feedTopRect + window.scrollY;
     const extStories = !cfg.hideStories
@@ -1456,47 +1483,7 @@
     const topPad = extStories && extStories.offsetHeight > 20 ? 0 : 12;
 
     for (let i = 0; i < activeItems.length; i++) {
-      const { ch, isFullSpan } = activeItems[i];
-      const rawH = ch.offsetHeight;
-      if (isFullSpan) {
-        heights[i] = rawH;
-        liveFlags[i] = true;
-        wantVirtualFreeze[i] = false;
-        continue;
-      }
-
-      const isLive = isUnitLiveRendered(ch);
-      liveFlags[i] = isLive;
-
-      const wasClicked = !!(lastClickedArea && (lastClickedArea === ch || ch.contains(lastClickedArea)));
-      const aboveViewport =
-        ch._bfHasMounted &&
-        ch._bfKnownH >= 48 &&
-        ch._bfY != null &&
-        feedDocTop + ch._bfY + ch._bfKnownH < window.scrollY - 64 &&
-        !wasClicked;
-
-      if (!isLive && ch._bfHasMounted && ch._bfKnownH >= 48) {
-        // Facebook virtualized this offscreen card: keep its exact measured height and lock its slot
-        // so cards above/below never collapse or rearrange into other columns while scrolling.
-        heights[i] = ch._bfKnownH;
-        wantVirtualFreeze[i] = true;
-      } else if (aboveViewport) {
-        // Completely offscreen above viewport: freeze height so columns stay rock steady during scroll.
-        heights[i] = ch._bfKnownH;
-        wantVirtualFreeze[i] = !!ch._bfVirtualized;
-      } else if (ch._bfVirtualized && isLive) {
-        // Re-entered viewport after virtualization: unfreeze height lock this frame cleanly.
-        heights[i] = ch._bfKnownH || rawH;
-        wantVirtualFreeze[i] = false;
-      } else {
-        heights[i] = rawH;
-        wantVirtualFreeze[i] = false;
-        if (isLive && rawH >= 48) {
-          ch._bfHasMounted = true;
-          ch._bfKnownH = rawH;
-        }
-      }
+      heights[i] = activeItems[i].ch.offsetHeight;
     }
 
     // Record synchronous scroll anchor before updating transform positions
@@ -1508,7 +1495,7 @@
       for (let i = 0; i < activeItems.length; i++) {
         const { ch, isFullSpan } = activeItems[i];
         const h = heights[i];
-        if (isFullSpan || ch._bfY == null || (!ch._bfHasMounted && isPureSkeletonUnit(ch, h))) continue;
+        if (isFullSpan || ch._bfY == null || isPureSkeletonUnit(ch, h)) continue;
         const itemTop = feedDocTop + ch._bfY;
         if (itemTop + h < window.scrollY || itemTop > window.scrollY + window.innerHeight) continue;
         if (lastClickedArea && (lastClickedArea === ch || ch.contains(lastClickedArea))) {
@@ -1525,24 +1512,12 @@
       }
     }
 
-    // Pass 3: Shortest-column waterfall placement + batched translate3d writes + virtual freeze locks
+    // Pass 3: Shortest-column waterfall placement + batched translate3d writes
     const colHeights = new Array(effCols).fill(topPad);
 
     for (let i = 0; i < activeItems.length; i++) {
       const { ch, isFullSpan } = activeItems[i];
       const h = heights[i];
-
-      if (wantVirtualFreeze[i] && !ch._bfVirtualized) {
-        ch._bfVirtualized = true;
-        ch.style.setProperty('min-height', `${h}px`, 'important');
-        ch.style.setProperty('max-height', `${h}px`, 'important');
-        ch.style.setProperty('overflow', 'hidden', 'important');
-      } else if (!wantVirtualFreeze[i] && ch._bfVirtualized) {
-        ch._bfVirtualized = false;
-        ch.style.removeProperty('min-height');
-        ch.style.removeProperty('max-height');
-        ch.style.removeProperty('overflow');
-      }
 
       if (isFullSpan) {
         const y = Math.round(Math.max(...colHeights));
@@ -1563,7 +1538,7 @@
         if (colHeights[c] < colHeights[shortestCol]) shortestCol = c;
       }
 
-      if (h < 12 && !ch._bfHasMounted) {
+      if (h < 12) {
         const x = PAD_X + shortestCol * (colWidth + GAP);
         const y = Math.round(colHeights[shortestCol]);
         if (ch._bfX !== x || ch._bfY !== y) {
@@ -1574,7 +1549,7 @@
         continue;
       }
 
-      const isSkeleton = !ch._bfHasMounted && !liveFlags[i] && isPureSkeletonUnit(ch, h);
+      const isSkeleton = isPureSkeletonUnit(ch, h);
       let col = shortestCol;
       if (!isSkeleton) {
         if (ch._bfLockedCol != null && ch._bfLockedCols === effCols && ch._bfLockedCol < effCols) {
@@ -1597,7 +1572,7 @@
         ch.style.setProperty('transform', `translate3d(${x}px, ${y}px, 0)`, 'important');
       }
 
-      // Always advance column height by the full measured/cached height so cards never overlap.
+      // Always advance column height by the full measured height so cards never overlap.
       colHeights[col] = y + h + GAP;
     }
 
@@ -2175,7 +2150,7 @@
   }
 
   function processPostUnit(unit) {
-    if (unit.dataset.bfChecked === 'done' || unit._bfVirtualized) return;
+    if (unit.dataset.bfChecked === 'done') return;
 
     if (isStoriesOrComposerNode(unit)) {
       unit.setAttribute('data-bf-full-span', '1');
