@@ -3,6 +3,40 @@
   if (window.__betterFacebookBooted) return;
   window.__betterFacebookBooted = true;
 
+  // Disable Facebook's `sw?s=push` Service Worker in embedded WebView2: when active, it intercepts
+  // `/static_resources/webworker/init_script/?worker_type=MODULE` (`$__swbundle__MAWMainV4WebWorkerBundle`)
+  // and deadlocks Messenger's E2EE Module WebWorker bootstrap with 10s timeouts on subsequent launches.
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker) {
+      navigator.serviceWorker
+        .getRegistrations?.()
+        ?.then((regs) => {
+          for (const reg of regs) {
+            reg.unregister().catch(() => {});
+          }
+        })
+        .catch(() => {});
+      navigator.serviceWorker.register = () =>
+        Promise.reject(new DOMException('ServiceWorker disabled in desktop client', 'SecurityError'));
+    }
+    indexedDB.databases?.()?.then((dbs) => {
+      const asyncDb = dbs?.find((d) => d?.name === 'AsyncStorage');
+      if (!asyncDb) return;
+      const req = indexedDB.open('AsyncStorage', asyncDb.version);
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          if (db.objectStoreNames.contains('AsyncStorage')) {
+            db.transaction('AsyncStorage', 'readwrite')
+              .objectStore('AsyncStorage')
+              .delete('$__swbundle__MAWMainV4WebWorkerBundle');
+          }
+          db.close();
+        } catch {}
+      };
+    })?.catch(() => {});
+  } catch {}
+
   const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
 
   const DEFAULT_SETTINGS = {

@@ -169,6 +169,27 @@ pub fn repair_e2ee_storage(account_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn clean_ephemeral_worker_caches(account_id: &str) {
+    if !is_valid_account_id(account_id) {
+        return;
+    }
+    let default_dir = eb_webview_dir(account_id).join("Default");
+    if !default_dir.exists() {
+        return;
+    }
+    // Clear Service Worker (`sw?s=push` `$__swbundle__` interceptor), Zstd Shared Dictionary,
+    // V8 Code Cache, and Session Storage while keeping IndexedDB, Local Storage, and Cookies intact
+    // so Messenger E2EE Module Workers never deadlock on subsequent launches and never re-ask for PIN.
+    for subdir in [
+        "Service Worker",
+        "Shared Dictionary",
+        "Code Cache",
+        "Session Storage",
+    ] {
+        let _ = remove_dir_all_retry(&default_dir.join(subdir));
+    }
+}
+
 pub fn ensure_e2ee_migrated(account_id: &str) {
     if !is_valid_account_id(account_id) {
         return;
@@ -182,6 +203,8 @@ pub fn ensure_e2ee_migrated(account_id: &str) {
             let _ = fs::create_dir_all(&eb);
             let _ = fs::write(&marker, b"ok");
         }
+    } else {
+        clean_ephemeral_worker_caches(account_id);
     }
 }
 
