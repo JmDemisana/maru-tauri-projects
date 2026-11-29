@@ -158,17 +158,15 @@
       const mountedFeedTargets = new WeakSet();
       window.IntersectionObserver = function BetterFbIntersectionObserver(callback, options) {
         if (typeof callback !== 'function') return new NativeIO(callback, options);
-        const onHome = isHomeFeedPage();
         const isViewportObserver =
-          onHome &&
-          (!options?.root || options.root === document || options.root === document.documentElement);
+          !options?.root || options.root === document || options.root === document.documentElement;
 
         let nativeObserver = null;
         let sentinelObserver = null;
         const wrappedCallback = function (entries, observer) {
           const reportedObserver =
             sentinelObserver && observer === sentinelObserver && nativeObserver ? nativeObserver : observer;
-          if (!booted || !watchedFeedEl || !isHomeFeedPage()) {
+          if (!booted || !watchedFeedEl || !isViewportObserver || !isHomeFeedPage()) {
             return callback.call(reportedObserver, entries, reportedObserver);
           }
           const filtered = [];
@@ -229,7 +227,7 @@
 
           nativeObserver.observe = function (target) {
             const cols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
-            if (cols > 1 && isFeedTailSentinel(target)) {
+            if (cols > 1 && isHomeFeedPage() && isFeedTailSentinel(target)) {
               if (!sentinelObserver || sentinelCols !== cols) {
                 sentinelObserver?.disconnect();
                 sentinelCols = cols;
@@ -908,6 +906,18 @@
     );
   }
 
+  function isSinglePostOrPhotoPage(auth) {
+    if (auth ?? isAuthScreen()) return false;
+    const p = location.pathname;
+    return (
+      p.startsWith('/photo') ||
+      p.includes('/photos/') ||
+      p.includes('/posts/') ||
+      p.startsWith('/permalink.php') ||
+      p.includes('/videos/')
+    );
+  }
+
   function currentRouteKey(auth = isAuthScreen()) {
     if (auth) return 'auth';
     const p = location.pathname;
@@ -992,6 +1002,13 @@
     }
   }
 
+  function hasVisibleModal() {
+    for (const dlg of document.querySelectorAll(MODAL)) {
+      if (dlg.getClientRects().length > 0) return true;
+    }
+    return false;
+  }
+
   function syncDataAttributes(auth = isAuthScreen()) {
     const root = document.documentElement;
     if (!root) return;
@@ -1006,6 +1023,7 @@
       'data-bf-viewer',
       !auth && (isImmersiveViewer() || location.pathname.startsWith('/reel/')) ? '1' : '0'
     );
+    root.setAttribute('data-bf-modal', !auth && hasVisibleModal() ? '1' : '0');
     root.setAttribute('data-bf-cols', String(cols));
     root.setAttribute('data-bf-ads', cfg.blockAds ? '1' : '0');
     root.setAttribute('data-bf-suggested', cfg.hideSuggested ? '1' : '0');
@@ -1019,11 +1037,25 @@
     const style = document.createElement('style');
     style.id = 'bf-content-style';
     style.textContent = `
-      /* Remove unnecessary inner, horizontal, and full-screen viewport scrollbars while keeping scrolling functional */
+      /* Prevent nested html/body scrollbars: overflow-x: clip keeps body non-scrollable so only html scrolls */
       html[data-bf-shell="1"],
       html[data-bf-shell="1"] body {
-        overflow-x: hidden !important;
+        overflow-x: clip !important;
       }
+      html[data-bf-shell="1"]:not([data-bf-messenger="1"]):not([data-bf-viewer="1"]):not([data-bf-modal="1"]) [data-bf-main-anc="1"],
+      html[data-bf-home="1"]:not([data-bf-modal="1"]) [role="main"],
+      html[data-bf-home="1"]:not([data-bf-modal="1"]) [data-bf-feed-anc="1"],
+      html[data-bf-home="1"]:not([data-bf-modal="1"]) [data-bf-feed-list="1"] {
+        overflow-x: clip !important;
+        overflow-y: visible !important;
+        max-height: none !important;
+      }
+      html[data-bf-home="1"] [data-bf-feed-anc="1"],
+      html[data-bf-home="1"] [data-bf-feed-list="1"],
+      html[data-bf-home="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] > * {
+        min-width: 0 !important;
+      }
+
       html::-webkit-scrollbar { width: 6px; height: 0px; }
       html::-webkit-scrollbar:horizontal { height: 0px !important; display: none !important; }
       html::-webkit-scrollbar-track { background: transparent; }
@@ -1042,6 +1074,14 @@
         overflow: hidden !important;
         scrollbar-width: none !important;
       }
+      html[data-bf-messenger="1"] [role="main"],
+      html[data-bf-messenger="1"] [role="navigation"],
+      html[data-bf-messenger="1"] [role="grid"],
+      html[data-bf-messenger="1"] [role="list"],
+      html[data-bf-shell="1"] [role="dialog"],
+      html[data-bf-shell="1"] [aria-modal="true"] {
+        overscroll-behavior: contain;
+      }
       html[data-bf-viewer="1"],
       html[data-bf-viewer="1"] body {
         scrollbar-width: none !important;
@@ -1058,6 +1098,7 @@
       html[data-bf-shell="1"] body,
       html[data-bf-shell="1"] [id^="mount_"],
       html[data-bf-shell="1"] [data-bf-header-root="1"],
+      html[data-bf-shell="1"] [role="main"],
       html[data-bf-shell="1"] .__fb-dark-mode,
       html[data-bf-shell="1"] .__fb-light-mode {
         --header-height: 0px !important;
@@ -1245,6 +1286,83 @@
       html[data-bf-home="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] > * {
         box-sizing: border-box !important;
         margin: 0 !important;
+      }
+
+      /* Notifications & Wide Single-Post / Photo Pages (Flatten Nested Scroll) */
+      html[data-bf-notifs="1"] [data-bf-notif-card="1"] {
+        width: 100% !important;
+        max-width: min(880px, calc(100% - 32px)) !important;
+        margin-inline: auto !important;
+        height: auto !important;
+        max-height: none !important;
+        overflow-y: visible !important;
+        overflow-x: clip !important;
+      }
+      html[data-bf-notifs="1"] [data-bf-notif-scroll="1"] {
+        height: auto !important;
+        max-height: none !important;
+        overflow-y: visible !important;
+        overflow-x: clip !important;
+      }
+      html[data-bf-shell="1"]:not([data-bf-modal="1"]) [data-bf-wide-anc="1"] {
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        height: auto !important;
+        max-height: none !important;
+        overflow-x: clip !important;
+        overflow-y: visible !important;
+      }
+      html[data-bf-shell="1"] [data-bf-wide-split="1"] {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1.35fr) minmax(340px, 440px) !important;
+        gap: 20px !important;
+        align-items: start !important;
+        width: 100% !important;
+        max-width: min(1400px, calc(100% - 32px)) !important;
+        margin: 16px auto !important;
+        box-sizing: border-box !important;
+      }
+      html[data-bf-shell="1"] [data-bf-wide-media="1"] {
+        grid-column: 1 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        position: sticky !important;
+        top: 16px !important;
+      }
+      html[data-bf-shell="1"] [data-bf-wide-comments="1"] {
+        grid-column: 2 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+        height: auto !important;
+        max-height: none !important;
+        overflow-y: visible !important;
+      }
+      html[data-bf-shell="1"] [data-bf-wide-side="1"] {
+        grid-column: 1 / -1 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+      }
+      html[data-bf-shell="1"] [data-bf-wide-hero-wrap="1"] {
+        width: 100% !important;
+        max-width: 100% !important;
+        height: auto !important;
+      }
+      html[data-bf-shell="1"] img[data-bf-wide-hero-img="1"] {
+        max-width: 100% !important;
+        max-height: calc(100vh - 36px) !important;
+        width: auto !important;
+        height: auto !important;
+        object-fit: contain !important;
+        margin-inline: auto !important;
+        display: block !important;
+      }
+      html[data-bf-shell="1"] video[data-bf-wide-hero-img="1"] {
+        max-width: 100% !important;
+        max-height: calc(100vh - 36px) !important;
       }
 
       /* Keep the account control independent of Facebook's sign-in layout. */
@@ -1436,10 +1554,11 @@
     if (auth) return;
 
     // Always force --header-height: 0px directly on ancestors of [role="main"] & [role="navigation"]
+    const mainEl = document.querySelector('[role="main"]');
     const targets = [
       document.documentElement,
       document.body,
-      document.querySelector('[role="main"]'),
+      mainEl,
       document.querySelector('[role="navigation"]'),
     ];
     for (const start of targets) {
@@ -1451,7 +1570,34 @@
       }
     }
 
-    if (!isMessengerPage(auth)) return;
+    const mainAncs = new Set();
+    if (mainEl && !isMessengerPage(auth)) {
+      let cur = mainEl.parentElement;
+      let guard = 0;
+      while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && guard++ < 14) {
+        if (!cur.matches(`${MODAL}, [role="navigation"]`)) {
+          mainAncs.add(cur);
+        }
+        cur = cur.parentElement;
+      }
+    }
+    document.querySelectorAll('[data-bf-main-anc]').forEach((el) => {
+      if (!mainAncs.has(el)) el.removeAttribute('data-bf-main-anc');
+    });
+    for (const el of mainAncs) {
+      if (!el.hasAttribute('data-bf-main-anc')) el.setAttribute('data-bf-main-anc', '1');
+    }
+
+    if (!isMessengerPage(auth)) {
+      document
+        .querySelectorAll('[data-bf-edge-frame], [data-bf-edge-structure], [data-bf-edge-divider]')
+        .forEach((el) => {
+          el.removeAttribute('data-bf-edge-frame');
+          el.removeAttribute('data-bf-edge-structure');
+          el.removeAttribute('data-bf-edge-divider');
+        });
+      return;
+    }
 
     // Messenger Edge-to-Edge: strip floating island margins/radius on outer full-height split panes
     // while strictly skipping scrollable containers and [role="dialog"] / modal ancestors.
@@ -1572,6 +1718,7 @@
   let backfillLastAt = 0;
   let backfillLastRenderedPosts = 0;
   let backfillColumnBottom = 0;
+  let backfillLastUserScrollY = 0;
   let backfillTimer = 0;
   const MASONRY_SIDE_PADDING = 16;
   const feedWidthObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncStoryWidth) : null;
@@ -1590,6 +1737,10 @@
     'scroll',
     () => {
       if (watchedFeedEl?.hasAttribute('data-bf-masonry') && isHomeFeedPage()) {
+        if (Math.abs(window.scrollY - backfillLastUserScrollY) > 180) {
+          backfillLastUserScrollY = window.scrollY;
+          backfillCount = 0;
+        }
         const effCols = watchedFeedEl._bfLastEffCols || Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
         if (watchedFeedEl.getBoundingClientRect().top + backfillColumnBottom < window.innerHeight + getMasonryPreloadPx(effCols)) {
           scheduleFeedBackfill();
@@ -1917,7 +2068,7 @@
     if (scrollAnchor && scrollAnchor._bfY != null) {
       const drift = scrollAnchor._bfY - prevAnchorY;
       if (drift !== 0 && Math.abs(drift) < 3000) {
-        window.scrollBy(0, drift);
+        window.scrollBy({ left: 0, top: drift, behavior: 'instant' });
       }
     }
 
@@ -2110,11 +2261,11 @@
 
   function isStoriesOrComposerNode(el) {
     if (!el || el.nodeType !== 1) return false;
-    if (storyAnchor(el)) {
+    if (storyAnchor(el) || el.matches(COMPOSER_CARD) || el.querySelector(COMPOSER_CARD)) {
       return true;
     }
     const txt = (el.textContent || '').slice(0, 220);
-    if (txt.includes('Create story') || txt.includes("What's on your mind")) {
+    if (txt.includes('Create story') || /What['’]s on your mind/i.test(txt)) {
       if (el.querySelectorAll('[data-ad-rendering-role="profile_name"]').length === 0) {
         return true;
       }
@@ -3003,6 +3154,206 @@
     }
   }
 
+  function clearNotifLayoutTags() {
+    document
+      .querySelectorAll('[data-bf-notif-card], [data-bf-notif-scroll]')
+      .forEach((el) => {
+        el.removeAttribute('data-bf-notif-card');
+        el.removeAttribute('data-bf-notif-scroll');
+      });
+  }
+
+  function clearSplitWideTags() {
+    document
+      .querySelectorAll(
+        '[data-bf-wide-anc], [data-bf-wide-split], [data-bf-wide-media], [data-bf-wide-comments], [data-bf-wide-side], [data-bf-wide-hero-wrap], [data-bf-wide-hero-img]'
+      )
+      .forEach((el) => {
+        el.removeAttribute('data-bf-wide-anc');
+        el.removeAttribute('data-bf-wide-split');
+        el.removeAttribute('data-bf-wide-media');
+        el.removeAttribute('data-bf-wide-comments');
+        el.removeAttribute('data-bf-wide-side');
+        el.removeAttribute('data-bf-wide-hero-wrap');
+        el.removeAttribute('data-bf-wide-hero-img');
+      });
+  }
+
+  function clearWideScreenTags() {
+    clearNotifLayoutTags();
+    clearSplitWideTags();
+  }
+
+  function syncWideScreenLayout(auth = isAuthScreen()) {
+    const vw = window.innerWidth || 0;
+    const main = document.querySelector('[role="main"]');
+    if (auth || !main || vw < 920) {
+      clearWideScreenTags();
+      return;
+    }
+
+    if (isNotificationsPage(auth)) {
+      clearSplitWideTags();
+      const cards = new Set();
+      const scrollers = new Set();
+      for (const h of main.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+        if (normalizeNotifText(h.textContent) !== 'Notifications') continue;
+        let cur = h.parentElement;
+        let guard = 0;
+        while (cur && cur !== main && guard++ < 10) {
+          const r = cur.getBoundingClientRect();
+          if (r.width >= 420 && r.width <= 960) {
+            cards.add(cur);
+          }
+          cur = cur.parentElement;
+        }
+        break;
+      }
+      for (const el of main.querySelectorAll('div')) {
+        if (el.matches(`${MODAL}, [role="menu"], [role="listbox"], [role="tablist"]`) || el.closest(`${MODAL}, [role="menu"], [role="listbox"]`)) {
+          continue;
+        }
+        try {
+          const cs = getComputedStyle(el);
+          if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') {
+            scrollers.add(el);
+          }
+        } catch {}
+      }
+      document.querySelectorAll('[data-bf-notif-card]').forEach((el) => {
+        if (!cards.has(el)) el.removeAttribute('data-bf-notif-card');
+      });
+      document.querySelectorAll('[data-bf-notif-scroll]').forEach((el) => {
+        if (!scrollers.has(el)) el.removeAttribute('data-bf-notif-scroll');
+      });
+      for (const el of cards) {
+        if (!el.hasAttribute('data-bf-notif-card')) el.setAttribute('data-bf-notif-card', '1');
+      }
+      for (const el of scrollers) {
+        if (!el.hasAttribute('data-bf-notif-scroll')) el.setAttribute('data-bf-notif-scroll', '1');
+      }
+      return;
+    }
+
+    clearNotifLayoutTags();
+
+    if (!isSinglePostOrPhotoPage(auth)) {
+      clearSplitWideTags();
+      return;
+    }
+
+    // If Facebook already opened a wide theater dialog, don't alter [role="main"] behind it.
+    for (const dlg of document.querySelectorAll(MODAL)) {
+      const dr = dlg.getBoundingClientRect();
+      if (dr.width >= 860 && dr.height >= 400 && dlg.querySelector('img, video')) {
+        clearSplitWideTags();
+        return;
+      }
+    }
+
+    let mediaEl = null;
+    let bestArea = 0;
+    for (const candidate of main.querySelectorAll('img[src], video')) {
+      if (candidate.closest('[data-ad-rendering-role="profile_name"], form, [role="dialog"], [role="navigation"]')) continue;
+      const r = candidate.getBoundingClientRect();
+      if (r.width < 220 || r.height < 160) continue;
+      const area = r.width * r.height;
+      if (area > bestArea) {
+        bestArea = area;
+        mediaEl = candidate;
+      }
+    }
+
+    const commentsEl =
+      main.querySelector('[aria-label*="Write a comment" i], [aria-label*="Leave a comment" i], [aria-label*="Reply" i]') ||
+      main.querySelector('[contenteditable="true"][role="textbox"], form') ||
+      null;
+
+    if (!mediaEl || !commentsEl) {
+      clearSplitWideTags();
+      return;
+    }
+
+    const lca = lowestCommonAncestor([mediaEl, commentsEl], main);
+    if (!lca || lca === main) {
+      clearSplitWideTags();
+      return;
+    }
+
+    let mediaBranch = null;
+    let commentsBranch = null;
+    for (const ch of lca.children) {
+      if (ch.contains(mediaEl)) mediaBranch = ch;
+      if (ch.contains(commentsEl)) commentsBranch = ch;
+    }
+    if (!mediaBranch || !commentsBranch || mediaBranch === commentsBranch) {
+      clearSplitWideTags();
+      return;
+    }
+
+    const mr = mediaBranch.getBoundingClientRect();
+    const cr = commentsBranch.getBoundingClientRect();
+    // Already side-by-side naturally
+    if (!lca.hasAttribute('data-bf-wide-split') && Math.abs(mr.top - cr.top) < 80 && mr.right <= cr.left + 24) {
+      clearSplitWideTags();
+      return;
+    }
+
+    const ancs = new Set();
+    for (let anc = lca; anc && anc !== document.body; anc = anc.parentElement) {
+      ancs.add(anc);
+      if (anc === main) break;
+    }
+    const sides = new Set();
+    for (const ch of lca.children) {
+      if (ch !== mediaBranch && ch !== commentsBranch) sides.add(ch);
+    }
+    const heroWraps = new Set();
+    if (mediaEl.tagName === 'IMG') {
+      for (let w = mediaEl.parentElement; w && w !== mediaBranch; w = w.parentElement) {
+        if (!w.querySelector('[data-ad-rendering-role="profile_name"]')) {
+          heroWraps.add(w);
+        }
+      }
+    }
+
+    document.querySelectorAll('[data-bf-wide-anc]').forEach((el) => {
+      if (!ancs.has(el)) el.removeAttribute('data-bf-wide-anc');
+    });
+    document.querySelectorAll('[data-bf-wide-split]').forEach((el) => {
+      if (el !== lca) el.removeAttribute('data-bf-wide-split');
+    });
+    document.querySelectorAll('[data-bf-wide-media]').forEach((el) => {
+      if (el !== mediaBranch) el.removeAttribute('data-bf-wide-media');
+    });
+    document.querySelectorAll('[data-bf-wide-comments]').forEach((el) => {
+      if (el !== commentsBranch) el.removeAttribute('data-bf-wide-comments');
+    });
+    document.querySelectorAll('[data-bf-wide-side]').forEach((el) => {
+      if (!sides.has(el)) el.removeAttribute('data-bf-wide-side');
+    });
+    document.querySelectorAll('[data-bf-wide-hero-wrap]').forEach((el) => {
+      if (!heroWraps.has(el)) el.removeAttribute('data-bf-wide-hero-wrap');
+    });
+    document.querySelectorAll('[data-bf-wide-hero-img]').forEach((el) => {
+      if (el !== mediaEl) el.removeAttribute('data-bf-wide-hero-img');
+    });
+
+    for (const el of ancs) {
+      if (!el.hasAttribute('data-bf-wide-anc')) el.setAttribute('data-bf-wide-anc', '1');
+    }
+    if (!lca.hasAttribute('data-bf-wide-split')) lca.setAttribute('data-bf-wide-split', '1');
+    if (!mediaBranch.hasAttribute('data-bf-wide-media')) mediaBranch.setAttribute('data-bf-wide-media', '1');
+    if (!commentsBranch.hasAttribute('data-bf-wide-comments')) commentsBranch.setAttribute('data-bf-wide-comments', '1');
+    for (const el of sides) {
+      if (!el.hasAttribute('data-bf-wide-side')) el.setAttribute('data-bf-wide-side', '1');
+    }
+    for (const el of heroWraps) {
+      if (!el.hasAttribute('data-bf-wide-hero-wrap')) el.setAttribute('data-bf-wide-hero-wrap', '1');
+    }
+    if (!mediaEl.hasAttribute('data-bf-wide-hero-img')) mediaEl.setAttribute('data-bf-wide-hero-img', '1');
+  }
+
   let scanTimer = 0;
   let lastUrl = '';
   let lastAuth = null;
@@ -3035,6 +3386,7 @@
     lastUrl = location.href;
     injectStyles();
     if (routeChanged || !document.documentElement.hasAttribute('data-bf-shell')) syncDataAttributes(auth);
+    else document.documentElement.setAttribute('data-bf-modal', !auth && hasVisibleModal() ? '1' : '0');
     syncMastheadBanner(auth);
     syncViewerCloseOverlay();
     syncAuthPersonalization(auth);
@@ -3073,6 +3425,7 @@
     try {
       syncNotificationFilter(auth);
       syncDockedNotifsRail(auth);
+      syncWideScreenLayout(auth);
     } catch {}
 
     // Track structural replacements around the feed or page; use subtree only until initial feed mounts.
@@ -3138,9 +3491,14 @@
       scheduleScan();
     }
     const curAuth = lastAuth ?? isAuthScreen();
+    const modalFlag = !curAuth && hasVisibleModal() ? '1' : '0';
+    if (document.documentElement.getAttribute('data-bf-modal') !== modalFlag) {
+      document.documentElement.setAttribute('data-bf-modal', modalFlag);
+    }
     syncE2eeStuckHelper(curAuth);
     try {
       syncDockedNotifsRail(curAuth);
+      syncWideScreenLayout(curAuth);
     } catch {}
     if (++tick % 3 === 0) {
       const auth = isAuthScreen();

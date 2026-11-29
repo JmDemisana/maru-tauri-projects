@@ -125,10 +125,15 @@
     /* Primary Meta Destination Rows */
     .tab-list {
       flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scrollbar-width: none;
       display: flex;
       flex-direction: column;
       gap: 2px;
     }
+    .tab-list::-webkit-scrollbar { display: none; }
 
     .tab-btn {
       position: relative;
@@ -297,6 +302,7 @@
       height: 100%;
       overflow-y: auto;
       overflow-x: hidden;
+      overscroll-behavior: contain;
       display: none;
       background: var(--bg-canvas);
       padding: 28px 32px 48px;
@@ -1423,6 +1429,10 @@
           e.preventDefault();
           if (menuOpen) setMenuOpen(false);
           else window.__shellOpenSettings();
+        }
+        if (e.key === 'F11' && !e.repeat) {
+          e.preventDefault();
+          invoke('toggle_main_fullscreen')?.catch(() => {});
         }
         if (e.key === 'Escape' && menuOpen) setMenuOpen(false);
         if (e.altKey && e.key === 'ArrowLeft') invoke('fb_history_action', { action: 'back' });

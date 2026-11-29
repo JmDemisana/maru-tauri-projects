@@ -1544,9 +1544,8 @@ pub fn run() {
                         }
                         set_fb_suspended(&app_for_events, true);
                     } else {
-                        QUITTING.store(true, Ordering::SeqCst);
-                        release_single_instance();
-                        close_webviews(&app_for_events);
+                        api.prevent_close();
+                        quit_app(app_for_events.clone());
                     }
                 }
                 WindowEvent::Resized(_) => {
