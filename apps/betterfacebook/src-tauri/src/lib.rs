@@ -586,9 +586,19 @@ fn restart_into_profile(app: &AppHandle, wipe_profile_id: Option<&str>) -> Resul
 }
 
 fn restart_messenger(app: &AppHandle) {
-    if let Err(error) = restart_app(app, &["--messenger"]) {
-        eprintln!("Could not restart Messenger: {error}");
-    }
+    let app = app.clone();
+    // The sidebar command can run within WebView2's message callback. Queue the shutdown
+    // so the command can return before we close its controller.
+    std::thread::spawn(move || {
+        let restart_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !QUITTING.load(Ordering::SeqCst) {
+                if let Err(error) = restart_app(&restart_handle, &["--messenger"]) {
+                    eprintln!("Could not restart Messenger: {error}");
+                }
+            }
+        });
+    });
 }
 
 fn save_and_restart(
@@ -670,6 +680,24 @@ fn navigate_fb(app: AppHandle, url: String) -> Result<(), String> {
     }
     close_overlay(&app);
     if let Some(fb) = app.get_webview("fb") {
+        let opening_messenger_inbox = parsed.scheme() == "https"
+            && parsed.host_str().is_some_and(is_facebook_web_host)
+            && matches!(parsed.path(), "/messages" | "/messages/")
+            && parsed.query().is_none()
+            && parsed.fragment().is_none();
+        if opening_messenger_inbox
+            && !IS_AUTH_SCREEN.load(Ordering::Relaxed)
+            && fb.url().is_ok_and(|current| {
+                current.host_str().is_some_and(is_facebook_web_host)
+                    && current.path() != "/messages"
+                    && !current.path().starts_with("/messages/")
+            })
+        {
+            // Loading a new inbox document inside Home's WebView2 process can leave the E2EE
+            // worker unable to fetch private histories. Start the inbox in a new process.
+            restart_messenger(&app);
+            return Ok(());
+        }
         if let Some(target_host) = parsed.host_str().map(str::to_string) {
             if is_facebook_web_host(&target_host) {
                 // Pin every in-app navigation to the configured Facebook origin. WebView2 keeps
