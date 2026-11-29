@@ -44,6 +44,7 @@ const TRACKING_PARAMS: &[&str] = &[
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static IS_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+static FB_REOPENING: AtomicBool = AtomicBool::new(false);
 static IS_AUTH_SCREEN: AtomicBool = AtomicBool::new(false);
 static IS_LIGHT: AtomicBool = AtomicBool::new(false);
 static WEBVIEW_BROWSER_PID: AtomicU32 = AtomicU32::new(0);
@@ -225,6 +226,7 @@ fn relayout_webviews(app: &AppHandle) {
     let scale = win.scale_factor().unwrap_or(1.0);
     let sidebar_phys = ((SIDEBAR_WIDTH_LOGICAL * scale).round() as u32).min(phys.width);
     let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
+    let reopening = FB_REOPENING.load(Ordering::SeqCst);
     let auth_screen = IS_AUTH_SCREEN.load(Ordering::SeqCst);
     let bounds = |left, width| Rect {
         position: PhysicalPosition::new(left as i32, 0).into(),
@@ -232,10 +234,10 @@ fn relayout_webviews(app: &AppHandle) {
     };
 
     if let Some(shell) = app.get_webview("shell") {
-        if auth_screen && !overlay_open {
+        if auth_screen && !overlay_open && !reopening {
             let _ = shell.hide();
         } else {
-            let width = if overlay_open {
+            let width = if overlay_open || reopening {
                 phys.width
             } else {
                 sidebar_phys
@@ -247,7 +249,7 @@ fn relayout_webviews(app: &AppHandle) {
 
     if let Some(fb) = app.get_webview("fb") {
         let _ = fb.show();
-        if overlay_open {
+        if overlay_open || reopening {
             // Park off-screen while keeping WebView2 visible so Messenger E2EE workers never throttle.
             let width = phys.width.saturating_sub(sidebar_phys).max(320);
             let _ = fb.set_bounds(bounds(phys.width, width));
@@ -259,24 +261,32 @@ fn relayout_webviews(app: &AppHandle) {
 }
 
 #[cfg(target_os = "windows")]
-fn wait_for_previous_pid(pid: u32) {
-    use windows::Win32::Foundation::CloseHandle;
+fn wait_for_previous_pid(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
     };
-    unsafe {
-        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            // WebView2 needs time to flush IndexedDB/LevelDB (Messenger E2EE state) on exit.
-            let _ = WaitForSingleObject(handle, 15000);
-            let _ = CloseHandle(handle);
+    let exited = unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(handle) => {
+                // WebView2 needs time to flush IndexedDB/LevelDB (Messenger E2EE state) on exit.
+                let result = WaitForSingleObject(handle, 15000);
+                let _ = CloseHandle(handle);
+                result == WAIT_OBJECT_0
+            }
+            Err(error) => {
+                error.code() == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0)
+            }
         }
-    }
+    };
     std::thread::sleep(std::time::Duration::from_millis(180));
+    exited
 }
 
 #[cfg(not(target_os = "windows"))]
-fn wait_for_previous_pid(_pid: u32) {
+fn wait_for_previous_pid(_pid: u32) -> bool {
     std::thread::sleep(std::time::Duration::from_millis(400));
+    true
 }
 
 #[cfg(target_os = "windows")]
@@ -364,13 +374,14 @@ fn trim_process_working_set() {}
 
 #[cfg(target_os = "windows")]
 fn configure_webview2_native_ux(webview: &Webview) {
-    let _ = webview.with_webview(|wv| unsafe {
+    let track_browser = webview.label() == "fb";
+    let _ = webview.with_webview(move |wv| unsafe {
         let controller = wv.controller();
         let Ok(core) = controller.CoreWebView2() else {
             return;
         };
         let mut pid = 0u32;
-        if core.BrowserProcessId(&mut pid).is_ok() && pid != 0 {
+        if track_browser && core.BrowserProcessId(&mut pid).is_ok() && pid != 0 {
             WEBVIEW_BROWSER_PID.store(pid, Ordering::Relaxed);
         }
         if let Ok(settings) = core.Settings() {
@@ -586,18 +597,102 @@ fn restart_into_profile(app: &AppHandle, wipe_profile_id: Option<&str>) -> Resul
 }
 
 fn restart_messenger(app: &AppHandle) {
+    reopen_messenger(app, None);
+}
+
+fn finish_fb_reopen(app: &AppHandle, pending: &AtomicBool) {
+    if !pending.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    FB_REOPENING.store(false, Ordering::SeqCst);
+    if let Some(shell) = app.get_webview("shell") {
+        let _ = shell.eval("window.__shellSetContentLoading?.(false);");
+    }
+    relayout_webviews(app);
+}
+
+fn reopen_messenger(app: &AppHandle, mut thread: Option<Url>) {
+    if QUITTING.load(Ordering::SeqCst) || FB_REOPENING.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let app = app.clone();
-    // The sidebar command can run within WebView2's message callback. Queue the shutdown
-    // so the command can return before we close its controller.
+    let pending = Arc::new(AtomicBool::new(true));
     std::thread::spawn(move || {
-        let restart_handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if !QUITTING.load(Ordering::SeqCst) {
-                if let Err(error) = restart_app(&restart_handle, &["--messenger"]) {
-                    eprintln!("Could not restart Messenger: {error}");
-                }
+        let start_url = fb_origin_url(&current_settings(&app), "/messages/");
+        let result = (|| -> Result<(), String> {
+            let (closed_tx, closed_rx) = std::sync::mpsc::sync_channel(1);
+            let app_for_close = app.clone();
+            app.run_on_main_thread(move || {
+                let result = (|| {
+                    if QUITTING.load(Ordering::SeqCst) {
+                        return Err("BetterFacebook is closing".to_owned());
+                    }
+                    let fb = app_for_close
+                        .get_webview("fb")
+                        .ok_or("Facebook view is unavailable")?;
+                    if let Some(shell) = app_for_close.get_webview("shell") {
+                        let _ = shell.eval("window.__shellSetContentLoading?.(true);");
+                    }
+                    relayout_webviews(&app_for_close);
+                    let pid = WEBVIEW_BROWSER_PID.load(Ordering::Relaxed);
+                    fb.close().map_err(|e| e.to_string())?;
+                    Ok(pid)
+                })();
+                let _ = closed_tx.send(result);
+            })
+            .map_err(|e| e.to_string())?;
+            let pid = closed_rx
+                .recv_timeout(Duration::from_secs(8))
+                .map_err(|e| e.to_string())??;
+            if cfg!(target_os = "windows") && (pid == 0 || !wait_for_previous_pid(pid)) {
+                return Err("Facebook browser did not release its profile".to_owned());
             }
-        });
+            if QUITTING.load(Ordering::SeqCst) {
+                return Err("BetterFacebook is closing".to_owned());
+            }
+            let window = app
+                .get_window("main")
+                .ok_or("Facebook window is unavailable")?;
+            let start_url = Url::parse(&start_url).map_err(|e| e.to_string())?;
+            if let Some(ref mut target) = thread {
+                let _ = target.set_host(start_url.host_str());
+            }
+            // Creating a WebView on the event thread can deadlock on Windows.
+            add_facebook_webview(
+                &app,
+                &window,
+                start_url,
+                thread.clone(),
+                Some(pending.clone()),
+            )
+            .map_err(|e| e.to_string())
+        })();
+
+        if let Err(error) = result {
+            let app_for_fallback = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if QUITTING.load(Ordering::SeqCst) {
+                    return;
+                }
+                eprintln!("Could not recreate Messenger in the current window: {error}");
+                let restart = match thread.as_ref() {
+                    Some(target) => {
+                        restart_app(&app_for_fallback, &["--messenger-thread", target.as_str()])
+                    }
+                    None => restart_app(&app_for_fallback, &["--messenger"]),
+                };
+                if let Err(restart_error) = restart {
+                    eprintln!("Could not restart Messenger: {restart_error}");
+                    finish_fb_reopen(&app_for_fallback, &pending);
+                }
+            });
+            return;
+        }
+
+        // Show the new browser even if a failed network load never sends PageLoad::Finished.
+        std::thread::sleep(Duration::from_secs(12));
+        let app_for_ready = app.clone();
+        let _ = app.run_on_main_thread(move || finish_fb_reopen(&app_for_ready, &pending));
     });
 }
 
@@ -676,6 +771,9 @@ fn navigate_fb(app: AppHandle, url: String) -> Result<(), String> {
     let mut parsed = Url::parse(&url).map_err(|e| e.to_string())?;
     if !is_allowed_in_app_url(&parsed) {
         open_in_default_browser(&app, &parsed);
+        return Ok(());
+    }
+    if FB_REOPENING.load(Ordering::Relaxed) {
         return Ok(());
     }
     close_overlay(&app);
@@ -1000,6 +1098,160 @@ fn quit_app(app: AppHandle) {
     });
 }
 
+fn add_facebook_webview(
+    app: &AppHandle,
+    window: &tauri::Window,
+    start_url: Url,
+    startup_thread: Option<Url>,
+    reopening: Option<Arc<AtomicBool>>,
+) -> tauri::Result<()> {
+    let initial_settings = current_settings(app);
+    let app_for_nav = app.clone();
+    let app_for_new_win = app.clone();
+    let app_for_load = app.clone();
+    let startup_thread_for_nav = startup_thread.clone();
+    let startup_thread_deadline = Instant::now() + Duration::from_secs(24);
+    let allow_thread_fallback = AtomicBool::new(true);
+    let fallback_navigation = Arc::new(AtomicBool::new(false));
+    let fallback_for_load = fallback_navigation.clone();
+    let reopening_for_load = reopening.clone();
+
+    let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
+        .data_directory(profile_webview_dir(&initial_settings.active_account_id))
+        .background_color(Color(24, 25, 26, 255))
+        .initialization_script(build_inject_bundle(
+            &initial_settings,
+            startup_thread.as_ref(),
+        ))
+        .on_navigation(move |target| {
+            // Handle Facebook's explicit external-link redirects at the top level.
+            if is_external_redirect_shim(target) {
+                open_in_default_browser(&app_for_nav, target);
+                return false;
+            }
+            if !is_encrypted_messenger_thread(target) {
+                return true;
+            }
+            let same_startup_thread = startup_thread_for_nav.as_ref().is_some_and(|startup| {
+                startup.path().trim_end_matches('/') == target.path().trim_end_matches('/')
+                    && startup.query() == target.query()
+            });
+            if same_startup_thread {
+                if fallback_navigation.load(Ordering::Relaxed) {
+                    return true;
+                }
+                if target.fragment() == Some(NATIVE_MESSENGER_THREAD_FRAGMENT)
+                    && allow_thread_fallback.swap(false, Ordering::Relaxed)
+                {
+                    fallback_navigation.store(true, Ordering::Relaxed);
+                    return true;
+                }
+            }
+
+            // A full document load discards the working Messenger session. Leave SPA
+            // thread changes alone. Queue the restart from outside NavigationStarting so
+            // WebView2 cancels this request before we close its controller.
+            let app = app_for_nav.clone();
+            let thread = target.clone();
+            std::thread::spawn(move || {
+                let app_for_restart = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if QUITTING.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    // During startup, a partially hydrated link can request a plain page
+                    // load. Let the inbox keep trying until its single marked fallback.
+                    if same_startup_thread
+                        && Instant::now() < startup_thread_deadline
+                        && app_for_restart
+                            .get_webview("fb")
+                            .and_then(|view| view.url().ok())
+                            .is_some_and(|current| {
+                                current.path().trim_end_matches('/') == "/messages"
+                            })
+                    {
+                        return;
+                    }
+                    reopen_messenger(&app_for_restart, Some(thread));
+                });
+            });
+            false
+        })
+        .on_new_window(move |target, features| {
+            if target.as_str() != "about:blank" && !is_allowed_in_app_url(&target) {
+                open_in_default_browser(&app_for_new_win, &target);
+                return NewWindowResponse::Deny;
+            }
+            if target.as_str() == "about:blank" || features.size().is_some() {
+                return NewWindowResponse::Allow;
+            }
+            if is_encrypted_messenger_thread(&target) {
+                let _ = navigate_fb(app_for_new_win.clone(), target.to_string());
+                return NewWindowResponse::Deny;
+            }
+            let path_lower = target.path().to_ascii_lowercase();
+            let host_lower = target.host_str().unwrap_or("").to_ascii_lowercase();
+            let is_popup_route = [
+                "call",
+                "rtc",
+                "oauth",
+                "login",
+                "checkpoint",
+                "secure_storage",
+                "e2ee",
+                "consent",
+                "accountscenter",
+                "auth",
+                "recover",
+                "two_step",
+            ]
+            .iter()
+            .any(|kw| path_lower.contains(kw) || host_lower.contains(kw));
+
+            if is_popup_route {
+                return NewWindowResponse::Allow;
+            }
+            let _ = navigate_fb(app_for_new_win.clone(), target.to_string());
+            NewWindowResponse::Deny
+        })
+        .on_page_load(move |webview, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                fallback_for_load.store(false, Ordering::Relaxed);
+                if is_allowed_in_app_url(payload.url()) {
+                    if let Some(ref reopening) = reopening_for_load {
+                        finish_fb_reopen(&app_for_load, reopening);
+                    }
+                }
+            }
+            if payload.event() == PageLoadEvent::Finished && is_allowed_in_app_url(payload.url()) {
+                // Never rewrite `preferred_fb_origin` from the loaded host. WebView2
+                // storage (IndexedDB, where Messenger keeps its E2EE device key) is
+                // per-origin, so one www/web flip made Secure Storage look empty and
+                // re-asked for the PIN. The origin stays pinned in settings instead.
+                let latest = current_settings(&app_for_load);
+                if let Ok(json) = serde_json::to_string(&latest) {
+                    let _ = webview.eval(&format!("window.__bfApplySettings?.({json});"));
+                }
+            }
+        });
+
+    let position: tauri::Position = if reopening.is_some() {
+        PhysicalPosition::new(window.inner_size()?.width as i32, 0).into()
+    } else {
+        LogicalPosition::new(SIDEBAR_WIDTH_LOGICAL, 0.0).into()
+    };
+    let fb_webview = window.add_child(
+        fb_builder,
+        position,
+        LogicalSize::new(INITIAL_WIDTH - SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
+    )?;
+
+    configure_webview2_native_ux(&fb_webview);
+    install_webview2_network_blocker(&fb_webview);
+    relayout_webviews(app);
+    Ok(())
+}
+
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
 
@@ -1050,7 +1302,8 @@ pub fn run() {
     BLOCK_ADS.store(initial_settings.block_ads, Ordering::Relaxed);
     let active_profile_dir = profile_webview_dir(&initial_settings.active_account_id);
     let _ = std::fs::create_dir_all(&active_profile_dir);
-    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &active_profile_dir);
+    // WebView2's environment setting would override both builders' data directories.
+    std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
 
     // Do NOT cap --renderer-process-limit; Messenger E2EE Secure Storage PIN requires dedicated worker/iframe processes!
     if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
@@ -1250,7 +1503,10 @@ pub fn run() {
             // 1. Permanent Native Sidebar & Menu WebView (local index.html)
             let shell_init_json =
                 serde_json::to_string(&initial_settings).unwrap_or_else(|_| "{}".to_string());
+            let shell_data_dir = settings::local_data_dir_early().join("shell");
+            std::fs::create_dir_all(&shell_data_dir)?;
             let shell_builder = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
+                .data_directory(shell_data_dir)
                 .initialization_script(format!(
                     "window.__BF_INITIAL_SETTINGS__ = {shell_init_json};"
                 ));
@@ -1261,148 +1517,14 @@ pub fn run() {
                 LogicalSize::new(SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
             )?;
 
-            // 2. Isolated Facebook Content WebView
-            let start_url = Url::parse(&start_url).expect("valid Facebook URL");
-            let app_for_nav = app.handle().clone();
-            let app_for_new_win = app.handle().clone();
-            let app_for_load = app.handle().clone();
-            let startup_thread_for_nav = startup_thread.clone();
-            let startup_thread_deadline = Instant::now() + Duration::from_secs(24);
-            let allow_thread_fallback = AtomicBool::new(true);
-            let fallback_navigation = Arc::new(AtomicBool::new(false));
-            let fallback_for_load = fallback_navigation.clone();
-
-            let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
-                .background_color(Color(24, 25, 26, 255))
-                .initialization_script(build_inject_bundle(
-                    &initial_settings,
-                    startup_thread.as_ref(),
-                ))
-                .on_navigation(move |target| {
-                    // Handle Facebook's explicit external-link redirects at the top level.
-                    if is_external_redirect_shim(target) {
-                        open_in_default_browser(&app_for_nav, target);
-                        return false;
-                    }
-                    if !is_encrypted_messenger_thread(target) {
-                        return true;
-                    }
-                    let same_startup_thread =
-                        startup_thread_for_nav.as_ref().is_some_and(|startup| {
-                            startup.path().trim_end_matches('/')
-                                == target.path().trim_end_matches('/')
-                                && startup.query() == target.query()
-                        });
-                    if same_startup_thread {
-                        if fallback_navigation.load(Ordering::Relaxed) {
-                            return true;
-                        }
-                        if target.fragment() == Some(NATIVE_MESSENGER_THREAD_FRAGMENT)
-                            && allow_thread_fallback.swap(false, Ordering::Relaxed)
-                        {
-                            fallback_navigation.store(true, Ordering::Relaxed);
-                            return true;
-                        }
-                    }
-
-                    // A full document load discards the working Messenger session. Leave SPA
-                    // thread changes alone. Queue the restart from outside NavigationStarting so
-                    // WebView2 cancels this request before we close its controller.
-                    let app = app_for_nav.clone();
-                    let url = target.as_str().to_owned();
-                    std::thread::spawn(move || {
-                        let app_for_restart = app.clone();
-                        let _ = app.run_on_main_thread(move || {
-                            if QUITTING.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            // During startup, a partially hydrated link can request a plain page
-                            // load. Let the inbox keep trying until its single marked fallback.
-                            if same_startup_thread
-                                && Instant::now() < startup_thread_deadline
-                                && app_for_restart
-                                    .get_webview("fb")
-                                    .and_then(|view| view.url().ok())
-                                    .is_some_and(|current| {
-                                        current.path().trim_end_matches('/') == "/messages"
-                                    })
-                            {
-                                return;
-                            }
-                            if let Err(error) =
-                                restart_app(&app_for_restart, &["--messenger-thread", &url])
-                            {
-                                eprintln!("Could not reopen the encrypted conversation: {error}");
-                            }
-                        });
-                    });
-                    false
-                })
-                .on_new_window(move |target, features| {
-                    if target.as_str() != "about:blank" && !is_allowed_in_app_url(&target) {
-                        open_in_default_browser(&app_for_new_win, &target);
-                        return NewWindowResponse::Deny;
-                    }
-                    if target.as_str() == "about:blank" || features.size().is_some() {
-                        return NewWindowResponse::Allow;
-                    }
-                    if is_encrypted_messenger_thread(&target) {
-                        let _ = navigate_fb(app_for_new_win.clone(), target.to_string());
-                        return NewWindowResponse::Deny;
-                    }
-                    let path_lower = target.path().to_ascii_lowercase();
-                    let host_lower = target.host_str().unwrap_or("").to_ascii_lowercase();
-                    let is_popup_route = [
-                        "call",
-                        "rtc",
-                        "oauth",
-                        "login",
-                        "checkpoint",
-                        "secure_storage",
-                        "e2ee",
-                        "consent",
-                        "accountscenter",
-                        "auth",
-                        "recover",
-                        "two_step",
-                    ]
-                    .iter()
-                    .any(|kw| path_lower.contains(kw) || host_lower.contains(kw));
-
-                    if is_popup_route {
-                        return NewWindowResponse::Allow;
-                    }
-                    let _ = navigate_fb(app_for_new_win.clone(), target.to_string());
-                    NewWindowResponse::Deny
-                })
-                .on_page_load(move |webview, payload| {
-                    if payload.event() == PageLoadEvent::Finished {
-                        fallback_for_load.store(false, Ordering::Relaxed);
-                    }
-                    if payload.event() == PageLoadEvent::Finished
-                        && is_allowed_in_app_url(payload.url())
-                    {
-                        // Never rewrite `preferred_fb_origin` from the loaded host. WebView2
-                        // storage (IndexedDB, where Messenger keeps its E2EE device key) is
-                        // per-origin, so one www/web flip made Secure Storage look empty and
-                        // re-asked for the PIN. The origin stays pinned in settings instead.
-                        let latest = current_settings(&app_for_load);
-                        if let Ok(json) = serde_json::to_string(&latest) {
-                            let _ = webview.eval(&format!("window.__bfApplySettings?.({json});"));
-                        }
-                    }
-                });
-
-            let fb_webview = window.add_child(
-                fb_builder,
-                LogicalPosition::new(SIDEBAR_WIDTH_LOGICAL, 0.0),
-                LogicalSize::new(INITIAL_WIDTH - SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
-            )?;
-
             configure_webview2_native_ux(&shell_webview);
-            configure_webview2_native_ux(&fb_webview);
-            install_webview2_network_blocker(&fb_webview);
-            relayout_webviews(app.handle());
+            add_facebook_webview(
+                app.handle(),
+                &window,
+                Url::parse(&start_url).expect("valid Facebook URL"),
+                startup_thread,
+                None,
+            )?;
 
             if start_minimized {
                 set_fb_suspended(app.handle(), true);

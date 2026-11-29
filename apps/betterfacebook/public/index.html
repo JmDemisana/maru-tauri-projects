@@ -60,6 +60,20 @@
       height: 100%;
     }
 
+    #content-loading {
+      position: fixed;
+      inset: 0 0 0 var(--rail-w);
+      z-index: 20;
+      display: grid;
+      place-items: center;
+      background: var(--bg-canvas);
+      font-size: 17px;
+      font-weight: 600;
+    }
+
+    #content-loading[hidden] { display: none; }
+    body.auth-mode #content-loading { left: 0; }
+
     /* ── Authentic Meta / iPadOS Left Rail (No duplicate logo header) ── */
     #sidebar {
       width: var(--rail-w);
@@ -874,6 +888,8 @@
     </main>
   </div>
 
+  <div id="content-loading" role="status" hidden>Working on it…</div>
+
   <script>
     (() => {
       const invoke = (...args) => window.__TAURI__?.core?.invoke?.(...args);
@@ -886,6 +902,11 @@
       const postError = document.getElementById('post-error');
       const accountsDrawer = document.getElementById('accounts-drawer');
       const profileMeta = new Map();
+
+      window.__shellSetContentLoading = (isLoading) => {
+        document.getElementById('sidebar').inert = isLoading;
+        document.getElementById('content-loading').hidden = !isLoading;
+      };
 
       // Suppress browser right-click context menu on sidebar & Menu UI
       document.addEventListener('contextmenu', (e) => {

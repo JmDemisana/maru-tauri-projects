@@ -1424,7 +1424,8 @@
   let observedMasonryItems = new WeakSet();
   let backfillCount = 0;
   let backfillLastAt = 0;
-  let backfillLastChildren = 0;
+  let backfillLastRenderedPosts = 0;
+  let backfillColumnBottom = 0;
   let backfillTimer = 0;
   const MASONRY_SIDE_PADDING = 16;
   const feedWidthObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncStoryWidth) : null;
@@ -1458,7 +1459,12 @@
   function teardownMasonry(feedEl) {
     if (!feedEl?.hasAttribute('data-bf-masonry')) return;
     stopObservingMasonry();
+    clearTimeout(backfillTimer);
+    backfillTimer = 0;
+    backfillCount = 0;
+    backfillLastRenderedPosts = 0;
     feedEl.removeAttribute('data-bf-masonry');
+    feedEl.removeAttribute('data-bf-masonry-ready');
     feedEl.style.removeProperty('height');
     feedEl._bfTotalH = 0;
     feedEl._bfLastEffCols = 0;
@@ -1530,6 +1536,25 @@
     });
   }
 
+  function scheduleFeedBackfill() {
+    if (backfillCount >= 6 || backfillTimer) return;
+    const elapsed = Date.now() - backfillLastAt;
+    backfillTimer = setTimeout(() => {
+      backfillTimer = 0;
+      const feedEl = watchedFeedEl;
+      if (
+        !feedEl?.isConnected || document.hidden || !isHomeFeedPage() ||
+        !feedEl.hasAttribute('data-bf-masonry') ||
+        feedEl.getBoundingClientRect().top + backfillColumnBottom >= window.innerHeight + 240
+      ) return;
+
+      backfillLastAt = Date.now();
+      backfillCount++;
+      window.dispatchEvent(new Event('scroll'));
+      scheduleFeedBackfill();
+    }, Math.max(60, 700 - elapsed));
+  }
+
   function layoutMasonryFeed() {
     const feedEl = watchedFeedEl;
     if (!feedEl?.isConnected || document.hidden) return;
@@ -1572,7 +1597,8 @@
     for (let i = 0; i < children.length; i++) {
       const ch = children[i];
       if (ch.nodeType !== 1) continue;
-      if (ch.dataset.bfChecked !== 'done') {
+      const needsClassification = pendingPosts.delete(ch) || !hydratingUnits.has(ch);
+      if (ch.dataset.bfChecked !== 'done' && needsClassification) {
         processPostUnit(ch);
       }
       if (isUnitHiddenBySettings(ch)) {
@@ -1608,6 +1634,7 @@
 
     // Pass 2: Single batched DOM height read (zero layout thrashing)
     const heights = new Array(activeItems.length);
+    const skeletons = new Array(activeItems.length);
     const feedTopRect = feedEl.getBoundingClientRect().top;
     const feedDocTop = feedTopRect + window.scrollY;
     const extStories = !cfg.hideStories
@@ -1628,9 +1655,11 @@
       for (let i = 0; i < activeItems.length; i++) {
         const { ch, isFullSpan } = activeItems[i];
         const h = heights[i];
-        if (isFullSpan || ch._bfY == null || isPureSkeletonUnit(ch, h)) continue;
+        if (isFullSpan || ch._bfY == null || h < 12) continue;
         const itemTop = feedDocTop + ch._bfY;
         if (itemTop + h < window.scrollY || itemTop > window.scrollY + window.innerHeight) continue;
+        skeletons[i] = isPureSkeletonUnit(ch, h);
+        if (skeletons[i]) continue;
         if (lastClickedArea && (lastClickedArea === ch || ch.contains(lastClickedArea))) {
           scrollAnchor = ch;
           prevAnchorY = ch._bfY;
@@ -1647,6 +1676,7 @@
 
     // Pass 3: Shortest-column waterfall placement + batched translate3d writes
     const colHeights = new Array(effCols).fill(topPad);
+    let renderedPosts = 0;
 
     for (let i = 0; i < activeItems.length; i++) {
       const { ch, isFullSpan } = activeItems[i];
@@ -1682,7 +1712,7 @@
         continue;
       }
 
-      const isSkeleton = isPureSkeletonUnit(ch, h);
+      const isSkeleton = skeletons[i] ?? isPureSkeletonUnit(ch, h);
       let col = shortestCol;
       if (!isSkeleton) {
         if (ch._bfLockedCol != null && ch._bfLockedCols === effCols && ch._bfLockedCol < effCols) {
@@ -1691,6 +1721,7 @@
           ch._bfLockedCol = col;
           ch._bfLockedCols = effCols;
         }
+        if (h >= 40) renderedPosts++;
       }
 
       ch._bfCol = col;
@@ -1715,6 +1746,9 @@
       feedEl.style.setProperty('height', `${totalH}px`, 'important');
     }
 
+    if (renderedPosts && !feedEl.hasAttribute('data-bf-masonry-ready')) {
+      feedEl.setAttribute('data-bf-masonry-ready', '1');
+    }
     window.__bfFinishLoading?.();
 
     if (scrollAnchor && scrollAnchor._bfY != null) {
@@ -1724,21 +1758,15 @@
       }
     }
 
-    // Nudge Facebook's feed loader when multi-column masonry leaves above-the-fold columns underfilled
-    if (children.length !== backfillLastChildren) {
-      backfillLastChildren = children.length;
+    // Recheck short columns even when the first nudge produces no DOM update.
+    // Skeleton and hidden-card churn should not restart the retry limit.
+    if (renderedPosts > backfillLastRenderedPosts) {
       backfillCount = 0;
     }
-    const minColBottom = Math.min(...colHeights) + feedTopRect;
-    if (minColBottom < window.innerHeight + 240 && backfillCount < 6 && !backfillTimer) {
-      const elapsed = Date.now() - backfillLastAt;
-      backfillTimer = setTimeout(() => {
-        backfillTimer = 0;
-        if (!watchedFeedEl?.isConnected || document.hidden || !isHomeFeedPage()) return;
-        backfillLastAt = Date.now();
-        backfillCount++;
-        window.dispatchEvent(new Event('scroll'));
-      }, elapsed >= 700 ? 60 : 700 - elapsed);
+    backfillLastRenderedPosts = renderedPosts;
+    backfillColumnBottom = Math.min(...colHeights);
+    if (backfillColumnBottom + feedTopRect < window.innerHeight + 240) {
+      scheduleFeedBackfill();
     }
   }
 
@@ -1750,6 +1778,9 @@
   const POST_ITEM =
     '[role="article"], [data-pagelet^="FeedUnit"], [data-ad-rendering-role="profile_name"]';
   const POST_CONTENT = `${POST_ITEM}, [role="feed"]`;
+  const FEED_POST_WRAPPER = '[role="article"], [data-pagelet^="FeedUnit"], div[aria-posinset]';
+  const FEED_DISCOVERY_EXCLUSION =
+    '[role="dialog"], [role="navigation"], [role="complementary"], [aria-label="Stories"], ul, a[href*="/stories/"], a[href*="/reel/"]';
   const COMPOSER_TRIGGER_LABEL = /^(?:what(?:['’]s| is) on your mind\b|(?:create|write) (?:a )?post[.!?]?$)/i;
   const POST_INTENT = '#bf-open-post';
   const COMPOSER_WAIT_MS = 7500;
@@ -1982,70 +2013,60 @@
       }
     }
 
-    const postMarkers = Array.from(
-      main.querySelectorAll(
-        '[data-ad-rendering-role="profile_name"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"], div[aria-posinset], [data-pagelet^="FeedUnit"], h4'
-      )
-    ).filter((el) => {
-      if (el.closest('[role="dialog"], [role="navigation"], [role="complementary"], [aria-label="Stories"], ul')) {
-        return false;
+    const distinct = [];
+    // A post author, message, and nested shared article may all be separate markers in one card.
+    // Compare their outer post wrappers so a cold feed cannot be mistaken for that card's interior.
+    for (const selectors of [
+      `${FEED_POST_WRAPPER}, [data-ad-rendering-role="profile_name"]`,
+      'h4, [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]',
+    ]) {
+      for (const marker of main.querySelectorAll(selectors)) {
+        if (marker.closest(FEED_DISCOVERY_EXCLUSION)) continue;
+        let candidate = marker;
+        for (let parent = marker.parentElement; parent && parent !== main; parent = parent.parentElement) {
+          if (parent.matches(FEED_POST_WRAPPER)) candidate = parent;
+        }
+        if (distinct.some((prev) => prev.contains(candidate) || candidate.contains(prev))) continue;
+        if (isStoriesOrComposerNode(candidate)) continue;
+        distinct.push(candidate);
+        if (distinct.length >= 5) break;
       }
-      if (el.closest('a[href*="/stories/"], a[href*="/reel/"]')) return false;
-      if (isStoriesOrComposerNode(el)) return false;
-      if (el.parentElement?.closest('[role="article"]')) {
-        const outer = el.closest('[role="article"]');
-        if (outer?.parentElement?.closest('[role="article"]')) return false;
-      }
-      return true;
-    });
+      if (distinct.length) break;
+    }
 
-    if (postMarkers.length >= 1) {
-      const distinct = [postMarkers[0]];
-      for (let i = 1; i < postMarkers.length && distinct.length < 5; i++) {
-        const cand = postMarkers[i];
-        if (!distinct.some((prev) => prev.contains(cand) || cand.contains(prev))) {
-          distinct.push(cand);
-        }
-      }
+    const lca = lowestCommonAncestor(distinct, main);
+    if (lca && lca.children.length >= 2 && !lca.closest(FEED_POST_WRAPPER) && !lca.hasAttribute('data-ad-rendering-role')) {
+      return lca;
+    }
 
-      if (distinct.length >= 2) {
-        const lca = lowestCommonAncestor(distinct, main);
-        if (lca && lca !== document.body && lca.children.length >= 2) {
-          if (!lca.hasAttribute('data-ad-rendering-role')) {
-            return lca;
-          }
-        }
-      } else {
-        let cur = distinct[0];
-        while (cur && cur.parentElement && cur.parentElement !== main && cur.parentElement !== document.body) {
-          const parent = cur.parentElement;
-          if (
-            parent.tagName === 'DIV' &&
-            !parent.hasAttribute('data-ad-rendering-role') &&
-            !parent.matches(POST_ITEM) &&
-            !parent.closest('[role="article"], [data-pagelet^="FeedUnit"]') &&
-            !isStoriesOrComposerNode(parent)
-          ) {
-            const prev = cur.previousElementSibling;
-            const parentPrev = parent.previousElementSibling;
-            const hasFeedHeaderBefore =
-              (prev && (prev.tagName === 'H3' || !!prev.querySelector?.('h3') || isStoriesOrComposerNode(prev))) ||
-              (parentPrev && (parentPrev.tagName === 'H3' || !!parentPrev.querySelector?.('h3') || isStoriesOrComposerNode(parentPrev)));
-            const hasFeedSibling = Array.from(parent.children).some(
-              (sib) =>
-                sib !== cur &&
-                (isStoriesOrComposerNode(sib) ||
-                  sib.matches(POST_ITEM) ||
-                  !!sib.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]') ||
-                  (sib.tagName === 'DIV' && sib.children.length === 0 && !(sib.textContent || '').trim()))
-            );
-            if (hasFeedHeaderBefore || hasFeedSibling) {
-              return parent;
-            }
-          }
-          cur = parent;
+    let cur = distinct[0];
+    while (cur && cur.parentElement && cur.parentElement !== main && cur.parentElement !== document.body) {
+      const parent = cur.parentElement;
+      if (
+        parent.tagName === 'DIV' &&
+        !parent.hasAttribute('data-ad-rendering-role') &&
+        !parent.matches(POST_ITEM) &&
+        !parent.closest(FEED_POST_WRAPPER) &&
+        !isStoriesOrComposerNode(parent)
+      ) {
+        const prev = cur.previousElementSibling;
+        const parentPrev = parent.previousElementSibling;
+        const hasFeedHeaderBefore =
+          (prev && (prev.tagName === 'H3' || !!prev.querySelector?.('h3') || isStoriesOrComposerNode(prev))) ||
+          (parentPrev && (parentPrev.tagName === 'H3' || !!parentPrev.querySelector?.('h3') || isStoriesOrComposerNode(parentPrev)));
+        const hasFeedSibling = Array.from(parent.children).some(
+          (sib) =>
+            sib !== cur &&
+            (isStoriesOrComposerNode(sib) ||
+              sib.matches(POST_ITEM) ||
+              !!sib.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]') ||
+              (sib.tagName === 'DIV' && sib.children.length === 0 && !(sib.textContent || '').trim()))
+        );
+        if (hasFeedHeaderBefore || hasFeedSibling) {
+          return parent;
         }
       }
+      cur = parent;
     }
 
     return null;
@@ -2447,7 +2468,7 @@
 
   function flushPostUnits() {
     postTimer = 0;
-    if (document.hidden || !watchedFeedEl?.isConnected) return;
+    if (document.hidden || !watchedFeedEl?.isConnected || !pendingPosts.size) return;
     for (const unit of pendingPosts) {
       if (unit.parentElement === watchedFeedEl) processPostUnit(unit);
     }
@@ -2457,16 +2478,14 @@
 
   function detachFeed() {
     if (!watchedFeedEl) return;
-    clearTimeout(backfillTimer);
-    backfillTimer = 0;
-    backfillCount = 0;
     backfillLastAt = 0;
-    backfillLastChildren = 0;
     feedWidthObserver?.unobserve(watchedFeedEl);
     feedListObserver?.disconnect();
     feedListObserver = null;
     teardownMasonry(watchedFeedEl);
     for (const unit of hydratingUnits.keys()) finishHydratingUnit(unit);
+    clearTimeout(postTimer);
+    postTimer = 0;
     pendingPosts.clear();
     watchedFeedEl = null;
     document.documentElement.style.removeProperty('--bf-feed-span');

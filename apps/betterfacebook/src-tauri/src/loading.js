@@ -67,7 +67,7 @@
     const wantMultiCol =
       Number(root.getAttribute('data-bf-cols') || window.__BF_INITIAL_SETTINGS__?.feedColumns || 1) > 1;
     if (isHome && wantMultiCol && window.innerWidth >= 560) {
-      if (!document.querySelector('[data-bf-feed-list="1"][data-bf-masonry="1"]')) {
+      if (!document.querySelector('[data-bf-feed-list="1"][data-bf-masonry-ready="1"]')) {
         return;
       }
     }
