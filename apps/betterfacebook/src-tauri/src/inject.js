@@ -112,14 +112,80 @@
   let booted = false;
   let receivedSettings = false;
 
+  function getMasonryPreloadPx(cols = Number(cfg.feedColumns) || 1) {
+    const c = Math.min(3, Math.max(1, Number(cols) || 1));
+    if (c <= 1) return 900;
+    return c * Math.max(window.innerHeight || 900, 900);
+  }
+
+  function scaleRootMarginForMasonry(rootMargin, cols) {
+    if (cols <= 1 || typeof rootMargin !== 'string' || !rootMargin.trim()) {
+      return { margin: rootMargin, scaled: false };
+    }
+    const parts = rootMargin.trim().split(/\s+/);
+    let top = parts[0];
+    let right = parts[1] ?? parts[0];
+    let bottom = parts[2] ?? parts[0];
+    let left = parts[3] ?? right;
+    const m = bottom.match(/^(-?\d+(?:\.\d+)?)px$/i);
+    if (!m) return { margin: rootMargin, scaled: false };
+    const px = parseFloat(m[1]);
+    if (px <= 40 || px >= 5000) return { margin: rootMargin, scaled: false };
+    const scaledPx = Math.min(6500, Math.round(px * cols));
+    return { margin: `${top} ${right} ${scaledPx}px ${left}`, scaled: true };
+  }
+
+  function isFeedTailSentinel(target) {
+    if (!target || target.nodeType !== 1 || !watchedFeedEl || !isHomeFeedPage()) return false;
+    if (
+      target.closest(
+        '[data-bf-feed-item], [role="article"], [data-bf-stories-box], [data-bf-full-span], video'
+      )
+    ) {
+      return false;
+    }
+    if (watchedFeedEl.contains(target)) {
+      return (
+        target.offsetHeight < 12 ||
+        target.matches('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]') ||
+        !!target.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]')
+      );
+    }
+    const main = watchedFeedEl.closest('[role="main"]');
+    if (main && main.contains(target)) {
+      const feedBottom = watchedFeedEl.getBoundingClientRect().bottom;
+      const rect = target.getBoundingClientRect();
+      if (
+        rect.top >= feedBottom - 80 &&
+        (rect.height < 160 ||
+          !!target.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // Prevent Facebook's Comet feed virtualizer from unmounting/truncating already-rendered
-  // Home feed posts when they scroll out of view (eliminates blank voids & layout jumps).
+  // Home feed posts when they scroll out of view (eliminates blank voids & layout jumps),
+  // and scale viewport lookahead observers 2x / 3x in multi-column Masonry mode.
   try {
     const NativeIO = window.IntersectionObserver;
     if (typeof NativeIO === 'function') {
       const mountedFeedTargets = new WeakSet();
       window.IntersectionObserver = function BetterFbIntersectionObserver(callback, options) {
         if (typeof callback !== 'function') return new NativeIO(callback, options);
+        const isViewportObserver =
+          !options?.root || options.root === document || options.root === document.documentElement;
+        const initCols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
+        const { margin: scaledMargin, scaled: hasScaledMargin } = isViewportObserver
+          ? scaleRootMarginForMasonry(options?.rootMargin, initCols)
+          : { margin: options?.rootMargin, scaled: false };
+        const effectiveOptions =
+          hasScaledMargin && options
+            ? Object.assign({}, options, { rootMargin: scaledMargin })
+            : options;
+
         const wrappedCallback = function (entries, observer) {
           if (!booted || !watchedFeedEl || !isHomeFeedPage()) {
             return callback.call(this, entries, observer);
@@ -170,7 +236,53 @@
             return callback.call(this, filtered, observer);
           }
         };
-        return new NativeIO(wrappedCallback, options);
+
+        const nativeObserver = new NativeIO(wrappedCallback, effectiveOptions);
+        if (isViewportObserver && !hasScaledMargin) {
+          let sentinelObserver = null;
+          let sentinelCols = 0;
+          const sentinelTargets = new WeakSet();
+          const nativeObserve = nativeObserver.observe;
+          const nativeUnobserve = nativeObserver.unobserve;
+          const nativeDisconnect = nativeObserver.disconnect;
+          const nativeTakeRecords = nativeObserver.takeRecords;
+
+          nativeObserver.observe = function (target) {
+            const cols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
+            if (cols > 1 && isFeedTailSentinel(target)) {
+              if (!sentinelObserver || sentinelCols !== cols) {
+                sentinelObserver?.disconnect();
+                sentinelCols = cols;
+                const sentinelOpts = Object.assign({}, options || {}, {
+                  rootMargin: `0px 0px ${getMasonryPreloadPx(cols)}px 0px`,
+                });
+                sentinelObserver = new NativeIO(wrappedCallback, sentinelOpts);
+              }
+              sentinelTargets.add(target);
+              return sentinelObserver.observe(target);
+            }
+            return nativeObserve.call(this, target);
+          };
+
+          nativeObserver.unobserve = function (target) {
+            if (sentinelTargets.delete(target)) {
+              sentinelObserver?.unobserve(target);
+            }
+            return nativeUnobserve.call(this, target);
+          };
+
+          nativeObserver.disconnect = function () {
+            sentinelObserver?.disconnect();
+            return nativeDisconnect.call(this);
+          };
+
+          nativeObserver.takeRecords = function () {
+            const a = nativeTakeRecords.call(this) || [];
+            const b = sentinelObserver ? sentinelObserver.takeRecords() : [];
+            return b.length ? a.concat(b) : a;
+          };
+        }
+        return nativeObserver;
       };
       window.IntersectionObserver.prototype = NativeIO.prototype;
     }
@@ -908,6 +1020,7 @@
     root.setAttribute('data-bf-shell', auth ? '0' : '1');
     root.setAttribute('data-bf-auth', auth ? '1' : '0');
     root.setAttribute('data-bf-home', isHomeFeedPage(auth) ? '1' : '0');
+    root.setAttribute('data-bf-notifs', isNotificationsPage(auth) ? '1' : '0');
     root.setAttribute('data-bf-messenger', isMessengerPage(auth) ? '1' : '0');
     root.setAttribute('data-bf-cols', String(cols));
     root.setAttribute('data-bf-ads', cfg.blockAds ? '1' : '0');
@@ -961,6 +1074,7 @@
       html[data-bf-suggested="1"] [data-bf-hidden="suggested"] { display: none !important; }
       html[data-bf-reels="1"] [data-bf-hidden="reels"] { display: none !important; }
       html[data-bf-hide-friend-notifs="1"] [data-bf-hidden="friend-request-notif"] { display: none !important; }
+      html[data-bf-shell="1"]:not([data-bf-notifs="1"]) [data-bf-docked-notifs="1"] { display: none !important; }
 
       html[data-bf-ads="1"] [aria-label="Sponsored"],
       html[data-bf-ads="1"] [aria-label="May Sponsor"],
@@ -1444,6 +1558,7 @@
   let backfillCount = 0;
   let backfillLastAt = 0;
   let backfillLastRenderedPosts = 0;
+  let backfillLastColumnBottom = 0;
   let backfillColumnBottom = 0;
   let backfillTimer = 0;
   const MASONRY_SIDE_PADDING = 16;
@@ -1458,6 +1573,19 @@
     scheduleMasonryLayout(false);
     if (isMessengerPage()) scheduleScan();
   });
+
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (watchedFeedEl?.hasAttribute('data-bf-masonry') && isHomeFeedPage()) {
+        const effCols = watchedFeedEl._bfLastEffCols || Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
+        if (watchedFeedEl.getBoundingClientRect().top + backfillColumnBottom < window.innerHeight + getMasonryPreloadPx(effCols)) {
+          scheduleFeedBackfill();
+        }
+      }
+    },
+    { passive: true }
+  );
 
   document.addEventListener(
     'load',
@@ -1482,6 +1610,7 @@
     backfillTimer = 0;
     backfillCount = 0;
     backfillLastRenderedPosts = 0;
+    backfillLastColumnBottom = 0;
     feedEl.removeAttribute('data-bf-masonry');
     feedEl.removeAttribute('data-bf-masonry-ready');
     feedEl.style.removeProperty('height');
@@ -1556,22 +1685,26 @@
   }
 
   function scheduleFeedBackfill() {
-    if (backfillCount >= 6 || backfillTimer) return;
+    const effCols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
+    const maxBackfills = effCols * 6;
+    if (effCols <= 1 || backfillCount >= maxBackfills || backfillTimer) return;
     const elapsed = Date.now() - backfillLastAt;
     backfillTimer = setTimeout(() => {
       backfillTimer = 0;
       const feedEl = watchedFeedEl;
+      const activeCols = feedEl?._bfLastEffCols || effCols;
+      const preloadAheadPx = getMasonryPreloadPx(activeCols);
       if (
         !feedEl?.isConnected || document.hidden || !isHomeFeedPage() ||
         !feedEl.hasAttribute('data-bf-masonry') ||
-        feedEl.getBoundingClientRect().top + backfillColumnBottom >= window.innerHeight + 240
+        feedEl.getBoundingClientRect().top + backfillColumnBottom >= window.innerHeight + preloadAheadPx
       ) return;
 
       backfillLastAt = Date.now();
       backfillCount++;
       window.dispatchEvent(new Event('scroll'));
       scheduleFeedBackfill();
-    }, Math.max(60, 700 - elapsed));
+    }, Math.max(80, 320 - elapsed));
   }
 
   function layoutMasonryFeed() {
@@ -1779,12 +1912,13 @@
 
     // Recheck short columns even when the first nudge produces no DOM update.
     // Skeleton and hidden-card churn should not restart the retry limit.
-    if (renderedPosts > backfillLastRenderedPosts) {
+    backfillColumnBottom = Math.min(...colHeights);
+    if (renderedPosts > backfillLastRenderedPosts || backfillColumnBottom > backfillLastColumnBottom + 80) {
       backfillCount = 0;
     }
     backfillLastRenderedPosts = renderedPosts;
-    backfillColumnBottom = Math.min(...colHeights);
-    if (backfillColumnBottom + feedTopRect < window.innerHeight + 240) {
+    backfillLastColumnBottom = backfillColumnBottom;
+    if (backfillColumnBottom + feedTopRect < window.innerHeight + getMasonryPreloadPx(effCols)) {
       scheduleFeedBackfill();
     }
   }
@@ -2498,6 +2632,7 @@
   function detachFeed() {
     if (!watchedFeedEl) return;
     backfillLastAt = 0;
+    backfillLastColumnBottom = 0;
     feedWidthObserver?.unobserve(watchedFeedEl);
     feedListObserver?.disconnect();
     feedListObserver = null;
@@ -2539,9 +2674,9 @@
   let notifObserver = null;
   let notifSweepTimer = 0;
 
-  const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request)$/i;
-  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request)\b/i;
-  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
+  const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_request_accepted)$/i;
+  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_request_accepted)\b/i;
+  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|confirmed|responded to) your friend request\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
   const COMMENT_OR_POST_CONTEXT_RE = /\b(?:commented on|replied to|mentioned you|tagged you|shared (?:a|your)|reacted to|posted in|wrote on)\b/i;
   const NOTIF_LIST_CHROME_RE = /^(?:new|earlier|today|yesterday|this week|notifications|all|unread|see all|see previous notifications|mark all as read|notification settings|friend requests?)$/i;
   const NOTIF_CONFIRM_BTN_RE = /^(?:confirm|kumpirmahin)$/i;
@@ -2658,7 +2793,7 @@
     if (FRIEND_REQ_TYPE_RE.test(nt)) return true;
     if (
       typeof obj.tracking === 'string' &&
-      /"(?:notif_type|notif_t)"\s*:\s*"(?:friend_request|friendship_request|friend_add|friending_request)"/i.test(obj.tracking)
+      /"(?:notif_type|notif_t)"\s*:\s*"(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_request_accepted)"/i.test(obj.tracking)
     ) {
       return true;
     }
@@ -2788,6 +2923,77 @@
     sweepFriendRequestNotifications(roots);
   }
 
+  function clearDockedNotifsTag() {
+    document.querySelectorAll('[data-bf-docked-notifs]').forEach((el) => {
+      el.removeAttribute('data-bf-docked-notifs');
+    });
+  }
+
+  function isNotificationsInboxPanel(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest('[data-bf-masthead="1"], div[role="banner"]')) return false;
+    if (el.matches('[role="main"]') || el.querySelector('[role="main"], video, [data-bf-masthead="1"]')) {
+      return false;
+    }
+    let hasTitle = false;
+    for (const h of el.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+      if (normalizeNotifText(h.textContent) === 'Notifications') {
+        hasTitle = true;
+        break;
+      }
+    }
+    if (!hasTitle) return false;
+    let hasAll = false;
+    let hasUnread = false;
+    for (const tab of el.querySelectorAll('[role="tab"], [role="button"], button, a')) {
+      const t = normalizeNotifText(tab.textContent);
+      if (t === 'All') hasAll = true;
+      else if (t === 'Unread') hasUnread = true;
+    }
+    return hasAll && hasUnread;
+  }
+
+  function syncDockedNotifsRail(auth = isAuthScreen()) {
+    if (auth || isNotificationsPage(auth)) {
+      clearDockedNotifsTag();
+      return;
+    }
+    const vw = window.innerWidth || 0;
+    if (vw < 400) return;
+
+    for (const heading of document.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+      if (normalizeNotifText(heading.textContent) !== 'Notifications') continue;
+      if (heading.closest('[data-bf-masthead="1"], div[role="banner"], [data-bf-docked-notifs="1"]')) continue;
+
+      let panel = null;
+      let cur = heading.parentElement;
+      let guard = 0;
+      while (cur && cur !== document.body && guard++ < 14) {
+        if (cur.matches('[role="main"]') || cur.querySelector('[role="main"], video, [data-bf-masthead="1"]')) {
+          break;
+        }
+        const rect = cur.getBoundingClientRect();
+        if (rect.width > 500) break;
+        if (isNotificationsInboxPanel(cur)) {
+          if (
+            rect.width >= 240 &&
+            rect.width <= 480 &&
+            rect.height >= 260 &&
+            rect.right >= vw - 48 &&
+            rect.left >= vw * 0.42
+          ) {
+            panel = cur;
+          }
+        }
+        cur = cur.parentElement;
+      }
+
+      if (panel) {
+        panel.setAttribute('data-bf-docked-notifs', '1');
+      }
+    }
+  }
+
   let scanTimer = 0;
   let lastUrl = '';
   let lastAuth = null;
@@ -2856,6 +3062,7 @@
       clearComposerRequest();
     }
     syncNotificationFilter(auth);
+    syncDockedNotifsRail(auth);
 
     // Track structural replacements around the feed or page; use subtree only until initial feed mounts.
     structureObserver.disconnect();
@@ -2919,7 +3126,9 @@
     ) {
       scheduleScan();
     }
-    syncE2eeStuckHelper(lastAuth ?? isAuthScreen());
+    const curAuth = lastAuth ?? isAuthScreen();
+    syncE2eeStuckHelper(curAuth);
+    syncDockedNotifsRail(curAuth);
     if (++tick % 3 === 0) {
       const auth = isAuthScreen();
       if (auth !== lastAuth || !document.getElementById('bf-content-style')) scheduleScan();
