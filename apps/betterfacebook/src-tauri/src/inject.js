@@ -115,43 +115,55 @@
   function getMasonryPreloadPx(cols = Number(cfg.feedColumns) || 1) {
     const c = Math.min(3, Math.max(1, Number(cols) || 1));
     if (c <= 1) return 240;
-    return c * 380;
+    return c * 450;
+  }
+
+  function getSentinelPreloadPx(cols = Number(cfg.feedColumns) || 1) {
+    const c = Math.min(3, Math.max(1, Number(cols) || 1));
+    if (c <= 1) return 240;
+    return c * 750;
   }
 
   function isFeedTailSentinel(target) {
-    if (!target || target.nodeType !== 1 || !watchedFeedEl || !isHomeFeedPage()) return false;
+    if (!target || target.nodeType !== 1 || !isHomeFeedPage()) return false;
     if (
       target.closest(
-        '[data-bf-feed-item], [role="article"], [data-bf-stories-box], [data-bf-full-span], video'
+        '[data-bf-feed-item], [role="article"], [data-bf-stories-box], [data-bf-full-span], [role="navigation"], [role="complementary"], [role="dialog"], video'
       )
     ) {
       return false;
     }
+    const hasLoadingMarker =
+      target.matches('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]') ||
+      !!target.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]');
+    if (!watchedFeedEl) {
+      const main = document.querySelector('[role="main"]');
+      return !!(main && main.contains(target) && hasLoadingMarker && target.offsetHeight < 160);
+    }
     if (watchedFeedEl.contains(target)) {
-      return (
-        target.offsetHeight < 12 ||
-        target.matches('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]') ||
-        !!target.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]')
-      );
+      return target.offsetHeight < 12 || hasLoadingMarker;
     }
     const main = watchedFeedEl.closest('[role="main"]');
     if (main && main.contains(target)) {
       const feedBottom = watchedFeedEl.getBoundingClientRect().bottom;
       const rect = target.getBoundingClientRect();
-      if (
-        rect.top >= feedBottom - 80 &&
-        (rect.height < 160 ||
-          !!target.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'))
-      ) {
+      if (rect.top >= feedBottom - 80 && (rect.height < 160 || hasLoadingMarker)) {
         return true;
       }
     }
     return false;
   }
 
+  const sentinelReconcilers = new Set();
+  function reconcileFeedSentinels() {
+    for (const fn of sentinelReconcilers) {
+      try { fn(); } catch {}
+    }
+  }
+
   // Prevent Facebook's Comet feed virtualizer from unmounting/truncating already-rendered
   // Home feed posts when they scroll out of view (eliminates blank voids & layout jumps),
-  // and give the Home feed tail sentinel gentle 2x / 3x lookahead in multi-column Masonry.
+  // and give ONLY the Home feed tail sentinel 2x / 3x lookahead in multi-column Masonry.
   try {
     const NativeIO = window.IntersectionObserver;
     if (typeof NativeIO === 'function') {
@@ -219,37 +231,100 @@
         nativeObserver = new NativeIO(wrappedCallback, options);
         if (isViewportObserver && !options?.rootMargin) {
           let sentinelCols = 0;
-          const sentinelTargets = new WeakSet();
+          const nativeTargets = new Set();
+          const sentinelTargets = new Set();
           const nativeObserve = nativeObserver.observe;
           const nativeUnobserve = nativeObserver.unobserve;
           const nativeDisconnect = nativeObserver.disconnect;
           const nativeTakeRecords = nativeObserver.takeRecords;
 
+          const ensureSentinelObserver = (cols) => {
+            if (!sentinelObserver || sentinelCols !== cols) {
+              const prevTargets = Array.from(sentinelTargets);
+              sentinelObserver?.disconnect();
+              sentinelCols = cols;
+              const sentinelOpts = Object.assign({}, options || {}, {
+                rootMargin: `0px 0px ${getSentinelPreloadPx(cols)}px 0px`,
+              });
+              sentinelObserver = new NativeIO(wrappedCallback, sentinelOpts);
+              for (const t of prevTargets) {
+                if (t.isConnected) sentinelObserver.observe(t);
+                else sentinelTargets.delete(t);
+              }
+            }
+          };
+
+          const reconcile = () => {
+            const cols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
+            const onHome = isHomeFeedPage();
+            for (const t of Array.from(nativeTargets)) {
+              if (!t.isConnected) {
+                nativeTargets.delete(t);
+                continue;
+              }
+              if (cols > 1 && onHome && isFeedTailSentinel(t)) {
+                nativeUnobserve.call(nativeObserver, t);
+                nativeTargets.delete(t);
+                ensureSentinelObserver(cols);
+                sentinelTargets.add(t);
+                sentinelObserver.observe(t);
+              }
+            }
+            for (const t of Array.from(sentinelTargets)) {
+              if (!t.isConnected) {
+                sentinelTargets.delete(t);
+                continue;
+              }
+              if (cols <= 1 || !onHome) {
+                sentinelObserver?.unobserve(t);
+                sentinelTargets.delete(t);
+                nativeTargets.add(t);
+                nativeObserve.call(nativeObserver, t);
+              } else if (sentinelCols !== cols) {
+                ensureSentinelObserver(cols);
+              }
+            }
+            if (nativeTargets.size === 0 && sentinelTargets.size === 0) {
+              sentinelReconcilers.delete(reconcile);
+            }
+          };
+
           nativeObserver.observe = function (target) {
+            if (!target || target.nodeType !== 1) return nativeObserve.call(this, target);
             const cols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
             if (cols > 1 && isHomeFeedPage() && isFeedTailSentinel(target)) {
-              if (!sentinelObserver || sentinelCols !== cols) {
-                sentinelObserver?.disconnect();
-                sentinelCols = cols;
-                const sentinelOpts = Object.assign({}, options || {}, {
-                  rootMargin: `0px 0px ${getMasonryPreloadPx(cols)}px 0px`,
-                });
-                sentinelObserver = new NativeIO(wrappedCallback, sentinelOpts);
-              }
+              nativeTargets.delete(target);
+              ensureSentinelObserver(cols);
               sentinelTargets.add(target);
+              sentinelReconcilers.add(reconcile);
               return sentinelObserver.observe(target);
             }
+            sentinelTargets.delete(target);
+            if (nativeTargets.size > 48) {
+              for (const t of nativeTargets) {
+                if (!t.isConnected) nativeTargets.delete(t);
+              }
+            }
+            nativeTargets.add(target);
+            sentinelReconcilers.add(reconcile);
             return nativeObserve.call(this, target);
           };
 
           nativeObserver.unobserve = function (target) {
+            nativeTargets.delete(target);
             if (sentinelTargets.delete(target)) {
               sentinelObserver?.unobserve(target);
+            }
+            if (nativeTargets.size === 0 && sentinelTargets.size === 0) {
+              sentinelReconcilers.delete(reconcile);
             }
             return nativeUnobserve.call(this, target);
           };
 
           nativeObserver.disconnect = function () {
+            nativeTargets.clear();
+            sentinelTargets.clear();
+            sentinelReconcilers.delete(reconcile);
             sentinelObserver?.disconnect();
             return nativeDisconnect.call(this);
           };
@@ -297,6 +372,7 @@
         else detachNotifObserver();
       }
       if (filterChanged || columnsChanged) {
+        if (columnsChanged) reconcileFeedSentinels();
         scheduleMasonryLayout(columnsChanged);
       }
     }
@@ -1848,7 +1924,7 @@
 
   function scheduleFeedBackfill() {
     const effCols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
-    const maxBackfills = effCols * 2;
+    const maxBackfills = effCols * 3;
     if (effCols <= 1 || backfillCount >= maxBackfills || backfillTimer) return;
     const elapsed = Date.now() - backfillLastAt;
     backfillTimer = setTimeout(() => {
@@ -1866,7 +1942,7 @@
       backfillCount++;
       window.dispatchEvent(new Event('scroll'));
       scheduleFeedBackfill();
-    }, Math.max(80, 620 - elapsed));
+    }, Math.max(60, 320 - elapsed));
   }
 
   function layoutMasonryFeed() {
@@ -2808,6 +2884,7 @@
 
   function observeFeed(feedEl) {
     watchedFeedEl = feedEl;
+    reconcileFeedSentinels();
     syncStoryWidth();
     feedWidthObserver?.observe(feedEl);
     feedListObserver = new MutationObserver((mutations) => {
