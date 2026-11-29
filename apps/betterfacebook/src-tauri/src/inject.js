@@ -175,8 +175,10 @@
       const mountedFeedTargets = new WeakSet();
       window.IntersectionObserver = function BetterFbIntersectionObserver(callback, options) {
         if (typeof callback !== 'function') return new NativeIO(callback, options);
+        const onHome = isHomeFeedPage();
         const isViewportObserver =
-          !options?.root || options.root === document || options.root === document.documentElement;
+          onHome &&
+          (!options?.root || options.root === document || options.root === document.documentElement);
         const initCols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
         const { margin: scaledMargin, scaled: hasScaledMargin } = isViewportObserver
           ? scaleRootMarginForMasonry(options?.rootMargin, initCols)
@@ -186,9 +188,13 @@
             ? Object.assign({}, options, { rootMargin: scaledMargin })
             : options;
 
+        let nativeObserver = null;
+        let sentinelObserver = null;
         const wrappedCallback = function (entries, observer) {
+          const reportedObserver =
+            sentinelObserver && observer === sentinelObserver && nativeObserver ? nativeObserver : observer;
           if (!booted || !watchedFeedEl || !isHomeFeedPage()) {
-            return callback.call(this, entries, observer);
+            return callback.call(reportedObserver, entries, reportedObserver);
           }
           const filtered = [];
           for (let i = 0; i < entries.length; i++) {
@@ -233,13 +239,12 @@
             filtered.push(entry);
           }
           if (filtered.length > 0) {
-            return callback.call(this, filtered, observer);
+            return callback.call(reportedObserver, filtered, reportedObserver);
           }
         };
 
-        const nativeObserver = new NativeIO(wrappedCallback, effectiveOptions);
+        nativeObserver = new NativeIO(wrappedCallback, effectiveOptions);
         if (isViewportObserver && !hasScaledMargin) {
-          let sentinelObserver = null;
           let sentinelCols = 0;
           const sentinelTargets = new WeakSet();
           const nativeObserve = nativeObserver.observe;
@@ -1022,6 +1027,10 @@
     root.setAttribute('data-bf-home', isHomeFeedPage(auth) ? '1' : '0');
     root.setAttribute('data-bf-notifs', isNotificationsPage(auth) ? '1' : '0');
     root.setAttribute('data-bf-messenger', isMessengerPage(auth) ? '1' : '0');
+    root.setAttribute(
+      'data-bf-viewer',
+      !auth && (isImmersiveViewer() || location.pathname.startsWith('/reel/')) ? '1' : '0'
+    );
     root.setAttribute('data-bf-cols', String(cols));
     root.setAttribute('data-bf-ads', cfg.blockAds ? '1' : '0');
     root.setAttribute('data-bf-suggested', cfg.hideSuggested ? '1' : '0');
@@ -1035,10 +1044,39 @@
     const style = document.createElement('style');
     style.id = 'bf-content-style';
     style.textContent = `
-      ::-webkit-scrollbar { width: 7px; height: 7px; }
-      ::-webkit-scrollbar-track { background: transparent; }
-      ::-webkit-scrollbar-thumb { background: rgba(140, 146, 158, 0.34); border-radius: 99px; }
-      ::-webkit-scrollbar-thumb:hover { background: rgba(140, 146, 158, 0.58); }
+      /* Remove unnecessary inner, horizontal, and full-screen viewport scrollbars while keeping scrolling functional */
+      html[data-bf-shell="1"],
+      html[data-bf-shell="1"] body {
+        overflow-x: hidden !important;
+      }
+      html::-webkit-scrollbar { width: 6px; height: 0px; }
+      html::-webkit-scrollbar:horizontal { height: 0px !important; display: none !important; }
+      html::-webkit-scrollbar-track { background: transparent; }
+      html::-webkit-scrollbar-thumb { background: rgba(140, 146, 158, 0.34); border-radius: 99px; }
+      html::-webkit-scrollbar-thumb:hover { background: rgba(140, 146, 158, 0.58); }
+
+      body * { scrollbar-width: none !important; }
+      body *::-webkit-scrollbar {
+        width: 0px !important;
+        height: 0px !important;
+        display: none !important;
+      }
+
+      html[data-bf-messenger="1"],
+      html[data-bf-messenger="1"] body {
+        overflow: hidden !important;
+        scrollbar-width: none !important;
+      }
+      html[data-bf-viewer="1"],
+      html[data-bf-viewer="1"] body {
+        scrollbar-width: none !important;
+      }
+      html[data-bf-messenger="1"]::-webkit-scrollbar,
+      html[data-bf-viewer="1"]::-webkit-scrollbar {
+        width: 0px !important;
+        height: 0px !important;
+        display: none !important;
+      }
 
       /* Force --header-height: 0px across all Facebook mount/theme roots so every page fills 100vh */
       html[data-bf-shell="1"],
@@ -3061,8 +3099,10 @@
       showInlineComposer = false;
       clearComposerRequest();
     }
-    syncNotificationFilter(auth);
-    syncDockedNotifsRail(auth);
+    try {
+      syncNotificationFilter(auth);
+      syncDockedNotifsRail(auth);
+    } catch {}
 
     // Track structural replacements around the feed or page; use subtree only until initial feed mounts.
     structureObserver.disconnect();
@@ -3128,7 +3168,9 @@
     }
     const curAuth = lastAuth ?? isAuthScreen();
     syncE2eeStuckHelper(curAuth);
-    syncDockedNotifsRail(curAuth);
+    try {
+      syncDockedNotifsRail(curAuth);
+    } catch {}
     if (++tick % 3 === 0) {
       const auth = isAuthScreen();
       if (auth !== lastAuth || !document.getElementById('bf-content-style')) scheduleScan();

@@ -296,12 +296,14 @@
       flex: 1;
       height: 100%;
       overflow-y: auto;
+      overflow-x: hidden;
       display: none;
       background: var(--bg-canvas);
       padding: 28px 32px 48px;
     }
     #menu-pane.open { display: block; }
-    #menu-pane::-webkit-scrollbar { width: 6px; }
+    #menu-pane::-webkit-scrollbar { width: 6px; height: 0px; }
+    #menu-pane::-webkit-scrollbar:horizontal { display: none; }
     #menu-pane::-webkit-scrollbar-thumb { background: rgba(140, 146, 158, 0.34); border-radius: 99px; }
 
     .menu-sheet {
