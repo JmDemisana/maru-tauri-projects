@@ -114,25 +114,8 @@
 
   function getMasonryPreloadPx(cols = Number(cfg.feedColumns) || 1) {
     const c = Math.min(3, Math.max(1, Number(cols) || 1));
-    if (c <= 1) return 900;
-    return c * Math.max(window.innerHeight || 900, 900);
-  }
-
-  function scaleRootMarginForMasonry(rootMargin, cols) {
-    if (cols <= 1 || typeof rootMargin !== 'string' || !rootMargin.trim()) {
-      return { margin: rootMargin, scaled: false };
-    }
-    const parts = rootMargin.trim().split(/\s+/);
-    let top = parts[0];
-    let right = parts[1] ?? parts[0];
-    let bottom = parts[2] ?? parts[0];
-    let left = parts[3] ?? right;
-    const m = bottom.match(/^(-?\d+(?:\.\d+)?)px$/i);
-    if (!m) return { margin: rootMargin, scaled: false };
-    const px = parseFloat(m[1]);
-    if (px <= 40 || px >= 5000) return { margin: rootMargin, scaled: false };
-    const scaledPx = Math.min(6500, Math.round(px * cols));
-    return { margin: `${top} ${right} ${scaledPx}px ${left}`, scaled: true };
+    if (c <= 1) return 240;
+    return c * 380;
   }
 
   function isFeedTailSentinel(target) {
@@ -168,7 +151,7 @@
 
   // Prevent Facebook's Comet feed virtualizer from unmounting/truncating already-rendered
   // Home feed posts when they scroll out of view (eliminates blank voids & layout jumps),
-  // and scale viewport lookahead observers 2x / 3x in multi-column Masonry mode.
+  // and give the Home feed tail sentinel gentle 2x / 3x lookahead in multi-column Masonry.
   try {
     const NativeIO = window.IntersectionObserver;
     if (typeof NativeIO === 'function') {
@@ -179,14 +162,6 @@
         const isViewportObserver =
           onHome &&
           (!options?.root || options.root === document || options.root === document.documentElement);
-        const initCols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
-        const { margin: scaledMargin, scaled: hasScaledMargin } = isViewportObserver
-          ? scaleRootMarginForMasonry(options?.rootMargin, initCols)
-          : { margin: options?.rootMargin, scaled: false };
-        const effectiveOptions =
-          hasScaledMargin && options
-            ? Object.assign({}, options, { rootMargin: scaledMargin })
-            : options;
 
         let nativeObserver = null;
         let sentinelObserver = null;
@@ -243,8 +218,8 @@
           }
         };
 
-        nativeObserver = new NativeIO(wrappedCallback, effectiveOptions);
-        if (isViewportObserver && !hasScaledMargin) {
+        nativeObserver = new NativeIO(wrappedCallback, options);
+        if (isViewportObserver && !options?.rootMargin) {
           let sentinelCols = 0;
           const sentinelTargets = new WeakSet();
           const nativeObserve = nativeObserver.observe;
@@ -1596,7 +1571,6 @@
   let backfillCount = 0;
   let backfillLastAt = 0;
   let backfillLastRenderedPosts = 0;
-  let backfillLastColumnBottom = 0;
   let backfillColumnBottom = 0;
   let backfillTimer = 0;
   const MASONRY_SIDE_PADDING = 16;
@@ -1648,7 +1622,6 @@
     backfillTimer = 0;
     backfillCount = 0;
     backfillLastRenderedPosts = 0;
-    backfillLastColumnBottom = 0;
     feedEl.removeAttribute('data-bf-masonry');
     feedEl.removeAttribute('data-bf-masonry-ready');
     feedEl.style.removeProperty('height');
@@ -1724,7 +1697,7 @@
 
   function scheduleFeedBackfill() {
     const effCols = Math.min(3, Math.max(1, Number(cfg.feedColumns) || 1));
-    const maxBackfills = effCols * 6;
+    const maxBackfills = effCols * 2;
     if (effCols <= 1 || backfillCount >= maxBackfills || backfillTimer) return;
     const elapsed = Date.now() - backfillLastAt;
     backfillTimer = setTimeout(() => {
@@ -1742,7 +1715,7 @@
       backfillCount++;
       window.dispatchEvent(new Event('scroll'));
       scheduleFeedBackfill();
-    }, Math.max(80, 320 - elapsed));
+    }, Math.max(80, 620 - elapsed));
   }
 
   function layoutMasonryFeed() {
@@ -1951,11 +1924,10 @@
     // Recheck short columns even when the first nudge produces no DOM update.
     // Skeleton and hidden-card churn should not restart the retry limit.
     backfillColumnBottom = Math.min(...colHeights);
-    if (renderedPosts > backfillLastRenderedPosts || backfillColumnBottom > backfillLastColumnBottom + 80) {
+    if (renderedPosts > backfillLastRenderedPosts) {
       backfillCount = 0;
     }
     backfillLastRenderedPosts = renderedPosts;
-    backfillLastColumnBottom = backfillColumnBottom;
     if (backfillColumnBottom + feedTopRect < window.innerHeight + getMasonryPreloadPx(effCols)) {
       scheduleFeedBackfill();
     }
@@ -2670,7 +2642,6 @@
   function detachFeed() {
     if (!watchedFeedEl) return;
     backfillLastAt = 0;
-    backfillLastColumnBottom = 0;
     feedWidthObserver?.unobserve(watchedFeedEl);
     feedListObserver?.disconnect();
     feedListObserver = null;
