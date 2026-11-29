@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const DEFAULT_FB_ORIGIN: &str = "https://www.facebook.com";
+#[cfg(target_os = "windows")]
 const E2EE_CLEAN_MARKER: &str = ".bf-e2ee-v3-clean";
+#[cfg(target_os = "windows")]
 const LEGACY_E2EE_CLEAN_MARKER: &str = ".bf-e2ee-v2-clean";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,6 +32,7 @@ pub struct BetterFacebookSettings {
     pub hide_suggested: bool,
     pub hide_reels: bool,
     pub hide_stories: bool,
+    pub hide_friend_request_notifs: bool,
 
     // Playback & System Behavior
     pub block_autoplay: bool,
@@ -50,8 +53,9 @@ impl Default for BetterFacebookSettings {
             hide_suggested: true,
             hide_reels: true,
             hide_stories: false,
+            hide_friend_request_notifs: true,
             block_autoplay: true,
-            close_to_tray: true,
+            close_to_tray: !cfg!(target_os = "linux"),
         }
     }
 }
@@ -65,6 +69,7 @@ pub fn normalize_fb_origin(raw: &str) -> String {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn config_dir_early() -> PathBuf {
     if let Some(appdata) = std::env::var_os("APPDATA") {
         PathBuf::from(appdata).join("com.maru.betterfacebook")
@@ -78,6 +83,20 @@ pub fn config_dir_early() -> PathBuf {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn config_dir_early() -> PathBuf {
+    portable_home_dir()
+        .join("Library")
+        .join("Application Support")
+        .join("com.maru.betterfacebook")
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn config_dir_early() -> PathBuf {
+    xdg_directory("XDG_CONFIG_HOME", ".config").join("com.maru.betterfacebook")
+}
+
+#[cfg(target_os = "windows")]
 pub fn local_data_dir_early() -> PathBuf {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         PathBuf::from(local).join("com.maru.betterfacebook")
@@ -86,13 +105,38 @@ pub fn local_data_dir_early() -> PathBuf {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn local_data_dir_early() -> PathBuf {
+    config_dir_early().join("local")
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+pub fn local_data_dir_early() -> PathBuf {
+    xdg_directory("XDG_DATA_HOME", ".local/share").join("com.maru.betterfacebook")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn portable_home_dir() -> PathBuf {
+    std::env::home_dir()
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("betterfacebook-{}", std::process::id())))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn xdg_directory(name: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| portable_home_dir().join(fallback))
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn profile_webview_dir(account_id: &str) -> PathBuf {
     let base = local_data_dir_early();
     let safe_id: String = account_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
-    if safe_id.is_empty() || safe_id == "account-1" {
+    if cfg!(target_os = "windows") && (safe_id.is_empty() || safe_id == "account-1") {
         // Preserves existing default session at %LOCALAPPDATA%\com.maru.betterfacebook\EBWebView
         base
     } else {
@@ -100,15 +144,34 @@ pub fn profile_webview_dir(account_id: &str) -> PathBuf {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn macos_data_store_identifier(account_id: &str) -> Option<[u8; 16]> {
+    let number = account_id.strip_prefix("account-")?.parse::<u64>().ok()?;
+    if format!("account-{number}") != account_id {
+        return None;
+    }
+    let mut identifier = *b"BetterFB\0\0\0\0\0\0\0\0";
+    identifier[8..].copy_from_slice(&number.to_be_bytes());
+    Some(identifier)
+}
+
+#[cfg(target_os = "windows")]
 pub fn eb_webview_dir(account_id: &str) -> PathBuf {
     profile_webview_dir(account_id).join("EBWebView")
 }
 
+#[cfg(target_os = "macos")]
+fn is_valid_account_id(id: &str) -> bool {
+    macos_data_store_identifier(id).is_some()
+}
+
+#[cfg(not(target_os = "macos"))]
 fn is_valid_account_id(id: &str) -> bool {
     id.strip_prefix("account-")
         .is_some_and(|number| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn remove_dir_all_retry(path: &Path) -> Result<(), String> {
     for attempt in 0..15 {
         match fs::remove_dir_all(path) {
@@ -127,18 +190,19 @@ fn remove_dir_all_retry(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 pub fn wipe_profile(id: &str) -> Result<(), String> {
     if !is_valid_account_id(id) {
         return Err("Invalid account profile ID".to_string());
     }
-    let dir = if id == "account-1" {
-        eb_webview_dir(id)
-    } else {
-        profile_webview_dir(id)
-    };
+    #[cfg(target_os = "windows")]
+    let dir = if id == "account-1" { eb_webview_dir(id) } else { profile_webview_dir(id) };
+    #[cfg(not(target_os = "windows"))]
+    let dir = profile_webview_dir(id);
     remove_dir_all_retry(&dir).map_err(|e| format!("Could not clear the account session: {e}"))
 }
 
+#[cfg(target_os = "windows")]
 pub fn repair_e2ee_storage(account_id: &str) -> Result<(), String> {
     if !is_valid_account_id(account_id) {
         return Err("Invalid account profile ID".to_string());
@@ -165,6 +229,7 @@ pub fn repair_e2ee_storage(account_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
 pub fn ensure_e2ee_migrated(account_id: &str) {
     if !is_valid_account_id(account_id) {
         return;
@@ -182,6 +247,7 @@ pub fn ensure_e2ee_migrated(account_id: &str) {
     let _ = fs::remove_file(eb.join(LEGACY_E2EE_CLEAN_MARKER));
 }
 
+#[cfg(target_os = "windows")]
 pub fn ensure_all_e2ee_migrated(settings: &BetterFacebookSettings) {
     ensure_e2ee_migrated("account-1");
     ensure_e2ee_migrated(&settings.active_account_id);
@@ -199,8 +265,12 @@ pub fn settings_file_path() -> PathBuf {
 pub fn load_early() -> BetterFacebookSettings {
     let path = settings_file_path();
     let Ok(raw) = fs::read_to_string(&path) else {
-        let mut fresh = BetterFacebookSettings::default();
-        fresh.preferred_fb_origin = detect_existing_origin(&fresh.active_account_id);
+        let fresh = BetterFacebookSettings::default();
+        #[cfg(target_os = "windows")]
+        let fresh = BetterFacebookSettings {
+            preferred_fb_origin: detect_existing_origin(&fresh.active_account_id),
+            ..fresh
+        };
         let _ = save_early(&fresh);
         return fresh;
     };
@@ -222,6 +292,7 @@ pub fn load_early() -> BetterFacebookSettings {
     cfg
 }
 
+#[cfg(target_os = "windows")]
 fn detect_existing_origin(account_id: &str) -> String {
     let indexed = eb_webview_dir(account_id).join("Default").join("IndexedDB");
     if indexed

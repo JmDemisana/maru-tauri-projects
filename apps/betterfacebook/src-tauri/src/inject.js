@@ -102,6 +102,7 @@
     hideSuggested: true,
     hideReels: true,
     hideStories: false,
+    hideFriendRequestNotifs: true,
     blockAutoplay: true,
     closeToTray: true,
   };
@@ -190,17 +191,24 @@
 
     const filterChanged = cfg.blockAds !== previous.blockAds || cfg.hideSuggested !== previous.hideSuggested ||
       cfg.hideReels !== previous.hideReels || cfg.hideStories !== previous.hideStories;
+    const notifFilterChanged = cfg.hideFriendRequestNotifs !== previous.hideFriendRequestNotifs;
     const columnsChanged = cfg.feedColumns !== previous.feedColumns;
     if (cfg.blockAutoplay !== previous.blockAutoplay) {
       const updateVideo = cfg.blockAutoplay ? limitVideoPreload : restoreVideoPreload;
       watchedFeedEl?.querySelectorAll('video').forEach(updateVideo);
     }
-    if (filterChanged || columnsChanged) {
+    if (filterChanged || notifFilterChanged || columnsChanged) {
       syncDataAttributes();
       if (filterChanged && (cfg.blockAds || cfg.hideReels || cfg.hideSuggested)) {
         document.querySelectorAll('[data-bf-hidden]').forEach(countHiddenUnit);
       }
-      scheduleMasonryLayout(columnsChanged);
+      if (notifFilterChanged) {
+        if (cfg.hideFriendRequestNotifs) scheduleScan();
+        else detachNotifObserver();
+      }
+      if (filterChanged || columnsChanged) {
+        scheduleMasonryLayout(columnsChanged);
+      }
     }
     if (isAuthScreen()) syncAuthPersonalization();
   };
@@ -799,6 +807,15 @@
     );
   }
 
+  function isNotificationsPage(auth) {
+    const p = location.pathname;
+    return (
+      p.startsWith('/notifications') &&
+      !location.hostname.includes('messenger.com') &&
+      !(auth ?? isAuthScreen())
+    );
+  }
+
   function currentRouteKey(auth = isAuthScreen()) {
     if (auth) return 'auth';
     const p = location.pathname;
@@ -897,6 +914,7 @@
     root.setAttribute('data-bf-suggested', cfg.hideSuggested ? '1' : '0');
     root.setAttribute('data-bf-reels', cfg.hideReels ? '1' : '0');
     root.setAttribute('data-bf-stories', cfg.hideStories ? '1' : '0');
+    root.setAttribute('data-bf-hide-friend-notifs', cfg.hideFriendRequestNotifs ? '1' : '0');
   }
 
   function injectStyles() {
@@ -942,6 +960,7 @@
       html[data-bf-ads="1"] [data-bf-hidden="ad"] { display: none !important; }
       html[data-bf-suggested="1"] [data-bf-hidden="suggested"] { display: none !important; }
       html[data-bf-reels="1"] [data-bf-hidden="reels"] { display: none !important; }
+      html[data-bf-hide-friend-notifs="1"] [data-bf-hidden="friend-request-notif"] { display: none !important; }
 
       html[data-bf-ads="1"] [aria-label="Sponsored"],
       html[data-bf-ads="1"] [aria-label="May Sponsor"],
@@ -2515,6 +2534,260 @@
     for (const unit of feedEl.children) queuePostUnit(unit);
   }
 
+  // ── 10b. Friend Request Notification Filter (/notifications) ────────────────
+  let watchedNotifRoot = null;
+  let notifObserver = null;
+  let notifSweepTimer = 0;
+
+  const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request)$/i;
+  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request)\b/i;
+  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
+  const COMMENT_OR_POST_CONTEXT_RE = /\b(?:commented on|replied to|mentioned you|tagged you|shared (?:a|your)|reacted to|posted in|wrote on)\b/i;
+  const NOTIF_LIST_CHROME_RE = /^(?:new|earlier|today|yesterday|this week|notifications|all|unread|see all|see previous notifications|mark all as read|notification settings|friend requests?)$/i;
+  const NOTIF_CONFIRM_BTN_RE = /^(?:confirm|kumpirmahin)$/i;
+  const NOTIF_DELETE_BTN_RE = /^(?:delete|remove|i-delete|alisin)$/i;
+  const NOTIF_ROW_ACTION_RE = /^(?:confirm|delete|remove|kumpirmahin|i-delete|alisin|more options|action options|notification actions)$/i;
+
+  function detachNotifObserver() {
+    clearTimeout(notifSweepTimer);
+    notifSweepTimer = 0;
+    notifObserver?.disconnect();
+    notifObserver = null;
+    watchedNotifRoot = null;
+  }
+
+  function scheduleNotifSweep() {
+    if (document.hidden || !cfg.hideFriendRequestNotifs || notifSweepTimer) return;
+    notifSweepTimer = setTimeout(() => {
+      notifSweepTimer = 0;
+      if (!document.hidden && cfg.hideFriendRequestNotifs) {
+        sweepFriendRequestNotifications();
+      }
+    }, 90);
+  }
+
+  function getNotificationScopeRoots(auth = isAuthScreen()) {
+    if (auth) return [];
+    const roots = [];
+    if (isNotificationsPage(auth)) {
+      const main = document.querySelector('[role="main"]');
+      if (main) roots.push(main);
+    }
+    for (const dlg of document.querySelectorAll('[role="dialog"][aria-label*="Notifications" i]')) {
+      if (!roots.includes(dlg)) roots.push(dlg);
+    }
+    return roots;
+  }
+
+  function normalizeNotifText(raw) {
+    return String(raw || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  function hasCardVisualAndText(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (normalizeNotifText(el.textContent).length < 18) return false;
+    return !!el.querySelector('img, svg image, svg:not(button svg):not([role="button"] svg)');
+  }
+
+  function isNotifListBoundary(parent, child) {
+    if (!parent || parent.nodeType !== 1) return true;
+    if (parent.matches('[role="main"], [role="list"], [role="grid"], [role="feed"], [role="dialog"], [role="tablist"]')) {
+      return true;
+    }
+    if (parent.querySelector('h1, h2, [role="tablist"]')) return true;
+
+    let cardChildren = 0;
+    for (const sib of parent.children) {
+      if (hasCardVisualAndText(sib)) {
+        if (++cardChildren >= 2) return true;
+        continue;
+      }
+      if (sib === child) continue;
+      if (
+        sib.matches('h3, h4') ||
+        sib.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]')
+      ) {
+        return true;
+      }
+      const txt = normalizeNotifText(sib.textContent);
+      if (txt.length > 0 && txt.length <= 44 && NOTIF_LIST_CHROME_RE.test(txt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function parentAddsRowActions(parent, cur) {
+    for (const btn of parent.querySelectorAll('button, [role="button"]')) {
+      if (cur.contains(btn)) continue;
+      const txt = normalizeNotifText(btn.getAttribute('aria-label') || btn.textContent);
+      if (NOTIF_ROW_ACTION_RE.test(txt)) return true;
+    }
+    return false;
+  }
+
+  function resolveNotificationRow(start, root) {
+    if (!start || !root?.contains(start)) return null;
+    const ariaRow = start.closest('[role="listitem"], [role="row"]');
+    if (
+      ariaRow &&
+      root.contains(ariaRow) &&
+      !ariaRow.querySelector('h1, h2, [role="tablist"], [role="listitem"], [role="row"]')
+    ) {
+      return ariaRow;
+    }
+
+    let cur = start;
+    while (cur && cur.parentElement && cur.parentElement !== root) {
+      const parent = cur.parentElement;
+      if (isNotifListBoundary(parent, cur)) break;
+      if (hasCardVisualAndText(cur)) {
+        if (parentAddsRowActions(parent, cur)) {
+          cur = parent;
+        }
+        break;
+      }
+      cur = parent;
+    }
+    return hasCardVisualAndText(cur) ? cur : null;
+  }
+
+  function checkNotifRelayObj(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    const nt = String(obj.notif_type || obj.notification_type || obj.notif_t || '').trim();
+    if (FRIEND_REQ_TYPE_RE.test(nt)) return true;
+    if (
+      typeof obj.tracking === 'string' &&
+      /"(?:notif_type|notif_t)"\s*:\s*"(?:friend_request|friendship_request|friend_add|friending_request)"/i.test(obj.tracking)
+    ) {
+      return true;
+    }
+    const url = obj.url || obj.notif_url;
+    if (typeof url === 'string' && FRIEND_REQ_HREF_RE.test(url)) return true;
+    return false;
+  }
+
+  function checkNotifProps(p) {
+    if (!p || typeof p !== 'object') return false;
+    return (
+      checkNotifRelayObj(p) ||
+      checkNotifRelayObj(p.node) ||
+      checkNotifRelayObj(p.notif) ||
+      checkNotifRelayObj(p.notification) ||
+      checkNotifRelayObj(p.story) ||
+      checkNotifRelayObj(p.edge) ||
+      checkNotifRelayObj(p.data)
+    );
+  }
+
+  function hasFriendRequestRelayProp(row) {
+    const sampleNodes = [row];
+    const descendants = row.querySelectorAll('div, span, a');
+    for (let i = 0; i < descendants.length && i < 20; i++) {
+      sampleNodes.push(descendants[i]);
+    }
+    const seenFibers = new Set();
+    for (const domNode of sampleNodes) {
+      const keys = Object.keys(domNode);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (key.startsWith('__reactProps$')) {
+          if (checkNotifProps(domNode[key])) return true;
+        } else if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) {
+          let fib = domNode[key];
+          for (let up = 0; up < 10 && fib; up++, fib = fib.return) {
+            if (seenFibers.has(fib)) break;
+            seenFibers.add(fib);
+            if (checkNotifProps(fib.memoizedProps)) return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  function isFriendRequestNotificationRow(row) {
+    let hasConfirm = false;
+    let hasDelete = false;
+    for (const btn of row.querySelectorAll('button, [role="button"]')) {
+      const label = normalizeNotifText(btn.textContent || btn.getAttribute('aria-label'));
+      if (NOTIF_CONFIRM_BTN_RE.test(label)) hasConfirm = true;
+      else if (NOTIF_DELETE_BTN_RE.test(label)) hasDelete = true;
+    }
+
+    let hasFriendsLink = false;
+    for (const a of row.querySelectorAll('a[href]')) {
+      const href = a.getAttribute('href') || '';
+      if (FRIEND_REQ_HREF_RE.test(href)) return true;
+      if (/\/friends(?:[/?#]|$)/i.test(href)) hasFriendsLink = true;
+    }
+
+    const text = normalizeNotifText(row.textContent);
+    if (hasConfirm && hasDelete && (hasFriendsLink || /\bfriend\b/i.test(text) || hasFriendRequestRelayProp(row))) {
+      return true;
+    }
+
+    if (hasFriendRequestRelayProp(row)) return true;
+
+    const match = FRIEND_REQ_TEXT_RE.exec(text);
+    if (match) {
+      const prefix = text.slice(0, match.index);
+      if (!/["“”]/.test(prefix) && !COMMENT_OR_POST_CONTEXT_RE.test(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function sweepFriendRequestNotifications(roots = getNotificationScopeRoots()) {
+    if (!cfg.hideFriendRequestNotifs || !roots.length) return;
+    const rows = new Set();
+    for (const root of roots) {
+      for (const el of root.querySelectorAll('[role="listitem"], [role="row"], a[href], button, [role="button"]')) {
+        if (el.closest('h1, h2, [role="tablist"]')) continue;
+        if (el.matches('button, [role="button"]')) {
+          const t = normalizeNotifText(el.textContent || el.getAttribute('aria-label'));
+          if (!NOTIF_CONFIRM_BTN_RE.test(t)) continue;
+        }
+        const row = resolveNotificationRow(el, root);
+        if (row) rows.add(row);
+      }
+    }
+
+    for (const row of rows) {
+      const norm = normalizeNotifText(row.textContent);
+      if (norm.length < 15) continue;
+      const sig = `${norm.slice(0, 160)}|${row.querySelectorAll('button, [role="button"]').length}`;
+      if (row.dataset.bfNotifSig === sig) continue;
+      row.dataset.bfNotifSig = sig;
+      if (isFriendRequestNotificationRow(row)) {
+        row.setAttribute('data-bf-hidden', 'friend-request-notif');
+      } else if (row.getAttribute('data-bf-hidden') === 'friend-request-notif') {
+        row.removeAttribute('data-bf-hidden');
+      }
+    }
+  }
+
+  function syncNotificationFilter(auth = isAuthScreen()) {
+    if (!cfg.hideFriendRequestNotifs) {
+      detachNotifObserver();
+      return;
+    }
+    const roots = getNotificationScopeRoots(auth);
+    if (!roots.length) {
+      detachNotifObserver();
+      return;
+    }
+    const primaryRoot = roots[0];
+    if (watchedNotifRoot !== primaryRoot) {
+      detachNotifObserver();
+      watchedNotifRoot = primaryRoot;
+      notifObserver = new MutationObserver(scheduleNotifSweep);
+      notifObserver.observe(primaryRoot, { childList: true, subtree: true });
+    }
+    sweepFriendRequestNotifications(roots);
+  }
+
   let scanTimer = 0;
   let lastUrl = '';
   let lastAuth = null;
@@ -2582,6 +2855,7 @@
       showInlineComposer = false;
       clearComposerRequest();
     }
+    syncNotificationFilter(auth);
 
     // Track structural replacements around the feed or page; use subtree only until initial feed mounts.
     structureObserver.disconnect();
@@ -2638,7 +2912,11 @@
 
   function heartbeat() {
     if (document.hidden) return;
-    if (location.href !== lastUrl || (isHomeFeedPage(lastAuth) && !watchedFeedEl?.isConnected)) {
+    if (
+      location.href !== lastUrl ||
+      (isHomeFeedPage(lastAuth) && !watchedFeedEl?.isConnected) ||
+      (isNotificationsPage(lastAuth) && cfg.hideFriendRequestNotifs && !watchedNotifRoot?.isConnected)
+    ) {
       scheduleScan();
     }
     syncE2eeStuckHelper(lastAuth ?? isAuthScreen());
