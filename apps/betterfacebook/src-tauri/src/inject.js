@@ -3026,6 +3026,25 @@
     return 0;
   }
 
+  const BAD_SCRAPED_NAME_RE =
+    /^(?:active(?:\s+now|\s+\d+\s*[mhd]\s+ago)?|online|offline|away|busy|verified|home|friends|menu|browse|inbox|chats|groups|marketplace|notifications|video|watch|feeds|memories|saved|events|reels|profile|your profile|account|meta ai|\d+\+?)$/i;
+
+  function isValidScrapedName(text) {
+    const t = String(text || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    return t.length >= 2 && t.length <= 48 && !BAD_SCRAPED_NAME_RE.test(t);
+  }
+
+  function extractProfileNameFromAnchor(anchor) {
+    if (!anchor) return null;
+    for (const s of anchor.querySelectorAll('span[dir="auto"], span')) {
+      if (s.querySelector('span')) continue;
+      if (s.getAttribute('aria-hidden') === 'true') continue;
+      const t = (s.textContent || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+      if (isValidScrapedName(t)) return t;
+    }
+    return null;
+  }
+
   function scrapeUserAndBadges(auth) {
     if (auth) {
       cachedAvatarUrl = null;
@@ -3054,24 +3073,22 @@
     }
 
     if (!cachedUserName) {
-      // Try composer prompt ("What's on your mind, John Marc?") or hidden left nav profile link
-      const navSelector = isHomeFeedPage(auth)
-        ? '[role="navigation"] a[href*="/me"] span, [role="navigation"] ul li:first-child a span'
-        : '[role="navigation"] a[href*="/me"] span';
-      const navName = document.querySelector(navSelector);
-      const nt = (navName?.textContent || '').trim();
-      if (
-        nt &&
-        nt.length >= 2 &&
-        nt.length <= 42 &&
-        !/^(?:home|friends|menu|browse|inbox|chats|groups|marketplace|notifications|video|watch|feeds|memories|saved|events|reels)$/i.test(nt)
-      ) {
-        cachedUserName = nt;
-      } else if (isHomeFeedPage(auth)) {
+      // Try hidden left nav profile link (skipping sr-only status badges like "Active now") or composer prompt
+      const anchors = isHomeFeedPage(auth)
+        ? document.querySelectorAll('[role="navigation"] a[href*="/me"], [role="navigation"] ul li:first-child a')
+        : document.querySelectorAll('[role="navigation"] a[href*="/me"]');
+      for (const anchor of anchors) {
+        const found = extractProfileNameFromAnchor(anchor);
+        if (found) {
+          cachedUserName = found;
+          break;
+        }
+      }
+      if (!cachedUserName && isHomeFeedPage(auth)) {
         const spans = document.querySelectorAll('[role="main"] span');
         for (let i = 0; i < spans.length && i < 30; i++) {
           const m = (spans[i].textContent || '').match(/What['’]s on your mind,\s*([^?]+)\?/i);
-          if (m && m[1]) {
+          if (m && m[1] && isValidScrapedName(m[1])) {
             cachedUserName = m[1].trim();
             break;
           }

@@ -956,23 +956,48 @@
       let savingPreferences = null;
       let preferencesSave = null;
 
+      const BAD_PROFILE_NAME_RE =
+        /^(?:active(?:\s+now|\s+\d+\s*[mhd]\s+ago)?|online|offline|away|busy|verified|home|friends|menu|browse|inbox|chats|groups|marketplace|notifications|video|watch|feeds|memories|saved|events|reels|profile|your profile|account|meta ai|\d+\+?)$/i;
+
+      function isValidProfileName(name) {
+        const t = typeof name === 'string' ? name.trim() : '';
+        return t.length >= 2 && t.length <= 48 && !BAD_PROFILE_NAME_RE.test(t);
+      }
+
       function loadCachedProfileMeta(accountId) {
         if (!profileMeta.has(accountId)) {
           let meta = {};
+          let dirty = false;
           try {
             const stored = JSON.parse(localStorage.getItem('bf_meta_' + accountId));
             if (stored && typeof stored.avatarUrl === 'string') meta.avatarUrl = stored.avatarUrl;
-            if (stored && typeof stored.userName === 'string') meta.userName = stored.userName;
+            if (stored && typeof stored.userName === 'string') {
+              if (isValidProfileName(stored.userName)) {
+                meta.userName = stored.userName.trim();
+              } else {
+                dirty = true;
+              }
+            }
           } catch {}
           profileMeta.set(accountId, meta);
+          if (dirty) {
+            try {
+              localStorage.setItem('bf_meta_' + accountId, JSON.stringify(meta));
+            } catch {}
+          }
         }
         return profileMeta.get(accountId);
       }
 
       function saveCachedProfileMeta(accountId, patch) {
+        const cleanPatch = { ...patch };
+        if ('userName' in cleanPatch && !isValidProfileName(cleanPatch.userName)) {
+          delete cleanPatch.userName;
+        }
+        if (!Object.keys(cleanPatch).length) return false;
         const meta = loadCachedProfileMeta(accountId);
-        if (Object.entries(patch).every(([key, value]) => meta[key] === value)) return false;
-        Object.assign(meta, patch);
+        if (Object.entries(cleanPatch).every(([key, value]) => meta[key] === value)) return false;
+        Object.assign(meta, cleanPatch);
         try {
           localStorage.setItem('bf_meta_' + accountId, JSON.stringify(meta));
         } catch {}
