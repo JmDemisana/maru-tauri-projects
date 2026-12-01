@@ -1279,7 +1279,10 @@
       html[data-bf-ads="1"] [data-bf-hidden="ad"] { display: none !important; }
       html[data-bf-suggested="1"] [data-bf-hidden="suggested"] { display: none !important; }
       html[data-bf-reels="1"] [data-bf-hidden="reels"] { display: none !important; }
-      html[data-bf-hide-friend-notifs="1"] [data-bf-hidden="friend-request-notif"] { display: none !important; }
+      html[data-bf-notifs="1"][data-bf-hide-friend-notifs="1"] [data-bf-hidden="friend-request-notif"],
+      html[data-bf-hide-friend-notifs="1"] [role="dialog"][aria-label*="Notifications" i] [data-bf-hidden="friend-request-notif"] {
+        display: none !important;
+      }
       html[data-bf-shell="1"]:not([data-bf-notifs="1"]) [data-bf-docked-notifs="1"] { display: none !important; }
 
       html[data-bf-ads="1"] [aria-label="Sponsored"],
@@ -3362,12 +3365,21 @@
   const NOTIF_DELETE_BTN_RE = /^(?:delete|remove|i-delete|alisin)$/i;
   const NOTIF_ROW_ACTION_RE = /^(?:confirm|delete|remove|kumpirmahin|i-delete|alisin|more options|action options|notification actions)$/i;
 
+  function clearFriendRequestNotifTags(keepDialogs = true) {
+    document.querySelectorAll('[data-bf-hidden="friend-request-notif"]').forEach((el) => {
+      if (keepDialogs && el.closest('[role="dialog"][aria-label*="Notifications" i]')) return;
+      el.removeAttribute('data-bf-hidden');
+      delete el.dataset.bfNotifSig;
+    });
+  }
+
   function detachNotifObserver() {
     clearTimeout(notifSweepTimer);
     notifSweepTimer = 0;
     notifObserver?.disconnect();
     notifObserver = null;
     watchedNotifRoot = null;
+    clearFriendRequestNotifTags(cfg.hideFriendRequestNotifs);
   }
 
   function scheduleNotifSweep() {
@@ -3553,18 +3565,29 @@
     return false;
   }
 
+  function isFriendsRouteDom(root) {
+    if (!root) return false;
+    for (const h of root.querySelectorAll('h1, h2')) {
+      const t = normalizeNotifText(h.textContent);
+      if (/^(?:friends|friend requests?|suggestions|all friends)$/i.test(t)) return true;
+    }
+    return false;
+  }
+
   function sweepFriendRequestNotifications(roots = getNotificationScopeRoots()) {
     if (!cfg.hideFriendRequestNotifs || !roots.length) return;
     const rows = new Set();
     for (const root of roots) {
+      const isNotifDialog = root.matches('[role="dialog"][aria-label*="Notifications" i]');
+      if (!isNotifDialog && (!isNotificationsPage() || isFriendsRouteDom(root))) continue;
       for (const el of root.querySelectorAll('[role="listitem"], [role="row"], a[href], button, [role="button"]')) {
-        if (el.closest('h1, h2, [role="tablist"]')) continue;
+        if (el.closest('h1, h2, [role="tablist"], [role="navigation"]')) continue;
         if (el.matches('button, [role="button"]')) {
           const t = normalizeNotifText(el.textContent || el.getAttribute('aria-label'));
           if (!NOTIF_CONFIRM_BTN_RE.test(t)) continue;
         }
         const row = resolveNotificationRow(el, root);
-        if (row) rows.add(row);
+        if (row && !row.closest('[role="navigation"]')) rows.add(row);
       }
     }
 
@@ -3640,9 +3663,10 @@
     const vw = window.innerWidth || 0;
     if (vw < 400) return;
 
+    const foundPanels = new Set();
     for (const heading of document.querySelectorAll('h1, h2, h3, [role="heading"]')) {
       if (normalizeNotifText(heading.textContent) !== 'Notifications') continue;
-      if (heading.closest('[data-bf-masthead="1"], div[role="banner"], [data-bf-docked-notifs="1"]')) continue;
+      if (heading.closest('[data-bf-masthead="1"], div[role="banner"]')) continue;
 
       let panel = null;
       let cur = heading.parentElement;
@@ -3655,11 +3679,12 @@
         if (rect.width > 500) break;
         if (isNotificationsInboxPanel(cur)) {
           if (
-            rect.width >= 240 &&
-            rect.width <= 480 &&
-            rect.height >= 260 &&
-            rect.right >= vw - 48 &&
-            rect.left >= vw * 0.42
+            cur.hasAttribute('data-bf-docked-notifs') ||
+            (rect.width >= 240 &&
+              rect.width <= 480 &&
+              rect.height >= 260 &&
+              rect.right >= vw - 48 &&
+              rect.left >= vw * 0.42)
           ) {
             panel = cur;
           }
@@ -3667,7 +3692,14 @@
         cur = cur.parentElement;
       }
 
-      if (panel) {
+      if (panel) foundPanels.add(panel);
+    }
+
+    document.querySelectorAll('[data-bf-docked-notifs]').forEach((el) => {
+      if (!foundPanels.has(el)) el.removeAttribute('data-bf-docked-notifs');
+    });
+    for (const panel of foundPanels) {
+      if (!panel.hasAttribute('data-bf-docked-notifs')) {
         panel.setAttribute('data-bf-docked-notifs', '1');
       }
     }
