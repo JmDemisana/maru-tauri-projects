@@ -1375,6 +1375,11 @@
         object-fit: contain !important;
       }
 
+      /* Eliminate excess top gap on sticky side columns (e.g. Profile left column when scrolling up) */
+      html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-top="1"] {
+        top: var(--bf-sticky-top, 16px) !important;
+      }
+
       #bf-e2ee-helper {
         position: fixed;
         bottom: 18px;
@@ -1977,6 +1982,150 @@
     }
   }
 
+  const trackedStickyCols = new Set();
+  const trackedStickyBars = new Set();
+  let stickyStyleObserver = null;
+  let stickyRaf = 0;
+
+  function clearStickyColumnTracking() {
+    if (stickyRaf) {
+      cancelAnimationFrame(stickyRaf);
+      stickyRaf = 0;
+    }
+    stickyStyleObserver?.disconnect();
+    stickyStyleObserver = null;
+    for (const el of trackedStickyCols) {
+      el.removeAttribute('data-bf-sticky-top');
+      el.style.removeProperty('--bf-sticky-top');
+      el._bfLastRawTop = undefined;
+      el._bfLastDesiredTop = undefined;
+    }
+    trackedStickyCols.clear();
+    trackedStickyBars.clear();
+  }
+
+  function applyStickyColumnOffsets() {
+    stickyRaf = 0;
+    if (!trackedStickyCols.size || document.hidden) return;
+
+    let desiredTop = 16;
+    for (const bar of Array.from(trackedStickyBars)) {
+      if (!bar.isConnected) {
+        trackedStickyBars.delete(bar);
+        continue;
+      }
+      const r = bar.getBoundingClientRect();
+      if (r.top >= -4 && r.top <= 16 && r.height >= 36 && r.height <= 96 && r.width >= 320) {
+        try {
+          const cs = getComputedStyle(bar);
+          if (cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0.1) {
+            desiredTop = Math.max(desiredTop, Math.round(r.bottom) + 12);
+          }
+        } catch {}
+      }
+    }
+
+    for (const el of Array.from(trackedStickyCols)) {
+      if (!el.isConnected) {
+        trackedStickyCols.delete(el);
+        continue;
+      }
+      const rawTop = el.style.top || '';
+      if (rawTop === el._bfLastRawTop && desiredTop === el._bfLastDesiredTop) continue;
+
+      const hadAttr = el.hasAttribute('data-bf-sticky-top');
+      if (hadAttr) el.removeAttribute('data-bf-sticky-top');
+      let nativeTop = NaN;
+      try {
+        const cs = getComputedStyle(el);
+        if (cs.position === 'sticky') nativeTop = parseFloat(cs.top);
+      } catch {}
+      el._bfLastRawTop = rawTop;
+      el._bfLastDesiredTop = desiredTop;
+
+      if (Number.isFinite(nativeTop) && nativeTop > desiredTop + 4 && nativeTop <= 260) {
+        el.style.setProperty('--bf-sticky-top', `${desiredTop}px`);
+        el.setAttribute('data-bf-sticky-top', '1');
+      } else {
+        el.style.removeProperty('--bf-sticky-top');
+      }
+    }
+  }
+
+  function scheduleStickyColumnSync() {
+    if (!trackedStickyCols.size || stickyRaf || document.hidden) return;
+    stickyRaf = requestAnimationFrame(applyStickyColumnOffsets);
+  }
+
+  function syncStickyColumnOffsets(auth = isAuthScreen()) {
+    const main = document.querySelector('[role="main"]');
+    if (auth || !main || isHomeFeedPage(auth) || isMessengerPage(auth)) {
+      clearStickyColumnTracking();
+      return;
+    }
+
+    const mainRect = main.getBoundingClientRect();
+    if (mainRect.width < 600) {
+      clearStickyColumnTracking();
+      return;
+    }
+
+    const nextCols = new Set();
+    const nextBars = new Set();
+    for (const el of main.querySelectorAll('div')) {
+      if (el.hasAttribute('data-bf-wide-media') || el.closest(MODAL)) continue;
+      let pos = '';
+      try {
+        pos = getComputedStyle(el).position;
+      } catch {
+        continue;
+      }
+      if (pos !== 'sticky') continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= mainRect.width * 0.72 && r.height >= 36 && r.height <= 96) {
+        nextBars.add(el);
+      } else if (r.width >= 200 && r.width < mainRect.width * 0.72 && r.height >= 120) {
+        nextCols.add(el);
+      }
+    }
+
+    for (const prev of Array.from(trackedStickyCols)) {
+      if (!nextCols.has(prev)) {
+        prev.removeAttribute('data-bf-sticky-top');
+        prev.style.removeProperty('--bf-sticky-top');
+        prev._bfLastRawTop = undefined;
+        prev._bfLastDesiredTop = undefined;
+        trackedStickyCols.delete(prev);
+      }
+    }
+
+    trackedStickyBars.clear();
+    for (const b of nextBars) trackedStickyBars.add(b);
+
+    let addedCol = false;
+    for (const col of nextCols) {
+      if (!trackedStickyCols.has(col)) {
+        trackedStickyCols.add(col);
+        addedCol = true;
+      }
+    }
+
+    if (!trackedStickyCols.size) {
+      stickyStyleObserver?.disconnect();
+      stickyStyleObserver = null;
+      return;
+    }
+
+    if (addedCol || !stickyStyleObserver) {
+      stickyStyleObserver?.disconnect();
+      stickyStyleObserver = new MutationObserver(scheduleStickyColumnSync);
+      for (const col of trackedStickyCols) {
+        stickyStyleObserver.observe(col, { attributes: true, attributeFilter: ['style'] });
+      }
+    }
+    applyStickyColumnOffsets();
+  }
+
   // ── 7. Account Switcher on Signed-out Pages ────────────────────────────────
   function syncAuthPersonalization(auth = isAuthScreen()) {
     let switchBtn = document.getElementById('bf-auth-switch');
@@ -2039,6 +2188,8 @@
         if (watchedFeedEl.getBoundingClientRect().top + backfillColumnBottom < window.innerHeight + getMasonryPreloadPx(effCols)) {
           scheduleFeedBackfill();
         }
+      } else if (trackedStickyCols.size) {
+        scheduleStickyColumnSync();
       }
     },
     { passive: true }
@@ -3795,6 +3946,7 @@
       syncNotificationFilter(auth);
       syncDockedNotifsRail(auth);
       syncWideScreenLayout(auth);
+      syncStickyColumnOffsets(auth);
     } catch {}
 
     // Track structural replacements around the feed or page; use subtree only until initial feed mounts.
