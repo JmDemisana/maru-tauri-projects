@@ -312,9 +312,25 @@ pub fn save_early(settings: &BetterFacebookSettings) -> Result<(), String> {
     let path = settings_file_path();
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let raw = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    if let Err(error) = fs::write(&temp, raw).and_then(|()| fs::rename(&temp, &path)) {
-        let _ = fs::remove_file(temp);
+    if let Err(error) = fs::write(&temp, raw) {
+        let _ = fs::remove_file(&temp);
         return Err(error.to_string());
+    }
+    for attempt in 0..5 {
+        match fs::rename(&temp, &path) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if attempt < 4
+                    && (error.kind() == ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(32) | Some(5))) =>
+            {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&temp);
+                return Err(error.to_string());
+            }
+        }
     }
     Ok(())
 }

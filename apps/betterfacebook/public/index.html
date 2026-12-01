@@ -892,7 +892,7 @@
             <div class="ios-row" style="cursor:default">
               <div>
                 <div class="ios-row-title">Repair Encrypted Chats</div>
-                <div class="ios-row-sub">Fix personal chats stuck loading and re-ask for your PIN (keeps you signed in)</div>
+                <div class="ios-row-sub">Clear Messenger caches to fix stuck chats (keeps your PIN and login)</div>
               </div>
               <button class="pill-action" id="btn-repair-e2ee" type="button">Repair</button>
             </div>
@@ -979,6 +979,14 @@
         return true;
       }
 
+      function clearCachedProfileMeta(accountId) {
+        if (!accountId) return;
+        profileMeta.delete(accountId);
+        try {
+          localStorage.removeItem('bf_meta_' + accountId);
+        } catch {}
+      }
+
       window.__shellApplySettings = (next) => {
         if (!next) return;
         next = { ...cfg, ...next };
@@ -1035,9 +1043,14 @@
         }
       };
 
-      window.__shellOpenSettings = () => {
-        setMenuOpen(true);
+      window.__shellOpenSettings = (notify = true) => {
+        if (notify) setMenuOpen(true);
+        else reflectMenuOpen(true);
         document.getElementById('prefs-accordion').classList.add('expanded');
+      };
+
+      window.__shellOverlayOpened = () => {
+        if (!menuOpen) reflectMenuOpen(true);
       };
 
       window.__shellOpenAccountSwitcher = () => {
@@ -1317,7 +1330,26 @@
             rm.className = 'pill-action';
             rm.style.color = 'var(--danger)';
             rm.textContent = 'Remove';
-            rm.onclick = () => runAccountAction('remove_account', { accountId: acc.id }, 'Could not remove the account.');
+            let removeTimer = null;
+            rm.onclick = async () => {
+              if (accountActionPending) return;
+              if (removeTimer === null) {
+                rm.textContent = 'Confirm';
+                rm.style.background = 'var(--danger)';
+                rm.style.color = '#fff';
+                removeTimer = setTimeout(() => {
+                  removeTimer = null;
+                  rm.textContent = 'Remove';
+                  rm.style.background = '';
+                  rm.style.color = 'var(--danger)';
+                }, 4000);
+                return;
+              }
+              clearTimeout(removeTimer);
+              removeTimer = null;
+              const ok = await runAccountAction('remove_account', { accountId: acc.id }, 'Could not remove the account.');
+              if (ok) clearCachedProfileMeta(acc.id);
+            };
             actions.appendChild(rm);
           }
 
@@ -1349,7 +1381,7 @@
         if (isAuth) {
           toggleAccountsDrawer();
         } else {
-          navigate('https://www.facebook.com/me/');
+          navigate('https://www.facebook.com/me/', 'profile');
         }
       };
 
@@ -1421,10 +1453,12 @@
           return;
         }
         resetLogoutConfirmation();
+        clearCachedProfileMeta(cfg.activeAccountId);
         runAccountAction('logout_current_fb', undefined, 'Could not log out.');
       };
 
       document.addEventListener('keydown', (e) => {
+        const inInput = !!e.target?.closest?.('input, textarea');
         if ((e.ctrlKey || e.metaKey) && e.key === ',' && !e.repeat) {
           e.preventDefault();
           if (menuOpen) setMenuOpen(false);
@@ -1434,9 +1468,19 @@
           e.preventDefault();
           invoke('toggle_main_fullscreen')?.catch(() => {});
         }
+        if (e.key === 'F5') {
+          e.preventDefault();
+          invoke('fb_history_action', { action: 'reload' });
+        }
         if (e.key === 'Escape' && menuOpen) setMenuOpen(false);
-        if (e.altKey && e.key === 'ArrowLeft') invoke('fb_history_action', { action: 'back' });
-        if (e.altKey && e.key === 'ArrowRight') invoke('fb_history_action', { action: 'forward' });
+        if (!inInput && e.altKey && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          invoke('fb_history_action', { action: 'back' });
+        }
+        if (!inInput && e.altKey && e.key === 'ArrowRight') {
+          e.preventDefault();
+          invoke('fb_history_action', { action: 'forward' });
+        }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
           e.preventDefault();
           invoke('fb_history_action', { action: 'reload' });

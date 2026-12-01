@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    webview::{Color, NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder},
+    webview::{Color, DownloadEvent, NewWindowResponse, PageLoadEvent, Webview, WebviewBuilder},
     window::WindowBuilder,
     AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Rect, State,
     Theme, Url, WebviewUrl, WindowEvent,
@@ -93,6 +93,48 @@ fn is_internal_facebook_host(host: &str) -> bool {
         || h.ends_with(".meta.com")
         || h == "fbsbx.com"
         || h.ends_with(".fbsbx.com")
+}
+
+fn is_media_download_url(url: &Url) -> bool {
+    if url.scheme() == "blob" {
+        return true;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let h = host.to_ascii_lowercase();
+    let is_cdn = h == "fbcdn.net"
+        || h.ends_with(".fbcdn.net")
+        || h == "fbsbx.com"
+        || h.ends_with(".fbsbx.com");
+    let has_dl_param = url
+        .query_pairs()
+        .any(|(k, v)| (k == "dl" && v == "1") || (k == "download" && v == "1"));
+    is_cdn || has_dl_param
+}
+
+fn unique_download_path(dir: &std::path::Path, file_name: &std::ffi::OsStr) -> std::path::PathBuf {
+    let target = dir.join(file_name);
+    if !target.exists() {
+        return target;
+    }
+    let stem = target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("facebook-media")
+        .to_string();
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    for i in 1..=999 {
+        let candidate = dir.join(format!("{stem} ({i}){ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    target
 }
 
 fn is_facebook_web_host(host: &str) -> bool {
@@ -609,6 +651,11 @@ fn finish_fb_reopen(app: &AppHandle, pending: &AtomicBool) {
         let _ = shell.eval("window.__shellSetContentLoading?.(false);");
     }
     relayout_webviews(app);
+    if !OVERLAY_OPEN.load(Ordering::SeqCst) {
+        if let Some(fb) = app.get_webview("fb") {
+            let _ = fb.set_focus();
+        }
+    }
 }
 
 fn reopen_messenger(app: &AppHandle, mut thread: Option<Url>) {
@@ -634,7 +681,7 @@ fn reopen_messenger(app: &AppHandle, mut thread: Option<Url>) {
                         let _ = shell.eval("window.__shellSetContentLoading?.(true);");
                     }
                     relayout_webviews(&app_for_close);
-                    let pid = WEBVIEW_BROWSER_PID.load(Ordering::Relaxed);
+                    let pid = WEBVIEW_BROWSER_PID.swap(0, Ordering::Relaxed);
                     fb.close().map_err(|e| e.to_string())?;
                     Ok(pid)
                 })();
@@ -850,14 +897,22 @@ fn fb_history_action(app: AppHandle, action: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_overlay_open(app: AppHandle, open: bool) {
+fn set_overlay_open(app: AppHandle, open: bool, section: Option<String>) {
     OVERLAY_OPEN.store(open, Ordering::SeqCst);
     relayout_webviews(&app);
-    if open && IS_AUTH_SCREEN.load(Ordering::SeqCst) {
+    if open {
         if let Some(shell) = app.get_webview("shell") {
-            let _ = shell.eval("window.__shellOpenAccountSwitcher?.();");
+            if IS_AUTH_SCREEN.load(Ordering::SeqCst) {
+                let _ = shell.eval("window.__shellOpenAccountSwitcher?.();");
+            } else if section.as_deref() == Some("settings") {
+                let _ = shell.eval("window.__shellOpenSettings?.(false);");
+            } else {
+                let _ = shell.eval("window.__shellOverlayOpened?.();");
+            }
             let _ = shell.set_focus();
         }
+    } else if let Some(fb) = app.get_webview("fb") {
+        let _ = fb.set_focus();
     }
 }
 
@@ -1119,6 +1174,49 @@ fn add_facebook_webview(
     let fb_builder = WebviewBuilder::new("fb", WebviewUrl::External(start_url))
         .data_directory(profile_webview_dir(&initial_settings.active_account_id))
         .background_color(Color(24, 25, 26, 255))
+        .disable_drag_drop_handler()
+        .on_download(move |webview, event| {
+            match event {
+                DownloadEvent::Requested {
+                    url: _,
+                    destination,
+                } => {
+                    if let Ok(downloads_dir) = webview.app_handle().path().download_dir() {
+                        let _ = std::fs::create_dir_all(&downloads_dir);
+                        let file_name = destination
+                            .file_name()
+                            .filter(|n| !n.is_empty())
+                            .map(std::ffi::OsString::from)
+                            .unwrap_or_else(|| std::ffi::OsString::from("facebook-media"));
+                        *destination = unique_download_path(&downloads_dir, &file_name);
+                    }
+                    true
+                }
+                DownloadEvent::Finished {
+                    url: _,
+                    path,
+                    success,
+                } => {
+                    let msg = if success {
+                        match path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str())
+                        {
+                            Some(name) => format!("Downloaded {name} to Downloads"),
+                            None => "Download complete".to_string(),
+                        }
+                    } else {
+                        "Download failed".to_string()
+                    };
+                    if let Ok(escaped) = serde_json::to_string(&msg) {
+                        let _ = webview.eval(&format!("window.__bfShowToast?.({escaped});"));
+                    }
+                    true
+                }
+                _ => true,
+            }
+        })
         .initialization_script(build_inject_bundle(
             &initial_settings,
             startup_thread.as_ref(),
@@ -1182,7 +1280,7 @@ fn add_facebook_webview(
                 open_in_default_browser(&app_for_new_win, &target);
                 return NewWindowResponse::Deny;
             }
-            if target.as_str() == "about:blank" || features.size().is_some() {
+            if target.as_str() == "about:blank" || features.size().is_some() || is_media_download_url(&target) {
                 return NewWindowResponse::Allow;
             }
             if is_encrypted_messenger_thread(&target) {
@@ -1215,15 +1313,17 @@ fn add_facebook_webview(
             NewWindowResponse::Deny
         })
         .on_page_load(move |webview, payload| {
+            let is_http_in_app = matches!(payload.url().scheme(), "http" | "https")
+                && is_allowed_in_app_url(payload.url());
             if payload.event() == PageLoadEvent::Finished {
                 fallback_for_load.store(false, Ordering::Relaxed);
-                if is_allowed_in_app_url(payload.url()) {
+                if is_http_in_app {
                     if let Some(ref reopening) = reopening_for_load {
                         finish_fb_reopen(&app_for_load, reopening);
                     }
                 }
             }
-            if payload.event() == PageLoadEvent::Finished && is_allowed_in_app_url(payload.url()) {
+            if payload.event() == PageLoadEvent::Finished && is_http_in_app {
                 // Never rewrite `preferred_fb_origin` from the loaded host. WebView2
                 // storage (IndexedDB, where Messenger keeps its E2EE device key) is
                 // per-origin, so one www/web flip made Secure Storage look empty and
@@ -1439,7 +1539,7 @@ pub fn run() {
                             OVERLAY_OPEN.store(true, Ordering::SeqCst);
                             restore_and_focus_main(app);
                             if let Some(shell) = app.get_webview("shell") {
-                                let _ = shell.eval("window.__shellOpenSettings?.();");
+                                let _ = shell.eval("window.__shellOpenSettings?.(false);");
                                 let _ = shell.set_focus();
                             }
                         }

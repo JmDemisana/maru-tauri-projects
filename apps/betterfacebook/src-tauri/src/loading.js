@@ -61,7 +61,7 @@
       return;
     }
     const isHome =
-      (location.pathname === '/' || location.pathname === '') &&
+      (location.pathname === '/' || location.pathname === '' || location.pathname === '/home.php') &&
       !location.hostname.includes('messenger.com') &&
       root.getAttribute('data-bf-auth') !== '1';
     const wantMultiCol =

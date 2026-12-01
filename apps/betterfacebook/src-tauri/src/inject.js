@@ -11,7 +11,7 @@
     const target = new URL(requested.url);
     if (target.origin !== location.origin) return;
     if (location.hash === '#__bf_native_messenger_thread' &&
-        target.pathname === location.pathname && target.search === location.search) {
+        normPath(target.pathname) === normPath(location.pathname) && target.search === location.search) {
       history.replaceState(history.state, '', target.href);
       return;
     }
@@ -40,10 +40,14 @@
         return;
       }
       const link = document.readyState !== 'loading' &&
-        [...document.querySelectorAll('a[href*="/messages/e2ee/t/"]')].find(anchor =>
-          anchor.getClientRects().length && ['', '_self'].includes(anchor.target) &&
-          matches(new URL(anchor.href))
-        );
+        [...document.querySelectorAll('a[href*="/messages/e2ee/t/"]')].find(anchor => {
+          if (!anchor.getClientRects().length || !['', '_self'].includes(anchor.target)) return false;
+          try {
+            return matches(new URL(anchor.href, location.href));
+          } catch {
+            return false;
+          }
+        });
       if (!link) linkReadyAt = 0;
       else if (!linkReadyAt) linkReadyAt = Date.now() + 3500;
       // Messenger may render the row before its encrypted history worker is ready.
@@ -538,7 +542,7 @@
     const path = parsed.pathname.toLowerCase();
     const isShimHost = host === 'l.facebook.com' || host === 'lm.facebook.com';
     const isShimPath =
-      (host === 'facebook.com' || host.endsWith('.facebook.com') || host.endsWith('.messenger.com')) &&
+      (host === 'facebook.com' || host.endsWith('.facebook.com') || host === 'messenger.com' || host.endsWith('.messenger.com')) &&
       (path === '/l.php' || path.startsWith('/flx/warn'));
 
     if (isShimHost || isShimPath) {
@@ -549,6 +553,7 @@
         } catch {
           return null;
         }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
       }
     }
 
@@ -574,6 +579,7 @@
       h.endsWith('.fb.com') ||
       h === 'meta.com' ||
       h.endsWith('.meta.com') ||
+      h === 'fbsbx.com' ||
       h.endsWith('.fbsbx.com')
     );
   }
@@ -584,7 +590,7 @@
     const target = event.target;
     if (!target || typeof target.closest !== 'function') return;
     const anchor = target.closest('a[href]');
-    if (!anchor) return;
+    if (!anchor || anchor.hasAttribute('download')) return;
     const rawHref = anchor.getAttribute('href');
     if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
 
@@ -618,7 +624,7 @@
     (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === ',' && !e.repeat) {
         e.preventDefault();
-        invoke('set_overlay_open', { open: true })?.catch(() => {});
+        invoke('set_overlay_open', { open: true, section: 'settings' })?.catch(() => {});
         return;
       }
       if (e.key === 'F11' && !e.repeat) {
@@ -638,7 +644,7 @@
       }
       if (e.key === 'Escape') {
         closeContextMenu();
-        if (isStoriesViewer()) {
+        if (isStoriesViewer() && !isEditableTarget(e.target)) {
           closeImmersiveViewer();
         }
       }
@@ -793,17 +799,88 @@
         }
       }
 
-      const img = target.tagName === 'IMG' ? target : target.querySelector?.('img[src]');
-      if (img && img.src && img.src.startsWith('http') && items.length < 3) {
+      function triggerMediaDownload(src, fallbackName) {
+        const cleanName = (() => {
+          try {
+            const u = new URL(src, location.href);
+            const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+            if (seg && /\.[a-z0-9]{2,5}$/i.test(seg)) return decodeURIComponent(seg);
+          } catch {}
+          return fallbackName;
+        })();
+        const saveBlob = (blob) => {
+          const objUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = objUrl;
+          a.download = cleanName;
+          a.style.display = 'none';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
+        };
+        fetch(src, { credentials: 'include' })
+          .then((res) => (res.ok ? res.blob() : Promise.reject(new Error('fetch failed'))))
+          .then(saveBlob)
+          .catch(() => {
+            try {
+              const dlUrl = new URL(src, location.href);
+              if (/\.fbcdn\.net$|\.fbsbx\.com$/i.test(dlUrl.hostname) && !dlUrl.searchParams.has('dl')) {
+                dlUrl.searchParams.set('dl', '1');
+              }
+              const a = document.createElement('a');
+              a.href = dlUrl.href;
+              a.download = cleanName;
+              a.style.display = 'none';
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+            } catch {
+              invoke('open_external_url', { url: src })?.catch(() => {});
+            }
+          });
+      }
+
+      const img =
+        target.tagName === 'IMG'
+          ? target
+          : target.querySelector?.('img[src]') ||
+            target
+              .closest?.('[data-visualcompletion="media-vc-image"], a[href*="/photo"], [role="img"]')
+              ?.querySelector?.('img[src]');
+      if (img && img.src && (img.src.startsWith('http') || img.src.startsWith('blob:'))) {
         const src = img.src;
         items.push({
-          label: 'Open Photo in Browser',
-          action: () => invoke('open_external_url', { url: src })?.catch(() => {}),
+          label: 'Save Photo',
+          action: () => triggerMediaDownload(src, 'facebook-photo.jpg'),
         });
-        items.push({
-          label: 'Copy Photo Link',
-          action: () => navigator.clipboard?.writeText(src)?.catch(() => {}),
-        });
+        if (src.startsWith('http')) {
+          items.push({
+            label: 'Open Photo in Browser',
+            action: () => invoke('open_external_url', { url: src })?.catch(() => {}),
+          });
+          items.push({
+            label: 'Copy Photo Link',
+            action: () => navigator.clipboard?.writeText(src)?.catch(() => {}),
+          });
+        }
+      }
+
+      const vid =
+        target.tagName === 'VIDEO'
+          ? target
+          : target.querySelector?.('video') ||
+            (target.closest?.('[data-visualcompletion="media-vc-image"], [role="presentation"]')
+              ?.parentElement?.querySelector?.('video') ??
+              null);
+      if (vid) {
+        const vSrc = vid.currentSrc || vid.getAttribute('src') || '';
+        if (vSrc && vSrc.startsWith('http')) {
+          items.push({
+            label: 'Save Video',
+            action: () => triggerMediaDownload(vSrc, 'facebook-video.mp4'),
+          });
+        }
       }
 
       openNativeContextMenu(e.clientX, e.clientY, items);
@@ -919,14 +996,7 @@
   // ── 5. Route, Auth, Story Viewer & Edge-to-Edge Detection ──────────────────
   function isAuthScreen() {
     const p = location.pathname;
-    if (
-      p.startsWith('/login') ||
-      p.startsWith('/checkpoint') ||
-      p.startsWith('/recover') ||
-      p.startsWith('/two_step_verification') ||
-      p.startsWith('/authentication') ||
-      p.startsWith('/reg')
-    ) {
+    if (/^\/(?:login|checkpoint|recover|two_step_verification|authentication|reg)(?:\/|$|\.)/i.test(p)) {
       return true;
     }
     if (
@@ -967,7 +1037,7 @@
   function isHomeFeedPage(auth) {
     const p = location.pathname;
     return (
-      (p === '/' || p === '') &&
+      (p === '/' || p === '' || p === '/home.php') &&
       !location.hostname.includes('messenger.com') &&
       !(auth ?? isAuthScreen())
     );
@@ -1012,9 +1082,11 @@
   function closeImmersiveViewer() {
     const beforeHref = location.href;
     const closeCandidates = document.querySelectorAll(
-      'div[role="banner"] [aria-label="Close"], [role="dialog"] [aria-label="Close"], a[aria-label="Close"], [role="button"][aria-label="Close"]'
+      '[role="dialog"] [aria-label="Close"], a[aria-label="Close"], [role="button"][aria-label="Close"], div[role="banner"] [aria-label="Close"]'
     );
     for (const btn of closeCandidates) {
+      if (btn.id === 'bf-viewer-close' || btn.closest('[data-bf-masthead="1"]')) continue;
+      if (btn.getClientRects().length === 0) continue;
       try {
         btn.click();
         break;
@@ -1694,8 +1766,7 @@
         el.getAttribute('role') === 'banner' ||
         el.hasAttribute('data-bf-masthead') ||
         el.matches(MODAL) ||
-        el.closest(MODAL) ||
-        el.querySelector(MODAL)
+        el.closest(MODAL)
       ) {
         continue;
       }
@@ -1806,7 +1877,7 @@
 
   window.addEventListener('resize', () => {
     scheduleMasonryLayout(false);
-    if (isMessengerPage()) scheduleScan();
+    if (isMessengerPage() || isNotificationsPage() || isSinglePostOrPhotoPage()) scheduleScan();
   });
 
   window.addEventListener(
@@ -1843,6 +1914,10 @@
   }
 
   function teardownMasonry(feedEl) {
+    if (masonryRaf) {
+      cancelAnimationFrame(masonryRaf);
+      masonryRaf = 0;
+    }
     if (!feedEl?.hasAttribute('data-bf-masonry')) return;
     stopObservingMasonry();
     clearTimeout(backfillTimer);
@@ -2266,11 +2341,12 @@
     status.id = 'bf-composer-status';
     status.setAttribute('role', 'status');
     status.textContent = text;
-    if (!status.isConnected) document.body.appendChild(status);
+    if (!status.isConnected && document.body) document.body.appendChild(status);
     setTimeout(() => {
       if (status.textContent === text) status.remove();
     }, 5000);
   }
+  window.__bfShowToast = showComposerStatus;
 
   function clearComposerRequest() {
     clearTimeout(composerTimer);
@@ -2328,7 +2404,10 @@
       return;
     }
     if (!isHomeFeedPage()) {
-      window.location.assign(`${location.origin}/${POST_INTENT}`);
+      const origin = location.hostname.includes('messenger.com')
+        ? (cfg.preferredFbOrigin || 'https://www.facebook.com').replace(/\/+$/, '')
+        : location.origin;
+      window.location.assign(`${origin}/${POST_INTENT}`);
       return;
     }
     composerDeadline = Date.now() + COMPOSER_WAIT_MS;
@@ -2727,6 +2806,17 @@
       const observer = new MutationObserver(() => queuePostUnit(unit));
       observer.observe(unit, { childList: true, subtree: true, characterData: true });
       const timer = setTimeout(() => {
+        if (document.hidden) {
+          finishHydratingUnit(unit);
+          rescanFeedOnShow = true;
+          return;
+        }
+        const lateVerdict = inspectDomAdSignals(unit, true) || inspectReactPropsDeep(unit);
+        if (lateVerdict) {
+          markHiddenUnit(unit, lateVerdict);
+          scheduleMasonryLayout(false);
+          return;
+        }
         unit.dataset.bfChecked = 'done';
         finishHydratingUnit(unit);
       }, 12000);
@@ -2783,7 +2873,7 @@
       const spans = el.querySelectorAll('span');
       for (const s of spans) {
         const t = (s.textContent || '').trim();
-        if (/^\d{1,2}\+?$/.test(t)) return parseInt(t, 10) || 0;
+        if (/^\d{1,3}\+?$/.test(t)) return parseInt(t, 10) || 0;
       }
     }
     return 0;
@@ -2818,11 +2908,19 @@
 
     if (!cachedUserName) {
       // Try composer prompt ("What's on your mind, John Marc?") or hidden left nav profile link
-      const navName = document.querySelector('[role="navigation"] a[href*="/me"] span, [role="navigation"] ul li:first-child a span');
+      const navSelector = isHomeFeedPage(auth)
+        ? '[role="navigation"] a[href*="/me"] span, [role="navigation"] ul li:first-child a span'
+        : '[role="navigation"] a[href*="/me"] span';
+      const navName = document.querySelector(navSelector);
       const nt = (navName?.textContent || '').trim();
-      if (nt && nt.length >= 2 && nt.length <= 42 && !/home|friends|menu/i.test(nt)) {
+      if (
+        nt &&
+        nt.length >= 2 &&
+        nt.length <= 42 &&
+        !/^(?:home|friends|menu|browse|inbox|chats|groups|marketplace|notifications|video|watch|feeds|memories|saved|events|reels)$/i.test(nt)
+      ) {
         cachedUserName = nt;
-      } else {
+      } else if (isHomeFeedPage(auth)) {
         const spans = document.querySelectorAll('[role="main"] span');
         for (let i = 0; i < spans.length && i < 30; i++) {
           const m = (spans[i].textContent || '').match(/What['’]s on your mind,\s*([^?]+)\?/i);
@@ -2878,6 +2976,7 @@
     postTimer = 0;
     pendingPosts.clear();
     watchedFeedEl = null;
+    reconcileFeedSentinels();
     document.documentElement.style.removeProperty('--bf-feed-span');
     rescanFeedOnShow = false;
   }
@@ -3343,7 +3442,7 @@
 
     const commentsEl =
       main.querySelector('[aria-label*="Write a comment" i], [aria-label*="Leave a comment" i], [aria-label*="Reply" i]') ||
-      main.querySelector('[contenteditable="true"][role="textbox"], form') ||
+      main.querySelector('[contenteditable="true"][role="textbox"], form:not([role="search"])') ||
       null;
 
     if (!mediaEl || !commentsEl) {
@@ -3573,11 +3672,10 @@
       document.documentElement.setAttribute('data-bf-modal', modalFlag);
     }
     syncE2eeStuckHelper(curAuth);
-    try {
-      syncDockedNotifsRail(curAuth);
-      syncWideScreenLayout(curAuth);
-    } catch {}
     if (++tick % 3 === 0) {
+      try {
+        syncDockedNotifsRail(curAuth);
+      } catch {}
       const auth = isAuthScreen();
       if (auth !== lastAuth || !document.getElementById('bf-content-style')) scheduleScan();
       else if (lastUrl === location.href) pushRouteAndStats(auth, tick === 3);
@@ -3602,7 +3700,7 @@
       const target = new URL(location.href);
       target.hash = '';
       history.replaceState(history.state, '', target.href);
-      window.__bfOpenPostComposer();
+      if (isHomeFeedPage()) window.__bfOpenPostComposer();
     }
     window.navigation?.addEventListener('currententrychange', scheduleScan);
     window.addEventListener('popstate', scheduleScan);
