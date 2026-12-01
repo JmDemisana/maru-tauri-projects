@@ -3028,14 +3028,43 @@
 
   const BAD_SCRAPED_NAME_RE =
     /^(?:active(?:\s+now|\s+\d+\s*[mhd]\s+ago)?|online|offline|away|busy|verified|home|friends|menu|browse|inbox|chats|groups|marketplace|notifications|video|watch|feeds|memories|saved|events|reels|profile|your profile|account|meta ai|\d+\+?)$/i;
+  const NON_PROFILE_PATH_RE =
+    /^\/(?:messages|memories|groups|friends|watch|videos|marketplace|saved|events|notifications|feeds|pages|bookmarks|gaming|reels|reel|stories|photo|photos|search|settings|help|privacy|ads|business)(?:\/|$)/i;
 
   function isValidScrapedName(text) {
     const t = String(text || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
     return t.length >= 2 && t.length <= 48 && !BAD_SCRAPED_NAME_RE.test(t);
   }
 
+  function extractCurrentUserInitialName() {
+    try {
+      const cuid = typeof window.require === 'function' ? window.require('CurrentUserInitialData') : null;
+      if (cuid && typeof cuid.NAME === 'string' && isValidScrapedName(cuid.NAME)) {
+        return cuid.NAME.trim();
+      }
+    } catch {}
+    for (const s of document.querySelectorAll('script[type="application/json"]')) {
+      const txt = s.textContent;
+      if (!txt || !txt.includes('"CurrentUserInitialData"')) continue;
+      const m = txt.match(/"CurrentUserInitialData"\s*,\s*\[\]\s*,\s*\{[^}]*?"NAME"\s*:\s*"((?:\\.|[^"\\])+)"/);
+      if (m) {
+        try {
+          const decoded = JSON.parse(`"${m[1]}"`);
+          if (isValidScrapedName(decoded)) return decoded.trim();
+        } catch {}
+      }
+    }
+    return null;
+  }
+
   function extractProfileNameFromAnchor(anchor) {
-    if (!anchor) return null;
+    if (!anchor || anchor.closest('[data-bf-masthead="1"], [role="banner"], [role="main"]')) return null;
+    try {
+      const u = new URL(anchor.href, location.href);
+      if (u.pathname === '/' || NON_PROFILE_PATH_RE.test(u.pathname)) return null;
+    } catch {
+      return null;
+    }
     for (const s of anchor.querySelectorAll('span[dir="auto"], span')) {
       if (s.querySelector('span')) continue;
       if (s.getAttribute('aria-hidden') === 'true') continue;
@@ -3073,23 +3102,22 @@
     }
 
     if (!cachedUserName) {
-      // Try hidden left nav profile link (skipping sr-only status badges like "Active now") or composer prompt
-      const anchors = isHomeFeedPage(auth)
-        ? document.querySelectorAll('[role="navigation"] a[href*="/me"], [role="navigation"] ul li:first-child a')
-        : document.querySelectorAll('[role="navigation"] a[href*="/me"]');
-      for (const anchor of anchors) {
-        const found = extractProfileNameFromAnchor(anchor);
-        if (found) {
-          cachedUserName = found;
-          break;
-        }
-      }
+      cachedUserName = extractCurrentUserInitialName();
       if (!cachedUserName && isHomeFeedPage(auth)) {
         const spans = document.querySelectorAll('[role="main"] span');
         for (let i = 0; i < spans.length && i < 30; i++) {
           const m = (spans[i].textContent || '').match(/What['’]s on your mind,\s*([^?]+)\?/i);
           if (m && m[1] && isValidScrapedName(m[1])) {
             cachedUserName = m[1].trim();
+            break;
+          }
+        }
+      }
+      if (!cachedUserName && isHomeFeedPage(auth)) {
+        for (const anchor of document.querySelectorAll('[role="navigation"] ul li:first-child a')) {
+          const found = extractProfileNameFromAnchor(anchor);
+          if (found) {
+            cachedUserName = found;
             break;
           }
         }

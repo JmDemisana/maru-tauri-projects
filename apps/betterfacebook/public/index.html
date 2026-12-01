@@ -785,10 +785,7 @@
 
           <div id="accounts-drawer">
             <div id="accounts-list" style="display:flex;flex-direction:column;gap:6px"></div>
-            <form class="add-acc-bar" id="add-account-form">
-              <input id="new-account-name" type="text" placeholder="Add another account (e.g. Alt, School)..." autocomplete="off" />
-              <button class="pill-action primary" type="submit">Add</button>
-            </form>
+            <button class="pill-action primary" id="btn-add-account" type="button" style="width:100%;margin-top:4px">+ Add Account</button>
           </div>
         </div>
 
@@ -950,7 +947,6 @@
       let isAuth = false;
       let logoutTimer = null;
       let accountsDirty = true;
-      let activeRename = null;
       let accountActionPending = false;
       let pendingPreferences = {};
       let savingPreferences = null;
@@ -972,8 +968,9 @@
             const stored = JSON.parse(localStorage.getItem('bf_meta_' + accountId));
             if (stored && typeof stored.avatarUrl === 'string') meta.avatarUrl = stored.avatarUrl;
             if (stored && typeof stored.userName === 'string') {
-              if (isValidProfileName(stored.userName)) {
+              if (stored.nameV >= 2 && isValidProfileName(stored.userName)) {
                 meta.userName = stored.userName.trim();
+                meta.nameV = stored.nameV;
               } else {
                 dirty = true;
               }
@@ -991,8 +988,13 @@
 
       function saveCachedProfileMeta(accountId, patch) {
         const cleanPatch = { ...patch };
-        if ('userName' in cleanPatch && !isValidProfileName(cleanPatch.userName)) {
-          delete cleanPatch.userName;
+        if ('userName' in cleanPatch) {
+          if (isValidProfileName(cleanPatch.userName)) {
+            cleanPatch.userName = cleanPatch.userName.trim();
+            cleanPatch.nameV = 2;
+          } else {
+            delete cleanPatch.userName;
+          }
         }
         if (!Object.keys(cleanPatch).length) return false;
         const meta = loadCachedProfileMeta(accountId);
@@ -1053,7 +1055,14 @@
         if (!isAuth && (avatarUrl || userName)) {
           const patch = {};
           if (avatarUrl) patch.avatarUrl = avatarUrl;
-          if (userName) patch.userName = userName;
+          if (userName && isValidProfileName(userName)) {
+            const cleanName = userName.trim();
+            patch.userName = cleanName;
+            const activeAcc = (cfg.accounts || []).find((a) => a.id === cfg.activeAccountId);
+            if (activeAcc && activeAcc.name !== cleanName && !accountActionPending) {
+              invoke('rename_account', { accountId: activeAcc.id, name: cleanName })?.catch(() => {});
+            }
+          }
           profileChanged = saveCachedProfileMeta(cfg.activeAccountId, patch);
         }
         if (authChanged || profileChanged) renderProfileAvatars();
@@ -1219,11 +1228,9 @@
         document.getElementById('menu-acc-name').textContent = isAuth ? slotLabel : realName;
         document.getElementById('menu-acc-sub').textContent = isAuth
           ? 'Not signed in yet'
-          : meta.userName && meta.userName !== slotLabel
-          ? `${slotLabel} · View your profile`
           : 'View your profile';
 
-        document.getElementById('nav-menu-label').textContent = meta.userName || 'Menu';
+        document.getElementById('nav-menu-label').textContent = realName || 'Menu';
 
         applyAvatarElement(
           document.getElementById('nav-avatar-wrap'),
@@ -1260,7 +1267,7 @@
       }
 
       function renderAccountsDrawer() {
-        if (!accountsDirty || activeRename || !menuOpen || !accountsDrawer.classList.contains('open')) return;
+        if (!accountsDirty || !menuOpen || !accountsDrawer.classList.contains('open')) return;
         accountsDirty = false;
         const list = document.getElementById('accounts-list');
         list.replaceChildren();
@@ -1269,10 +1276,7 @@
           const isCurrent = acc.id === cfg.activeAccountId;
           const slotLabel = acc.name === 'Account 1' ? 'Personal' : acc.name;
           const accMeta = loadCachedProfileMeta(acc.id);
-          const shownTitle =
-            accMeta.userName && accMeta.userName !== slotLabel
-              ? `${accMeta.userName} (${slotLabel})`
-              : slotLabel;
+          const shownTitle = accMeta.userName || slotLabel;
 
           const row = document.createElement('div');
           row.className = 'acc-row' + (isCurrent ? ' current' : '');
@@ -1312,43 +1316,6 @@
             sw.onclick = () => runAccountAction('switch_account', { accountId: acc.id }, 'Could not switch accounts.');
             actions.appendChild(sw);
           }
-
-          const ren = document.createElement('button');
-          ren.className = 'pill-action';
-          ren.textContent = 'Rename';
-          ren.onclick = () => {
-            if (activeRename || accountActionPending) return;
-            const inp = document.createElement('input');
-            inp.type = 'text';
-            inp.setAttribute('aria-label', 'Account name');
-            inp.value = slotLabel;
-            inp.style.cssText =
-              'height:30px;background:var(--bg-surface);border:1px solid var(--blue);border-radius:8px;color:var(--text);padding:0 8px;font-size:13.5px;width:150px;outline:none';
-            nameEl.replaceWith(inp);
-            activeRename = inp;
-            inp.focus();
-            inp.select();
-            const finish = async (save) => {
-              inp.onblur = null;
-              inp.onkeydown = null;
-              const v = inp.value.trim();
-              if (save && v && v !== slotLabel) {
-                inp.disabled = true;
-                await runAccountAction('rename_account', { accountId: acc.id, name: v }, 'Could not rename the account.');
-              }
-              inp.replaceWith(nameEl);
-              activeRename = null;
-              renderAccountsDrawer();
-            };
-            inp.onkeydown = (ev) => {
-              if (ev.isComposing || !['Enter', 'Escape'].includes(ev.key)) return;
-              ev.preventDefault();
-              ev.stopPropagation();
-              finish(ev.key === 'Enter');
-            };
-            inp.onblur = () => finish(true);
-          };
-          actions.appendChild(ren);
 
           if ((cfg.accounts || []).length > 1) {
             const rm = document.createElement('button');
@@ -1459,11 +1426,9 @@
         persist({ blockAutoplay: !e.target.checked });
       };
 
-      document.getElementById('add-account-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        const name = document.getElementById('new-account-name').value.trim();
-        runAccountAction('add_account', { name }, 'Could not add an account.');
-      });
+      document.getElementById('btn-add-account').onclick = () => {
+        runAccountAction('add_account', { name: '' }, 'Could not add an account.');
+      };
 
       document.getElementById('btn-repair-e2ee').onclick = () => {
         runAccountAction('repair_messenger_e2ee', undefined, 'Could not repair encrypted chats.');
