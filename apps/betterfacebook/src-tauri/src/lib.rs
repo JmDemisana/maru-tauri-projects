@@ -95,6 +95,11 @@ fn is_internal_facebook_host(host: &str) -> bool {
         || h.ends_with(".fbsbx.com")
 }
 
+fn is_explicit_attachment_download_url(url: &Url) -> bool {
+    url.query_pairs()
+        .any(|(k, v)| (k == "dl" && v == "1") || (k == "download" && v == "1"))
+}
+
 fn is_media_download_url(url: &Url) -> bool {
     if url.scheme() == "blob" {
         return true;
@@ -107,10 +112,7 @@ fn is_media_download_url(url: &Url) -> bool {
         || h.ends_with(".fbcdn.net")
         || h == "fbsbx.com"
         || h.ends_with(".fbsbx.com");
-    let has_dl_param = url
-        .query_pairs()
-        .any(|(k, v)| (k == "dl" && v == "1") || (k == "download" && v == "1"));
-    is_cdn || has_dl_param
+    is_cdn || is_explicit_attachment_download_url(url)
 }
 
 fn unique_download_path(dir: &std::path::Path, file_name: &std::ffi::OsStr) -> std::path::PathBuf {
@@ -1279,6 +1281,16 @@ fn add_facebook_webview(
             if target.as_str() != "about:blank" && !is_allowed_in_app_url(&target) {
                 open_in_default_browser(&app_for_new_win, &target);
                 return NewWindowResponse::Deny;
+            }
+            if is_explicit_attachment_download_url(&target) {
+                if let Some(fb) = app_for_new_win.get_webview("fb") {
+                    if let Ok(escaped) = serde_json::to_string(target.as_str()) {
+                        let _ = fb.eval(&format!(
+                            "(() => {{ const f = document.createElement('iframe'); f.style.display = 'none'; f.src = {escaped}; document.body?.appendChild(f); setTimeout(() => f.remove(), 30000); }})();"
+                        ));
+                        return NewWindowResponse::Deny;
+                    }
+                }
             }
             if target.as_str() == "about:blank" || features.size().is_some() || is_media_download_url(&target) {
                 return NewWindowResponse::Allow;

@@ -819,8 +819,13 @@
           a.remove();
           setTimeout(() => URL.revokeObjectURL(objUrl), 30000);
         };
-        fetch(src, { credentials: 'include' })
+        fetch(src)
           .then((res) => (res.ok ? res.blob() : Promise.reject(new Error('fetch failed'))))
+          .catch(() =>
+            fetch(src, { credentials: 'include' }).then((res) =>
+              res.ok ? res.blob() : Promise.reject(new Error('cred fetch failed'))
+            )
+          )
           .then(saveBlob)
           .catch(() => {
             try {
@@ -828,13 +833,11 @@
               if (/\.fbcdn\.net$|\.fbsbx\.com$/i.test(dlUrl.hostname) && !dlUrl.searchParams.has('dl')) {
                 dlUrl.searchParams.set('dl', '1');
               }
-              const a = document.createElement('a');
-              a.href = dlUrl.href;
-              a.download = cleanName;
-              a.style.display = 'none';
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
+              const f = document.createElement('iframe');
+              f.style.display = 'none';
+              f.src = dlUrl.href;
+              document.body?.appendChild(f);
+              setTimeout(() => f.remove(), 30000);
             } catch {
               invoke('open_external_url', { url: src })?.catch(() => {});
             }
@@ -957,7 +960,8 @@
       isStoriesViewer() ||
       isMessengerPage() ||
       location.pathname.startsWith('/reel/') ||
-      location.pathname.startsWith('/videos/') ||
+      location.pathname.includes('/videos/') ||
+      (location.pathname.startsWith('/watch') && new URLSearchParams(location.search).has('v')) ||
       video.dataset.bfAllowed === '1' ||
       video.closest('[role="dialog"]')
     ) {
@@ -1070,12 +1074,12 @@
     if (location.hostname.includes('messenger.com') || p.startsWith('/messages')) return 'messenger';
     if (p.startsWith('/notifications')) return 'notifications';
     if (p.startsWith('/friends')) return 'friends';
-    if (p.startsWith('/watch') || p.startsWith('/videos')) return 'video';
+    if (p.startsWith('/watch') || p.startsWith('/videos') || p.startsWith('/reel')) return 'video';
     if (p.startsWith('/groups')) return 'groups';
     if (p.startsWith('/marketplace')) return 'marketplace';
     if (p.startsWith('/saved')) return 'saved';
     if (p === '/me' || p === '/me/' || p.startsWith('/profile')) return 'profile';
-    if (p === '/' || p === '') return 'home';
+    if (p === '/' || p === '' || p === '/home.php') return 'home';
     return '';
   }
 
@@ -1264,7 +1268,7 @@
       }
 
       /* Clean Home layout: hide duplicate web left bookmarks, right promos, and floating chat fab */
-      html[data-bf-home="1"] [role="navigation"],
+      html[data-bf-home="1"] [role="navigation"]:not([role="dialog"] [role="navigation"]):not([aria-modal="true"] [role="navigation"]),
       html[data-bf-home="1"] [role="complementary"],
       html[data-bf-home="1"] [data-pagelet="RightRail"],
       html[data-bf-home="1"] [aria-label="New message"] {
@@ -1355,10 +1359,26 @@
         border-left-color: rgba(0, 0, 0, 0.1) !important;
       }
 
+      /* Keep Messenger image/video preview lightboxes clear of the top Download & action buttons */
+      html[data-bf-shell="1"] [data-bf-media-viewer="1"],
+      html[data-bf-shell="1"] [data-bf-media-viewer="1"] .__fb-dark-mode,
+      html[data-bf-shell="1"] [data-bf-media-viewer="1"] .__fb-light-mode {
+        --header-height: 56px !important;
+      }
+      html[data-bf-shell="1"] [data-bf-media-controls="1"] {
+        z-index: 20 !important;
+        pointer-events: auto !important;
+      }
+      html[data-bf-shell="1"] [data-bf-media-stage="1"] {
+        max-height: calc(100vh - 148px) !important;
+        max-width: calc(100vw - 120px) !important;
+        object-fit: contain !important;
+      }
+
       #bf-e2ee-helper {
         position: fixed;
-        top: 14px;
-        right: 16px;
+        bottom: 18px;
+        right: 18px;
         z-index: 2147483644;
         display: flex;
         align-items: center;
@@ -1588,7 +1608,9 @@
       (el) => el.getClientRects().length > 0
     );
     const hasReadyDialog = dialogs.some((d) => {
-      if (d.querySelector('input, textarea')) return true;
+      if (d.querySelector('input, textarea, img, video, [aria-label*="Download" i], [aria-label="Close" i]')) {
+        return true;
+      }
       const txtLen = (d.textContent || '').trim().length;
       const hasDlgLoader = !!d.querySelector(
         '[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]'
@@ -1748,12 +1770,19 @@
     }
 
     // Messenger Edge-to-Edge: strip floating island margins/radius on outer full-height split panes
-    // while strictly skipping scrollable containers and [role="dialog"] / modal ancestors.
+    // while strictly skipping scrollable containers, fixed/absolute overlays, and media lightboxes.
     const vh = window.innerHeight;
     if (vh < 200) return;
 
     const root = document.querySelector('[id^="mount_"]') || document.body;
     if (!root) return;
+
+    const navEl = document.querySelector('[role="navigation"]');
+    const isMediaViewerOverlay = (node) =>
+      node.hasAttribute('data-bf-media-viewer') ||
+      !!node.querySelector(
+        '[aria-label*="Zoom in" i], [aria-label*="Zoom out" i], [aria-label*="Previous photo" i], [aria-label*="Next photo" i]'
+      );
 
     const queue = [{ el: root, depth: 0 }];
     const frames = new Set();
@@ -1766,9 +1795,20 @@
         el.getAttribute('role') === 'banner' ||
         el.hasAttribute('data-bf-masthead') ||
         el.matches(MODAL) ||
-        el.closest(MODAL)
+        el.closest(MODAL) ||
+        el.hasAttribute('data-bf-media-viewer')
       ) {
         continue;
+      }
+      if (el !== root) {
+        try {
+          const pos = getComputedStyle(el).position;
+          if (pos === 'fixed' || pos === 'absolute') continue;
+        } catch {}
+        if (mainEl && !el.contains(mainEl) && el !== mainEl && (!navEl || (!el.contains(navEl) && el !== navEl))) {
+          continue;
+        }
+        if (isMediaViewerOverlay(el) && (!mainEl || !el.contains(mainEl))) continue;
       }
 
       const rect = el.getBoundingClientRect();
@@ -1784,10 +1824,15 @@
             ch.getAttribute('role') === 'banner' ||
             ch.hasAttribute('data-bf-masthead') ||
             ch.matches(MODAL) ||
-            ch.querySelector(MODAL)
+            ch.querySelector(MODAL) ||
+            isMediaViewerOverlay(ch)
           ) {
             continue;
           }
+          try {
+            const cpos = getComputedStyle(ch).position;
+            if (cpos === 'fixed' || cpos === 'absolute') continue;
+          } catch {}
           const cr = ch.getBoundingClientRect();
           if (cr.height > 20 && cr.width > 20) visChildren.push({ ch, cr });
         }
@@ -1825,6 +1870,108 @@
         if (!elements.has(el)) el.removeAttribute(attr);
       });
       for (const el of elements) {
+        if (!el.hasAttribute(attr)) el.setAttribute(attr, '1');
+      }
+    }
+  }
+
+  function clearMessengerMediaViewerTags() {
+    document
+      .querySelectorAll('[data-bf-media-viewer], [data-bf-media-controls], [data-bf-media-stage]')
+      .forEach((el) => {
+        el.removeAttribute('data-bf-media-viewer');
+        el.removeAttribute('data-bf-media-controls');
+        el.removeAttribute('data-bf-media-stage');
+      });
+  }
+
+  function syncMessengerMediaViewer(auth = isAuthScreen()) {
+    const onMessengerMedia =
+      !auth && (isMessengerPage(auth) || location.pathname.startsWith('/messenger_media'));
+    if (!onMessengerMedia) {
+      clearMessengerMediaViewerTags();
+      return;
+    }
+
+    const candidates = Array.from(document.querySelectorAll(MODAL)).filter(
+      (el) => el.getClientRects().length > 0
+    );
+    if (location.pathname.startsWith('/messenger_media')) {
+      const main = document.querySelector('[role="main"]');
+      if (main && !candidates.includes(main)) candidates.push(main);
+    }
+    if (!candidates.length) {
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      for (const btn of document.querySelectorAll(
+        '[aria-label*="Zoom in" i], [aria-label*="Zoom out" i], [aria-label*="Download" i]'
+      )) {
+        if (btn.closest('[role="main"], [data-bf-masthead="1"]')) continue;
+        const br = btn.getBoundingClientRect();
+        if (br.width <= 0 || br.height <= 0 || br.top >= 110) continue;
+        let cur = btn.parentElement;
+        let overlay = null;
+        for (let up = 0; up < 12 && cur && cur !== document.body; up++, cur = cur.parentElement) {
+          if (cur.querySelector('[role="main"]')) break;
+          const r = cur.getBoundingClientRect();
+          if (r.width >= vw * 0.7 && r.height >= vh * 0.8) overlay = cur;
+        }
+        if (overlay && !candidates.includes(overlay)) candidates.push(overlay);
+      }
+    }
+
+    const viewers = new Set();
+    const controls = new Set();
+    const stages = new Set();
+
+    for (const root of candidates) {
+      const actionBtns = Array.from(
+        root.querySelectorAll(
+          '[aria-label*="Download" i], [aria-label*="Zoom in" i], [aria-label*="Zoom out" i], [aria-label*="Forward" i], [aria-label*="Rotate" i], [aria-label="Close" i]'
+        )
+      ).filter((btn) => {
+        const r = btn.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.top < 110;
+      });
+      if (!actionBtns.length) continue;
+
+      let heroMedia = null;
+      let bestArea = 0;
+      for (const m of root.querySelectorAll('img[src], video')) {
+        if (m.closest('button, [role="button"], [role="list"], [role="listbox"]')) continue;
+        const r = m.getBoundingClientRect();
+        if (r.width < 160 || r.height < 120) continue;
+        const area = r.width * r.height;
+        if (area > bestArea) {
+          bestArea = area;
+          heroMedia = m;
+        }
+      }
+      if (!heroMedia) continue;
+
+      viewers.add(root);
+      stages.add(heroMedia);
+
+      for (const btn of actionBtns) {
+        let bar = btn;
+        for (let up = 0; up < 6 && bar.parentElement && bar.parentElement !== root; up++) {
+          const parent = bar.parentElement;
+          if (parent.contains(heroMedia)) break;
+          bar = parent;
+        }
+        controls.add(bar);
+      }
+    }
+
+    for (const [attr, set] of [
+      ['data-bf-media-viewer', viewers],
+      ['data-bf-media-controls', controls],
+      ['data-bf-media-stage', stages],
+    ]) {
+      document.querySelectorAll(`[${attr}]`).forEach((el) => {
+        if (!set.has(el)) el.removeAttribute(attr);
+      });
+      for (const el of set) {
         if (!el.hasAttribute(attr)) el.setAttribute(attr, '1');
       }
     }
@@ -3566,6 +3713,7 @@
     syncMastheadBanner(auth);
     syncViewerCloseOverlay();
     syncAuthPersonalization(auth);
+    syncMessengerMediaViewer(auth);
     enforceEdgeToEdgeLayout(auth);
     syncE2eeStuckHelper(auth);
 
@@ -3671,6 +3819,7 @@
     if (document.documentElement.getAttribute('data-bf-modal') !== modalFlag) {
       document.documentElement.setAttribute('data-bf-modal', modalFlag);
     }
+    syncMessengerMediaViewer(curAuth);
     syncE2eeStuckHelper(curAuth);
     if (++tick % 3 === 0) {
       try {
