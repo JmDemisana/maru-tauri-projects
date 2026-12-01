@@ -745,18 +745,119 @@ fn reopen_messenger(app: &AppHandle, mut thread: Option<Url>) {
     });
 }
 
-fn save_and_restart(
+fn reopen_profile_webview(
     app: &AppHandle,
-    current: &BetterFacebookSettings,
-    next: &BetterFacebookSettings,
-    wipe_profile_id: Option<&str>,
+    path: &'static str,
+    wipe_profile_id: Option<String>,
+    repair_e2ee_id: Option<String>,
 ) -> Result<(), String> {
-    save_early(next)?;
-    if let Err(error) = restart_into_profile(app, wipe_profile_id) {
-        save_early(current)
-            .map_err(|restore| format!("{error}. Settings restore failed: {restore}"))?;
-        return Err(error);
+    if QUITTING.load(Ordering::SeqCst) {
+        return Err("BetterFacebook is closing.".to_string());
     }
+    if FB_REOPENING.swap(true, Ordering::SeqCst) {
+        return Err("BetterFacebook is already switching accounts.".to_string());
+    }
+
+    let app = app.clone();
+    let pending = Arc::new(AtomicBool::new(true));
+    let route_key = if path.starts_with("/messages") {
+        "messenger"
+    } else {
+        "home"
+    };
+
+    std::thread::spawn(move || {
+        let result = (|| -> Result<(), String> {
+            let (closed_tx, closed_rx) = std::sync::mpsc::sync_channel(1);
+            let app_for_close = app.clone();
+            app.run_on_main_thread(move || {
+                let result = (|| {
+                    if QUITTING.load(Ordering::SeqCst) {
+                        return Err("BetterFacebook is closing".to_owned());
+                    }
+                    let fb = app_for_close
+                        .get_webview("fb")
+                        .ok_or("Facebook view is unavailable")?;
+                    OVERLAY_OPEN.store(false, Ordering::SeqCst);
+                    IS_AUTH_SCREEN.store(false, Ordering::SeqCst);
+                    ADS_BLOCKED_COUNT.store(0, Ordering::Relaxed);
+                    if let Some(shell) = app_for_close.get_webview("shell") {
+                        let _ = shell.eval("window.__shellOverlayClosed?.();");
+                        let _ = shell.eval(&format!(
+                            "window.__shellSyncState?.({{\"routeKey\":\"{route_key}\",\"isAuth\":false,\"unreadMsgs\":0,\"unreadNotifs\":0}});"
+                        ));
+                        let _ = shell.eval("window.__shellSetContentLoading?.(true);");
+                    }
+                    relayout_webviews(&app_for_close);
+                    let pid = WEBVIEW_BROWSER_PID.swap(0, Ordering::Relaxed);
+                    fb.close().map_err(|e| e.to_string())?;
+                    Ok(pid)
+                })();
+                let _ = closed_tx.send(result);
+            })
+            .map_err(|e| e.to_string())?;
+
+            let pid = closed_rx
+                .recv_timeout(Duration::from_secs(8))
+                .map_err(|e| e.to_string())??;
+            if cfg!(target_os = "windows") && (pid == 0 || !wait_for_previous_pid(pid)) {
+                return Err("Facebook browser did not release its profile".to_owned());
+            }
+            if QUITTING.load(Ordering::SeqCst) {
+                return Err("BetterFacebook is closing".to_owned());
+            }
+
+            if let Some(ref wipe_id) = wipe_profile_id {
+                wipe_profile(wipe_id)?;
+            }
+            if let Some(ref repair_id) = repair_e2ee_id {
+                repair_e2ee_storage(repair_id)?;
+            }
+
+            let latest = current_settings(&app);
+            ensure_all_e2ee_migrated(&latest);
+            let _ = std::fs::create_dir_all(profile_webview_dir(&latest.active_account_id));
+
+            let window = app
+                .get_window("main")
+                .ok_or("Facebook window is unavailable")?;
+            let start_url =
+                Url::parse(&fb_origin_url(&latest, path)).map_err(|e| e.to_string())?;
+
+            // Creating a WebView on the event thread can deadlock on Windows.
+            add_facebook_webview(&app, &window, start_url, None, Some(pending.clone()))
+                .map_err(|e| e.to_string())
+        })();
+
+        if let Err(error) = result {
+            let app_for_fallback = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if QUITTING.load(Ordering::SeqCst) {
+                    return;
+                }
+                eprintln!("Could not switch Facebook view in the current window: {error}");
+                let restart = if let Some(ref repair_id) = repair_e2ee_id {
+                    restart_app(
+                        &app_for_fallback,
+                        &["--repair-e2ee", repair_id.as_str(), "--messenger"],
+                    )
+                } else {
+                    restart_into_profile(&app_for_fallback, wipe_profile_id.as_deref())
+                };
+                if let Err(restart_error) = restart {
+                    eprintln!("Could not restart BetterFacebook: {restart_error}");
+                    finish_fb_reopen(&app_for_fallback, &pending);
+                }
+            });
+            return;
+        }
+
+        // Show the new browser even if a failed network load never sends PageLoad::Finished.
+        std::thread::sleep(Duration::from_secs(12));
+        let app_for_ready = app.clone();
+        let _ = app.run_on_main_thread(move || finish_fb_reopen(&app_for_ready, &pending));
+    });
+
     Ok(())
 }
 
@@ -966,13 +1067,20 @@ fn get_stats() -> usize {
 }
 
 #[tauri::command]
-fn add_account(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<(), String> {
-    let current = state
+fn add_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<BetterFacebookSettings, String> {
+    if FB_REOPENING.load(Ordering::SeqCst) {
+        return Err("BetterFacebook is already switching accounts.".to_string());
+    }
+    let mut guard = state
         .settings
         .lock()
         .map_err(|_| "Failed to lock settings".to_string())?;
     let label = if name.trim().is_empty() {
-        format!("Account {}", current.accounts.len() + 1)
+        format!("Account {}", guard.accounts.len() + 1)
     } else {
         name.trim().to_string()
     };
@@ -983,19 +1091,24 @@ fn add_account(app: AppHandle, state: State<'_, AppState>, name: String) -> Resu
         .unwrap_or(2);
     let new_id = loop {
         let id = format!("account-{stamp}");
-        if current.accounts.iter().all(|a| a.id != id) {
+        if guard.accounts.iter().all(|a| a.id != id) {
             break id;
         }
         stamp += 1;
     };
-    let mut next = current.clone();
+    let mut next = guard.clone();
 
     next.accounts.push(AccountProfile {
         id: new_id.clone(),
         name: label,
     });
     next.active_account_id = new_id;
-    save_and_restart(&app, &current, &next, None)
+    save_early(&next)?;
+    *guard = next.clone();
+    drop(guard);
+    broadcast_settings(&app, &next);
+    reopen_profile_webview(&app, "/", None, None)?;
+    Ok(next)
 }
 
 #[tauri::command]
@@ -1032,23 +1145,33 @@ fn switch_account(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: String,
-) -> Result<(), String> {
-    let current = state
+) -> Result<BetterFacebookSettings, String> {
+    if FB_REOPENING.load(Ordering::SeqCst) {
+        return Err("BetterFacebook is already switching accounts.".to_string());
+    }
+    let mut guard = state
         .settings
         .lock()
         .map_err(|_| "Failed to lock settings".to_string())?;
 
-    if !current.accounts.iter().any(|a| a.id == account_id) {
+    if !guard.accounts.iter().any(|a| a.id == account_id) {
         return Err("Account profile not found".to_string());
     }
-    if current.active_account_id == account_id {
+    if guard.active_account_id == account_id {
+        let current = guard.clone();
+        drop(guard);
         close_overlay(&app);
-        return Ok(());
+        return Ok(current);
     }
 
-    let mut next = current.clone();
+    let mut next = guard.clone();
     next.active_account_id = account_id;
-    save_and_restart(&app, &current, &next, None)
+    save_early(&next)?;
+    *guard = next.clone();
+    drop(guard);
+    broadcast_settings(&app, &next);
+    reopen_profile_webview(&app, "/", None, None)?;
+    Ok(next)
 }
 
 #[tauri::command]
@@ -1057,6 +1180,9 @@ fn remove_account(
     state: State<'_, AppState>,
     account_id: String,
 ) -> Result<BetterFacebookSettings, String> {
+    if FB_REOPENING.load(Ordering::SeqCst) {
+        return Err("BetterFacebook is already switching accounts.".to_string());
+    }
     let mut guard = state
         .settings
         .lock()
@@ -1076,7 +1202,11 @@ fn remove_account(
     next.accounts.retain(|a| a.id != account_id);
     if was_active {
         next.active_account_id = next.accounts[0].id.clone();
-        save_and_restart(&app, &guard, &next, Some(&account_id))?;
+        save_early(&next)?;
+        *guard = next.clone();
+        drop(guard);
+        broadcast_settings(&app, &next);
+        reopen_profile_webview(&app, "/", Some(account_id), None)?;
         return Ok(next);
     }
     save_early(&next)?;
@@ -1094,7 +1224,7 @@ fn logout_current_fb(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         .lock()
         .map(|g| g.active_account_id.clone())
         .map_err(|_| "Failed to lock settings".to_string())?;
-    restart_into_profile(&app, Some(&active_id))
+    reopen_profile_webview(&app, "/", Some(active_id), None)
 }
 
 #[tauri::command]
@@ -1134,7 +1264,7 @@ fn repair_messenger_e2ee(app: AppHandle, state: State<'_, AppState>) -> Result<(
         .lock()
         .map(|g| g.active_account_id.clone())
         .map_err(|_| "Failed to lock settings".to_string())?;
-    restart_app(&app, &["--repair-e2ee", &active_id, "--messenger"])
+    reopen_profile_webview(&app, "/messages/", None, Some(active_id))
 }
 
 #[tauri::command]
@@ -1563,8 +1693,9 @@ pub fn run() {
                         "restart_messenger" => restart_messenger(app),
                         "repair_e2ee" => {
                             let active_id = current_settings(app).active_account_id;
+                            restore_and_focus_main(app);
                             if let Err(error) =
-                                restart_app(app, &["--repair-e2ee", &active_id, "--messenger"])
+                                reopen_profile_webview(app, "/messages/", None, Some(active_id))
                             {
                                 eprintln!("Could not repair encrypted chats: {error}");
                             }
