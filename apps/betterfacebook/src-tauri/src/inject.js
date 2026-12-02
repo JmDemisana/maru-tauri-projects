@@ -1459,9 +1459,12 @@
 
       /* Snap floating Group/Profile sub-headers to top: 0 and keep sticky side columns cleanly below them */
       html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-bar="1"] {
+        --header-height: 0px !important;
         top: 0px !important;
+        margin-top: 0px !important;
       }
       html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-top="1"] {
+        --header-height: 0px !important;
         top: var(--bf-sticky-top, 16px) !important;
         transition: top 160ms cubic-bezier(0.22, 1, 0.36, 1);
       }
@@ -2189,8 +2192,22 @@
     stickyRaf = requestAnimationFrame(applyStickyColumnOffsets);
   }
 
+  function getVisibleMain() {
+    let best = null;
+    let bestArea = 0;
+    for (const el of document.querySelectorAll('[role="main"]')) {
+      const r = el.getBoundingClientRect();
+      const area = r.width * r.height;
+      if (r.width >= 200 && r.height >= 100 && area > bestArea) {
+        bestArea = area;
+        best = el;
+      }
+    }
+    return best || document.querySelector('[role="main"]');
+  }
+
   function syncStickyColumnOffsets(auth = isAuthScreen()) {
-    const main = document.querySelector('[role="main"]');
+    const main = getVisibleMain();
     if (auth || !main || isHomeFeedPage(auth) || isMessengerPage(auth)) {
       clearStickyColumnTracking();
       return;
@@ -2363,7 +2380,7 @@
         scheduleStickyColumnSync();
       }
     },
-    { passive: true }
+    { capture: true, passive: true }
   );
 
   document.addEventListener(
@@ -4265,7 +4282,12 @@
         if (!curAuth && cfg.hideFriendRequestNotifs && isNotificationsPage(curAuth)) {
           sweepFriendRequestNotifications();
         }
-        if (!curAuth && !isHomeFeedPage(curAuth) && !isMessengerPage(curAuth) && !trackedStickyCols.size) {
+        if (
+          !curAuth &&
+          !isHomeFeedPage(curAuth) &&
+          !isMessengerPage(curAuth) &&
+          (!trackedStickyCols.size || Array.from(trackedStickyCols).some((c) => !c.isConnected))
+        ) {
           syncStickyColumnOffsets(curAuth);
         }
       } catch {}
