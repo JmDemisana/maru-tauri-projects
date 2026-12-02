@@ -1457,7 +1457,10 @@
         object-fit: contain !important;
       }
 
-      /* Eliminate excess top gap on sticky side columns (e.g. Profile left column when scrolling up) */
+      /* Snap floating Group/Profile sub-headers to top: 0 and keep sticky side columns cleanly below them */
+      html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-bar="1"] {
+        top: 0px !important;
+      }
       html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-top="1"] {
         top: var(--bf-sticky-top, 16px) !important;
         transition: top 160ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -2094,13 +2097,34 @@
       el._bfLastRawKey = undefined;
       el._bfLastDesiredTop = undefined;
     }
+    for (const bar of trackedStickyBars) {
+      bar.removeAttribute('data-bf-sticky-bar');
+    }
     trackedStickyCols.clear();
     trackedStickyBars.clear();
   }
 
+  function isVisibleOpaqueSubHeaderBar(bar) {
+    if (!bar?.isConnected) return false;
+    const r = bar.getBoundingClientRect();
+    if (r.height < 36 || r.height > 96 || r.width < 320 || r.top < -8 || r.top > 90) return false;
+    if ((bar.textContent || '').trim().length === 0) return false;
+    try {
+      const cs = getComputedStyle(bar);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.1) return false;
+      const bg = cs.backgroundColor || '';
+      if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') return true;
+      for (const ch of bar.children) {
+        const cbg = getComputedStyle(ch).backgroundColor || '';
+        if (cbg && cbg !== 'transparent' && cbg !== 'rgba(0, 0, 0, 0)') return true;
+      }
+    } catch {}
+    return false;
+  }
+
   function applyStickyColumnOffsets() {
     stickyRaf = 0;
-    if (!trackedStickyCols.size || document.hidden) return;
+    if ((!trackedStickyCols.size && !trackedStickyBars.size) || document.hidden) return;
 
     let desiredTop = 16;
     for (const bar of Array.from(trackedStickyBars)) {
@@ -2108,21 +2132,17 @@
         trackedStickyBars.delete(bar);
         continue;
       }
-      const r = bar.getBoundingClientRect();
-      if (r.top >= -4 && r.top <= 16 && r.height >= 36 && r.height <= 96 && r.width >= 320) {
-        try {
-          const cs = getComputedStyle(bar);
-          const bg = cs.backgroundColor || '';
-          const hasOpaqueBg = bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)';
-          if (
-            hasOpaqueBg &&
-            cs.visibility !== 'hidden' &&
-            parseFloat(cs.opacity) > 0.1 &&
-            (bar.textContent || '').trim().length > 0
-          ) {
-            desiredTop = Math.max(desiredTop, Math.round(r.bottom) + 12);
-          }
-        } catch {}
+      if (isVisibleOpaqueSubHeaderBar(bar)) {
+        const rBefore = bar.getBoundingClientRect();
+        if (rBefore.top > 4 && rBefore.top <= 90 && !bar.hasAttribute('data-bf-sticky-bar')) {
+          bar.setAttribute('data-bf-sticky-bar', '1');
+        }
+        const r = bar.getBoundingClientRect();
+        if (r.top >= -8 && r.top <= 24) {
+          desiredTop = Math.max(desiredTop, Math.round(r.bottom) + 16);
+        }
+      } else if (bar.hasAttribute('data-bf-sticky-bar')) {
+        bar.removeAttribute('data-bf-sticky-bar');
       }
     }
 
@@ -2155,15 +2175,16 @@
 
   function scheduleStickyColumnSync() {
     if (stickyRaf || document.hidden) return;
-    if (!trackedStickyCols.size) {
-      const now = Date.now();
-      if (now - stickyLastDiscoverAt < 450) return;
-      stickyLastDiscoverAt = now;
-      stickyRaf = requestAnimationFrame(() => {
-        stickyRaf = 0;
-        syncStickyColumnOffsets();
-      });
-      return;
+    const now = Date.now();
+    if (!trackedStickyCols.size || now - stickyLastDiscoverAt >= 650) {
+      if (now - stickyLastDiscoverAt >= 450) {
+        stickyLastDiscoverAt = now;
+        stickyRaf = requestAnimationFrame(() => {
+          stickyRaf = 0;
+          syncStickyColumnOffsets();
+        });
+        return;
+      }
     }
     stickyRaf = requestAnimationFrame(applyStickyColumnOffsets);
   }
@@ -2191,12 +2212,46 @@
       } catch {
         continue;
       }
-      if (pos !== 'sticky') continue;
+      if (pos !== 'sticky' && pos !== 'fixed') continue;
       const r = el.getBoundingClientRect();
-      if (r.width >= mainRect.width * 0.72 && r.height >= 36 && r.height <= 96) {
+      if (r.width >= mainRect.width * 0.65 && r.height >= 36 && r.height <= 96 && r.top >= -8 && r.top <= 90) {
         nextBars.add(el);
-      } else if (r.width >= 200 && r.width < mainRect.width * 0.72 && r.height >= 40) {
+      } else if (pos === 'sticky' && r.width >= 200 && r.width < mainRect.width * 0.72 && r.height >= 40) {
         nextCols.add(el);
+      }
+    }
+
+    // Also detect portal-mounted fixed/sticky Group/Profile sub-header bars floating outside [role="main"]
+    const mountRoot = document.querySelector('[id^="mount_"]') || document.body;
+    if (mountRoot && mountRoot !== main) {
+      const q = [{ el: mountRoot, depth: 0 }];
+      for (let i = 0; i < q.length; i++) {
+        const { el, depth } = q[i];
+        if (depth > 6 || !el || el.nodeType !== 1) continue;
+        if (el === main || el.matches(`[data-bf-masthead="1"], ${MODAL}, [role="navigation"]`)) continue;
+        if (el !== mountRoot && !el.contains(main)) {
+          let pos = '';
+          try {
+            pos = getComputedStyle(el).position;
+          } catch {}
+          if (pos === 'fixed' || pos === 'sticky') {
+            const r = el.getBoundingClientRect();
+            if (
+              r.left >= mainRect.left - 24 &&
+              r.width >= mainRect.width * 0.65 &&
+              r.height >= 36 &&
+              r.height <= 96 &&
+              r.top >= -8 &&
+              r.top <= 90
+            ) {
+              nextBars.add(el);
+              continue;
+            }
+          }
+        }
+        for (const ch of el.children) {
+          if (ch.tagName === 'DIV') q.push({ el: ch, depth: depth + 1 });
+        }
       }
     }
 
@@ -2210,7 +2265,12 @@
       }
     }
 
-    trackedStickyBars.clear();
+    for (const prevBar of Array.from(trackedStickyBars)) {
+      if (!nextBars.has(prevBar)) {
+        prevBar.removeAttribute('data-bf-sticky-bar');
+        trackedStickyBars.delete(prevBar);
+      }
+    }
     for (const b of nextBars) trackedStickyBars.add(b);
 
     let addedCol = false;
@@ -2221,7 +2281,7 @@
       }
     }
 
-    if (!trackedStickyCols.size) {
+    if (!trackedStickyCols.size && !trackedStickyBars.size) {
       stickyStyleObserver?.disconnect();
       stickyStyleObserver = null;
       return;
