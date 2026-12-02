@@ -662,6 +662,13 @@ impl DownloadEngine {
         self.emit_state().await;
     }
 
+    pub fn schedule_queue_bg(self: &Arc<Self>) {
+        let engine = Arc::clone(self);
+        tokio::spawn(async move {
+            engine.schedule_queue().await;
+        });
+    }
+
     pub async fn schedule_queue(self: &Arc<Self>) {
         let max_conc = self.settings.read().await.max_concurrent_downloads as usize;
         let to_start: Vec<String> = {
@@ -723,7 +730,7 @@ impl DownloadEngine {
 
             engine.persist().await;
             engine.emit_state().await;
-            engine.schedule_queue().await;
+            engine.schedule_queue_bg();
         });
     }
 
