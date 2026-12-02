@@ -467,11 +467,14 @@
     }
 
     // Always perform a clean document load when entering Messenger from another Facebook tab
-    // so Messenger's E2EE WebWorker initializes cleanly instead of reusing a Home-tab worker.
+    // so Messenger's E2EE WebWorker initializes cleanly instead of reusing a Home-tab worker,
+    // and when entering /friends so Facebook's left Friends sidebar hydrates reliably.
     const enteringMessenger =
       (targetPath === '/messages' || targetPath.startsWith('/messages/')) &&
       !normPath(location.pathname).startsWith('/messages');
-    if (enteringMessenger) {
+    const enteringFriends =
+      isFriendsSectionPath(targetPath) && !isFriendsSectionPath(location.pathname);
+    if (enteringMessenger || enteringFriends) {
       location.assign(parsed.href);
       return;
     }
@@ -619,8 +622,8 @@
     );
   }
 
-  function isFriendRequestsPath(pathname) {
-    return /^\/friends\/requests(?:\/|$)/i.test(pathname || '');
+  function isFriendsSectionPath(pathname) {
+    return /^\/friends(?:\/|$)/i.test(pathname || '');
   }
 
   function handleAnchorEvent(event) {
@@ -642,8 +645,8 @@
       invoke('open_external_url', { url: resolved.href })?.catch(() => {});
       return;
     }
-    // Facebook's desktop SPA router leaves the left Friend Requests sidebar blank when
-    // deep-linking into /friends/requests from Notifications or other tabs; do a clean load.
+    // Facebook's desktop SPA router leaves the left Friends / Friend Requests sidebar blank when
+    // deep-linking into /friends* from Notifications or other tabs; do a clean load.
     if (
       event.type === 'click' &&
       !event.ctrlKey &&
@@ -651,8 +654,8 @@
       !event.shiftKey &&
       !event.altKey &&
       isFacebookWebHost(resolved.hostname) &&
-      isFriendRequestsPath(resolved.pathname) &&
-      !isFriendRequestsPath(location.pathname)
+      isFriendsSectionPath(resolved.pathname) &&
+      !isFriendsSectionPath(location.pathname)
     ) {
       event.preventDefault();
       event.stopPropagation();
@@ -3463,9 +3466,9 @@
   let notifObserver = null;
   let notifSweepTimer = 0;
 
-  const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_request_accepted)$/i;
-  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_request_accepted)\b/i;
-  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|confirmed|responded to) your friend request\b|\byou(?:'re|’re| are) now friends with\b|\byou and .+ are now friends\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
+  const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_accepted|friend_request_accepted)$/i;
+  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_accepted|friend_request_accepted)\b/i;
+  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|approved|confirmed|responded to) your friend request\b|\byou(?:'re|’re| are) now friends with\b|\byou and .+ are now friends\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
   const COMMENT_OR_POST_CONTEXT_RE = /\b(?:commented on|replied to|mentioned you|tagged you|shared (?:a|your)|reacted to|posted in|wrote on)\b/i;
   const NOTIF_LIST_CHROME_RE = /^(?:new|earlier|today|yesterday|this week|notifications|all|unread|see all|see previous notifications|mark all as read|notification settings|friend requests?)$/i;
   const NOTIF_CONFIRM_BTN_RE = /^(?:confirm|kumpirmahin)$/i;
@@ -4063,11 +4066,11 @@
     lastAuth = auth;
     lastUrl = location.href;
 
-    // Fallback when Facebook uses JS pushState (instead of an <a> click) to enter /friends/requests.
-    if (prevUrl && routeChanged && !auth && isFriendRequestsPath(location.pathname)) {
+    // Fallback when Facebook uses JS pushState (instead of an <a> click) to enter /friends*.
+    if (prevUrl && routeChanged && !auth && isFriendsSectionPath(location.pathname)) {
       let prevPath = '';
       try { prevPath = new URL(prevUrl).pathname; } catch {}
-      if (!isFriendRequestsPath(prevPath)) {
+      if (!isFriendsSectionPath(prevPath)) {
         const key = '__bf_fr_reload';
         let recent = false;
         try {
