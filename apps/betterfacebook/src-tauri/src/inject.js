@@ -121,14 +121,7 @@
   const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|approved|confirmed|responded to) your friend request\b|\byou(?:'re|’re| are) now friends with\b|\byou and .+ are now friends\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
   const COMMENT_OR_POST_CONTEXT_RE = /\b(?:commented on|replied to|mentioned you|tagged you|shared (?:a|your)|reacted to|posted in|wrote on)\b/i;
 
-  // ── 0. Native Windows Global Notification Bridge (Facebook & Messenger) ───
-  const nativeNotifCallbacks = new Map();
-  const recentNativeNotifs = new Map();
-  let nativeNotifSeq = 0;
-  let lastMessengerToastAt = 0;
-  let lastUnreadMsgsCount = null;
-  const bootTimestamp = Date.now();
-
+  // ── 0. Native WebView2 Notification Integration (Facebook & Messenger) ────
   function isFriendRequestAlertText(text, url = '') {
     if (!cfg.hideFriendRequestNotifs) return false;
     if (url && FRIEND_REQ_HREF_RE.test(url)) return true;
@@ -140,143 +133,50 @@
     return !/["“”]/.test(prefix) && !COMMENT_OR_POST_CONTEXT_RE.test(prefix);
   }
 
-  function dispatchNativeNotification({ title = '', body = '', url = '', kind = 'facebook', notifId = null } = {}) {
-    const cleanTitle = String(title || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-    const cleanBody = String(body || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-    if (!cleanTitle && !cleanBody) return false;
-    if (isFriendRequestAlertText(`${cleanTitle} ${cleanBody}`, url)) return false;
-
-    const now = Date.now();
-    for (const [k, ts] of recentNativeNotifs) {
-      if (now - ts > 15000) recentNativeNotifs.delete(k);
-    }
-    const dedupeKey = `${kind}|${cleanTitle.toLowerCase()}|${cleanBody.toLowerCase()}`;
-    if (recentNativeNotifs.has(dedupeKey)) return false;
-    recentNativeNotifs.set(dedupeKey, now);
-
-    if (kind === 'messenger') lastMessengerToastAt = now;
-
-    let resolvedUrl = null;
-    if (url) {
-      try {
-        resolvedUrl = new URL(url, location.origin).href;
-      } catch {}
-    }
-
-    invoke('show_native_notification', {
-      title: cleanTitle || (kind === 'messenger' ? 'Messenger' : 'Facebook'),
-      body: cleanBody,
-      url: resolvedUrl,
-      kind,
-      notifId,
-    })?.catch(() => {});
-    return true;
-  }
-
-  window.__bfActivateNotification = (notifId) => {
-    const entry = nativeNotifCallbacks.get(notifId);
-    if (!entry) return;
-    nativeNotifCallbacks.delete(notifId);
-    try {
-      const ev = new Event('click');
-      if (typeof entry.instance?.onclick === 'function') entry.instance.onclick(ev);
-      entry.instance?.dispatchEvent?.(ev);
-    } catch {}
-  };
-
+  let requestedNativeNotifPerm = false;
   try {
-    class BetterFbNotification extends EventTarget {
-      constructor(title, options = {}) {
-        super();
-        const opts = options && typeof options === 'object' ? options : {};
-        this.title = String(title ?? '');
-        this.body = String(opts.body ?? '');
-        this.icon = String(opts.icon ?? '');
-        this.tag = String(opts.tag ?? '');
-        this.data = opts.data ?? null;
-        this.silent = !!opts.silent;
-        this.dir = opts.dir || 'auto';
-        this.lang = opts.lang || '';
-        this.onclick = null;
-        this.onshow = null;
-        this.onclose = null;
-        this.onerror = null;
-
-        const id = `bfn-${++nativeNotifSeq}`;
-        nativeNotifCallbacks.set(id, { instance: this, createdAt: Date.now() });
-        if (nativeNotifCallbacks.size > 32) {
-          nativeNotifCallbacks.delete(nativeNotifCallbacks.keys().next().value);
-        }
-
+    const NativeNotification = window.Notification;
+    if (typeof NativeNotification === 'function') {
+      const BetterFbNotification = function Notification(title, options) {
+        const opts = options && typeof options === 'object' ? options : undefined;
+        const body = opts?.body ?? '';
         const dataUrl =
-          (typeof opts.data === 'string' && /^https?:|^\//.test(opts.data) && opts.data) ||
-          opts.data?.url ||
-          opts.data?.href ||
-          opts.data?.uri ||
+          (typeof opts?.data === 'string' && /^https?:|^\//.test(opts.data) && opts.data) ||
+          opts?.data?.url ||
+          opts?.data?.href ||
+          opts?.data?.uri ||
           '';
-        const looksMessenger =
-          location.hostname.includes('messenger.com') ||
-          location.pathname.startsWith('/messages') ||
-          (typeof dataUrl === 'string' && /\/messages(?:\/|$)/i.test(dataUrl)) ||
-          /\bmessenger\b|\bsent you a message\b|\bmessaged you\b|\bsent a photo\b|\bsent a sticker\b|\bsent a voice\b|\bsent an attachment\b/i.test(
-            `${this.title} ${this.body} ${this.tag}`
-          );
-
-        dispatchNativeNotification({
-          title: this.title,
-          body: this.body,
-          url: dataUrl,
-          kind: looksMessenger ? 'messenger' : 'facebook',
-          notifId: id,
-        });
-
-        queueMicrotask(() => {
-          try {
-            const ev = new Event('show');
-            if (typeof this.onshow === 'function') this.onshow(ev);
-            this.dispatchEvent(ev);
-          } catch {}
-        });
-      }
-      close() {
-        try {
-          const ev = new Event('close');
-          if (typeof this.onclose === 'function') this.onclose(ev);
-          this.dispatchEvent(ev);
-        } catch {}
-      }
-    }
-    Object.defineProperty(BetterFbNotification, 'permission', {
-      get: () => 'granted',
-      configurable: true,
-    });
-    BetterFbNotification.requestPermission = (cb) => {
-      try { if (typeof cb === 'function') cb('granted'); } catch {}
-      return Promise.resolve('granted');
-    };
-    Object.defineProperty(window, 'Notification', {
-      value: BetterFbNotification,
-      writable: true,
-      configurable: true,
-    });
-  } catch {}
-
-  try {
-    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
-      const origPermQuery = navigator.permissions.query.bind(navigator.permissions);
-      navigator.permissions.query = function (desc) {
-        if (desc && desc.name === 'notifications') {
-          return Promise.resolve({
-            name: 'notifications',
-            state: 'granted',
-            onchange: null,
-            addEventListener() {},
-            removeEventListener() {},
-            dispatchEvent() { return false; },
-          });
+        if (isFriendRequestAlertText(`${title ?? ''} ${body}`, dataUrl)) {
+          const stub = new EventTarget();
+          stub.close = () => {};
+          return stub;
         }
-        return origPermQuery(desc);
+        const instance = opts ? new NativeNotification(title, opts) : new NativeNotification(title);
+        try {
+          instance.addEventListener('click', () => {
+            invoke('focus_main_window')?.catch(() => {});
+          });
+        } catch {}
+        return instance;
       };
+      BetterFbNotification.prototype = NativeNotification.prototype;
+      Object.defineProperty(BetterFbNotification, 'permission', {
+        get: () => NativeNotification.permission,
+        configurable: true,
+      });
+      if ('maxActions' in NativeNotification) {
+        Object.defineProperty(BetterFbNotification, 'maxActions', {
+          get: () => NativeNotification.maxActions,
+          configurable: true,
+        });
+      }
+      BetterFbNotification.requestPermission = (...args) =>
+        NativeNotification.requestPermission.apply(NativeNotification, args);
+      Object.defineProperty(window, 'Notification', {
+        value: BetterFbNotification,
+        writable: true,
+        configurable: true,
+      });
     }
   } catch {}
 
@@ -2769,53 +2669,14 @@
     }
   }
 
-  const forwardedToastNodes = new WeakSet();
-
-  function extractWebToastInfo(card) {
-    let url = '';
-    for (const a of card.querySelectorAll('a[href]')) {
-      const href = a.getAttribute('href') || '';
-      if (!href || href === '#' || href.startsWith('javascript:')) continue;
-      url = a.href || href;
-      if (/[?&]notif_(?:id|t)=|\/messages\/|\/notifications/i.test(url)) break;
-    }
-
-    const rawPieces = [];
-    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
-    let node;
-    while ((node = walker.nextNode())) {
-      const parent = node.parentElement;
-      if (!parent || parent.closest('button, [role="button"][aria-label*="Close" i], [role="button"][aria-label*="Dismiss" i]')) {
-        continue;
+  function ensureNativeNotificationPermission(auth = isAuthScreen()) {
+    if (auth || requestedNativeNotifPerm) return;
+    requestedNativeNotifPerm = true;
+    try {
+      if (typeof window.Notification === 'function' && window.Notification.permission === 'default') {
+        window.Notification.requestPermission?.()?.catch?.(() => {});
       }
-      const s = (node.nodeValue || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-      if (!s) continue;
-      if (/^(?:New notification|New message|Close|Dismiss|Mark as read|Just now|a few seconds ago|\d+\s*[smh])$/i.test(s)) {
-        continue;
-      }
-      rawPieces.push(s);
-    }
-
-    const fullText = rawPieces.join(' ').replace(/\s+/g, ' ').trim();
-    const isMsg =
-      /\/messages(?:\/|$)/i.test(url) ||
-      /new message/i.test(card.getAttribute('aria-label') || '') ||
-      /\bsent you a message\b|\bmessaged you\b|\bsent a photo\b|\bsent a sticker\b/i.test(fullText);
-
-    const strong = card.querySelector('strong, b');
-    const actor = (strong?.textContent || '').replace(/\s+/g, ' ').trim();
-    let title = isMsg ? 'Messenger' : 'Facebook';
-    let body = fullText;
-
-    if (isMsg && actor && fullText.toLowerCase().startsWith(actor.toLowerCase())) {
-      const rest = fullText.slice(actor.length).replace(/^[\s:–—-]+/, '').trim();
-      if (rest) {
-        title = actor;
-        body = rest;
-      }
-    }
-
-    return { title, body, url, kind: isMsg ? 'messenger' : 'facebook' };
+    } catch {}
   }
 
   function syncWebNotificationToasts(auth = isAuthScreen()) {
@@ -2829,7 +2690,7 @@
       candidates.add(el);
     }
 
-    // Also catch unlabeled bottom-left fixed "New notification" / "New message" cards
+    // Hide unlabeled bottom-left fixed "New notification" / "New message" web cards
     for (const el of document.querySelectorAll('span, h2, h3, h4, div')) {
       if (el.childElementCount > 0) continue;
       const t = (el.textContent || '').trim();
@@ -2872,7 +2733,6 @@
 
       if (!explicitLabel && !hasNotifHeader && !(hasNotifLink && hasAvatar && hasClose)) continue;
 
-      // Walk up to the outermost floating card wrapper so no border/shadow shell stays visible
       let card = el;
       let cur = el.parentElement;
       for (let up = 0; up < 5 && cur && cur !== document.body; up++, cur = cur.parentElement) {
@@ -2887,46 +2747,7 @@
       if (!card.hasAttribute('data-bf-toast-notif')) {
         card.setAttribute('data-bf-toast-notif', '1');
       }
-
-      if (!forwardedToastNodes.has(card)) {
-        forwardedToastNodes.add(card);
-        const info = extractWebToastInfo(card);
-        if (info.body || info.title) {
-          dispatchNativeNotification(info);
-        }
-      }
     }
-  }
-
-  let titleObserver = null;
-  let lastObservedTitle = '';
-  function observeTitleNotifications() {
-    if (titleObserver) return;
-    const titleEl = document.querySelector('head > title');
-    if (!titleEl) return;
-    lastObservedTitle = document.title || '';
-    titleObserver = new MutationObserver(() => {
-      const next = (document.title || '').replace(/\s+/g, ' ').trim();
-      if (!next || next === lastObservedTitle) return;
-      lastObservedTitle = next;
-      if (isAuthScreen() || Date.now() - bootTimestamp < 6000) return;
-
-      // Facebook & Messenger flash "<Sender> messaged you" / "<Sender> sent a message" in <title>
-      const m = next.match(/^(?:\(\d+\)\s*)?(.+?)\s+(?:messaged you|sent (?:you )?a message|sent a photo|sent a sticker|sent a voice message|sent an attachment)$/i);
-      if (m && Date.now() - lastMessengerToastAt > 2500) {
-        const sender = m[1].trim();
-        if (sender && !/^facebook|messenger$/i.test(sender)) {
-          const action = next.slice(next.indexOf(sender) + sender.length).trim();
-          dispatchNativeNotification({
-            title: sender,
-            body: action || 'Sent you a message',
-            url: '/messages/',
-            kind: 'messenger',
-          });
-        }
-      }
-    });
-    titleObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
   }
 
   // ── 7. Account Switcher on Signed-out Pages ────────────────────────────────
@@ -4812,6 +4633,7 @@
       clearComposerRequest();
     }
     try {
+      ensureNativeNotificationPermission(auth);
       syncNonMessengerChats(auth);
       syncWebNotificationToasts(auth);
       syncNotificationFilter(auth);
@@ -4848,41 +4670,15 @@
     }, 180);
   }
 
-  function checkMessengerUnreadToast(unreadMsgs, auth) {
-    if (auth || typeof unreadMsgs !== 'number') return;
-    if (lastUnreadMsgsCount === null || Date.now() - bootTimestamp < 8000) {
-      lastUnreadMsgsCount = unreadMsgs;
-      return;
-    }
-    if (unreadMsgs > lastUnreadMsgsCount) {
-      lastUnreadMsgsCount = unreadMsgs;
-      if (
-        Date.now() - lastMessengerToastAt > 5000 &&
-        (document.hidden || !document.hasFocus() || !isMessengerPage(auth))
-      ) {
-        dispatchNativeNotification({
-          title: 'Messenger',
-          body: unreadMsgs === 1 ? 'You have a new message' : `You have ${unreadMsgs} unread messages`,
-          url: '/messages/',
-          kind: 'messenger',
-        });
-      }
-    } else if (unreadMsgs < lastUnreadMsgsCount) {
-      lastUnreadMsgsCount = unreadMsgs;
-    }
-  }
-
   function pushRouteAndStats(auth = isAuthScreen(), force = false) {
     const htmlCls = document.documentElement?.className || '';
     const isLight = !auth && htmlCls.includes('__fb-light-mode');
-    const scraped = scrapeUserAndBadges(auth);
-    checkMessengerUnreadToast(scraped.unreadMsgs, auth);
     const payload = {
       adsBlocked: blockedCount,
       routeKey: currentRouteKey(auth),
       isLight,
       isAuth: auth,
-      ...scraped,
+      ...scrapeUserAndBadges(auth),
     };
     const signature = JSON.stringify(payload);
     const now = Date.now();
@@ -4900,19 +4696,7 @@
   let tick = 0;
 
   function heartbeat() {
-    if (document.hidden) {
-      if (++tick % 3 === 0) {
-        const curAuth = lastAuth ?? isAuthScreen();
-        if (!curAuth) {
-          try {
-            syncWebNotificationToasts(curAuth);
-            const badges = scrapeUserAndBadges(curAuth);
-            checkMessengerUnreadToast(badges.unreadMsgs, curAuth);
-          } catch {}
-        }
-      }
-      return;
-    }
+    if (document.hidden) return;
     if (
       location.href !== lastUrl ||
       (isHomeFeedPage(lastAuth) && !watchedFeedEl?.isConnected) ||
@@ -4965,7 +4749,6 @@
 
   function boot() {
     booted = true;
-    observeTitleNotifications();
     refreshPage();
     if (location.hash === POST_INTENT) {
       const target = new URL(location.href);

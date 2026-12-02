@@ -54,10 +54,6 @@ const APP_USER_MODEL_ID: &str = "com.maru.betterfacebook";
 static INSTANCE_MUTEX_HANDLE: AtomicUsize = AtomicUsize::new(0);
 #[cfg(target_os = "windows")]
 static BLOCK_ADS: AtomicBool = AtomicBool::new(true);
-#[cfg(target_os = "windows")]
-static ACTIVE_TOASTS: std::sync::OnceLock<
-    Mutex<std::collections::VecDeque<windows::UI::Notifications::ToastNotification>>,
-> = std::sync::OnceLock::new();
 static ADS_BLOCKED_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 struct AppState {
@@ -1306,160 +1302,9 @@ fn init_windows_aumid() {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn escape_xml(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c if c.is_control() && c != '\n' && c != '\t' => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-#[cfg(target_os = "windows")]
-fn truncate_clean(input: &str, max_chars: usize) -> String {
-    let trimmed = input.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    let mut s: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-    s.push('…');
-    s
-}
-
-#[cfg(target_os = "windows")]
-fn send_windows_toast(
-    app: &AppHandle,
-    title: &str,
-    body: &str,
-    url: Option<String>,
-    kind: Option<String>,
-    notif_id: Option<String>,
-) {
-    use windows::core::HSTRING;
-    use windows::Data::Xml::Dom::XmlDocument;
-    use windows::Foundation::TypedEventHandler;
-    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
-
-    let is_messenger = kind
-        .as_deref()
-        .is_some_and(|k| k.eq_ignore_ascii_case("messenger"));
-    let fallback_title = if is_messenger { "Messenger" } else { "Facebook" };
-    let clean_title = truncate_clean(
-        if title.trim().is_empty() {
-            fallback_title
-        } else {
-            title
-        },
-        120,
-    );
-    let clean_body = truncate_clean(body, 280);
-    if clean_title.is_empty() && clean_body.is_empty() {
-        return;
-    }
-
-    let mut lines = format!("<text>{}</text>", escape_xml(&clean_title));
-    if !clean_body.is_empty() && !clean_body.eq_ignore_ascii_case(&clean_title) {
-        lines.push_str(&format!("<text>{}</text>", escape_xml(&clean_body)));
-    }
-    if !clean_title.eq_ignore_ascii_case(fallback_title) {
-        lines.push_str(&format!(
-            "<text placement=\"attribution\">{}</text>",
-            escape_xml(fallback_title)
-        ));
-    }
-
-    let xml = format!(
-        "<toast><visual><binding template=\"ToastGeneric\">{lines}</binding></visual></toast>"
-    );
-
-    let Ok(doc) = XmlDocument::new() else {
-        return;
-    };
-    if doc.LoadXml(&HSTRING::from(xml)).is_err() {
-        return;
-    }
-    let Ok(toast) = ToastNotification::CreateToastNotification(&doc) else {
-        return;
-    };
-
-    let app_for_click = app.clone();
-    let _ = toast.Activated(&TypedEventHandler::new(move |_, _| {
-        let app_ui = app_for_click.clone();
-        let target_url = url.clone();
-        let target_id = notif_id.clone();
-        let _ = app_for_click.run_on_main_thread(move || {
-            restore_and_focus_main(&app_ui);
-            if let Some(ref raw_url) = target_url {
-                if let Ok(parsed) = Url::parse(raw_url) {
-                    if is_allowed_in_app_url(&parsed) {
-                        let _ = navigate_fb(app_ui.clone(), parsed.to_string());
-                        return;
-                    }
-                }
-            }
-            if let Some(ref id) = target_id {
-                if let Some(fb) = app_ui.get_webview("fb") {
-                    if let Ok(escaped) = serde_json::to_string(id) {
-                        let _ = fb.eval(&format!("window.__bfActivateNotification?.({escaped});"));
-                        return;
-                    }
-                }
-            }
-            if is_messenger {
-                let msg_url = fb_origin_url(&current_settings(&app_ui), "/messages/");
-                let _ = navigate_fb(app_ui.clone(), msg_url);
-            }
-        });
-        Ok(())
-    }));
-
-    let Ok(notifier) =
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_USER_MODEL_ID))
-    else {
-        return;
-    };
-    if notifier.Show(&toast).is_ok() {
-        let queue = ACTIVE_TOASTS.get_or_init(|| Mutex::new(std::collections::VecDeque::new()));
-        if let Ok(mut guard) = queue.lock() {
-            guard.push_back(toast);
-            while guard.len() > 24 {
-                guard.pop_front();
-            }
-        }
-    }
-}
-
 #[tauri::command]
-fn show_native_notification(
-    app: AppHandle,
-    title: String,
-    body: String,
-    url: Option<String>,
-    kind: Option<String>,
-    notif_id: Option<String>,
-) {
-    if title.trim().is_empty() && body.trim().is_empty() {
-        return;
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let app_for_toast = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            send_windows_toast(&app_for_toast, &title, &body, url, kind, notif_id);
-        });
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (app, title, body, url, kind, notif_id);
-    }
+fn focus_main_window(app: AppHandle) {
+    restore_and_focus_main(&app);
 }
 
 #[tauri::command]
@@ -1795,7 +1640,7 @@ pub fn run() {
             open_external_url,
             toggle_main_fullscreen,
             trim_memory,
-            show_native_notification,
+            focus_main_window,
             quit_app
         ])
         .setup(move |app| {
