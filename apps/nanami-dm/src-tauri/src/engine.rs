@@ -664,7 +664,7 @@ impl DownloadEngine {
 
     pub fn schedule_queue_bg(self: &Arc<Self>) {
         let engine = Arc::clone(self);
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             engine.schedule_queue().await;
         });
     }

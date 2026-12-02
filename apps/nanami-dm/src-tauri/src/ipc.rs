@@ -100,7 +100,7 @@ async fn capture(
 }
 
 pub fn spawn_ipc_server(app: AppHandle, engine: Arc<DownloadEngine>, port: u16) {
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let state = IpcState { app, engine };
         let router = Router::new()
             .route("/api/ping", get(ping))
