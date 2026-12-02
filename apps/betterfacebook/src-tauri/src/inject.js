@@ -1339,7 +1339,7 @@
       html[data-bf-suggested="1"] [data-bf-hidden="suggested"] { display: none !important; }
       html[data-bf-reels="1"] [data-bf-hidden="reels"] { display: none !important; }
       html[data-bf-notifs="1"][data-bf-hide-friend-notifs="1"] [data-bf-hidden="friend-request-notif"],
-      html[data-bf-hide-friend-notifs="1"] [role="dialog"][aria-label*="Notifications" i] [data-bf-hidden="friend-request-notif"] {
+      html[data-bf-hide-friend-notifs="1"] [role="dialog"] [data-bf-hidden="friend-request-notif"] {
         display: none !important;
       }
       html[data-bf-shell="1"]:not([data-bf-notifs="1"]) [data-bf-docked-notifs="1"] { display: none !important; }
@@ -3465,16 +3465,22 @@
 
   const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_request_accepted)$/i;
   const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_request_accepted)\b/i;
-  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|confirmed|responded to) your friend request\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
+  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|confirmed|responded to) your friend request\b|\byou(?:'re|’re| are) now friends with\b|\byou and .+ are now friends\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
   const COMMENT_OR_POST_CONTEXT_RE = /\b(?:commented on|replied to|mentioned you|tagged you|shared (?:a|your)|reacted to|posted in|wrote on)\b/i;
   const NOTIF_LIST_CHROME_RE = /^(?:new|earlier|today|yesterday|this week|notifications|all|unread|see all|see previous notifications|mark all as read|notification settings|friend requests?)$/i;
   const NOTIF_CONFIRM_BTN_RE = /^(?:confirm|kumpirmahin)$/i;
   const NOTIF_DELETE_BTN_RE = /^(?:delete|remove|i-delete|alisin)$/i;
   const NOTIF_ROW_ACTION_RE = /^(?:confirm|delete|remove|kumpirmahin|i-delete|alisin|more options|action options|notification actions)$/i;
 
+  function isNotificationsDialog(el) {
+    if (!el || el.nodeType !== 1 || !el.matches('[role="dialog"]')) return false;
+    if (/notifications/i.test(el.getAttribute('aria-label') || '')) return true;
+    return isNotificationsInboxPanel(el);
+  }
+
   function clearFriendRequestNotifTags(keepDialogs = true) {
     document.querySelectorAll('[data-bf-hidden="friend-request-notif"]').forEach((el) => {
-      if (keepDialogs && el.closest('[role="dialog"][aria-label*="Notifications" i]')) return;
+      if (keepDialogs && isNotificationsDialog(el.closest('[role="dialog"]'))) return;
       el.removeAttribute('data-bf-hidden');
       delete el.dataset.bfNotifSig;
     });
@@ -3506,8 +3512,8 @@
       const main = document.querySelector('[role="main"]');
       if (main) roots.push(main);
     }
-    for (const dlg of document.querySelectorAll('[role="dialog"][aria-label*="Notifications" i]')) {
-      if (!roots.includes(dlg)) roots.push(dlg);
+    for (const dlg of document.querySelectorAll('[role="dialog"]')) {
+      if (isNotificationsDialog(dlg) && !roots.includes(dlg)) roots.push(dlg);
     }
     return roots;
   }
@@ -3672,22 +3678,35 @@
     return false;
   }
 
-  function isFriendsRouteDom(root) {
-    if (!root) return false;
-    for (const h of root.querySelectorAll('h1, h2')) {
-      const t = normalizeNotifText(h.textContent);
-      if (/^(?:friends|friend requests?|suggestions|all friends)$/i.test(t)) return true;
+  function hideFriendRequestsSubSection(root) {
+    for (const h of root.querySelectorAll('h2, h3, h4, span[dir="auto"]')) {
+      if (normalizeNotifText(h.textContent).toLowerCase() !== 'friend requests') continue;
+      if (h.closest('[data-bf-hidden="friend-request-notif"], [role="navigation"]')) continue;
+      let box = h.parentElement;
+      for (let up = 0; up < 5 && box && box !== root; up++, box = box.parentElement) {
+        if (box.querySelector('h1, [role="tablist"]')) break;
+        const hasSeeAll = !!box.querySelector('a[href*="/friends/requests"]');
+        const hasOtherNotifHeadings = Array.from(box.querySelectorAll('h2, h3, h4')).some((oh) => {
+          const t = normalizeNotifText(oh.textContent).toLowerCase();
+          return t === 'new' || t === 'earlier' || t === 'today' || t === 'notifications';
+        });
+        if (hasOtherNotifHeadings) break;
+        if (hasSeeAll) {
+          box.setAttribute('data-bf-hidden', 'friend-request-notif');
+          break;
+        }
+      }
     }
-    return false;
   }
 
   function sweepFriendRequestNotifications(roots = getNotificationScopeRoots()) {
     if (!cfg.hideFriendRequestNotifs || !roots.length) return;
     const rows = new Set();
     for (const root of roots) {
-      const isNotifDialog = root.matches('[role="dialog"][aria-label*="Notifications" i]');
-      if (!isNotifDialog && (!isNotificationsPage() || isFriendsRouteDom(root))) continue;
-      for (const el of root.querySelectorAll('[role="listitem"], [role="row"], a[href], button, [role="button"]')) {
+      const isNotifDialog = isNotificationsDialog(root);
+      if (!isNotifDialog && !isNotificationsPage()) continue;
+      hideFriendRequestsSubSection(root);
+      for (const el of root.querySelectorAll('[role="listitem"], [role="row"], [role="gridcell"], a[href], button, [role="button"]')) {
         if (el.closest('h1, h2, [role="tablist"], [role="navigation"]')) continue;
         if (el.matches('button, [role="button"]')) {
           const t = normalizeNotifText(el.textContent || el.getAttribute('aria-label'));
@@ -4180,6 +4199,9 @@
     if (++tick % 3 === 0) {
       try {
         syncDockedNotifsRail(curAuth);
+        if (!curAuth && cfg.hideFriendRequestNotifs && isNotificationsPage(curAuth)) {
+          sweepFriendRequestNotifications();
+        }
         if (!curAuth && !isHomeFeedPage(curAuth) && !isMessengerPage(curAuth) && !trackedStickyCols.size) {
           syncStickyColumnOffsets(curAuth);
         }
