@@ -23,6 +23,7 @@
           "open_external_url",
           "toggle_main_fullscreen",
           "trim_memory",
+          "show_native_notification",
           "quit_app"
         ],
         "deny": []
@@ -38,7 +39,8 @@
           "report_stats",
           "repair_messenger_e2ee",
           "open_external_url",
-          "toggle_main_fullscreen"
+          "toggle_main_fullscreen",
+          "show_native_notification"
         ],
         "deny": []
       }

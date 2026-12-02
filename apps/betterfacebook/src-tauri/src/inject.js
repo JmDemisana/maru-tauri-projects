@@ -116,6 +116,170 @@
   let booted = false;
   let receivedSettings = false;
 
+  const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_accepted|friend_request_accepted)$/i;
+  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_accepted|friend_request_accepted)\b/i;
+  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|approved|confirmed|responded to) your friend request\b|\byou(?:'re|’re| are) now friends with\b|\byou and .+ are now friends\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
+  const COMMENT_OR_POST_CONTEXT_RE = /\b(?:commented on|replied to|mentioned you|tagged you|shared (?:a|your)|reacted to|posted in|wrote on)\b/i;
+
+  // ── 0. Native Windows Global Notification Bridge (Facebook & Messenger) ───
+  const nativeNotifCallbacks = new Map();
+  const recentNativeNotifs = new Map();
+  let nativeNotifSeq = 0;
+  let lastMessengerToastAt = 0;
+  let lastUnreadMsgsCount = null;
+  const bootTimestamp = Date.now();
+
+  function isFriendRequestAlertText(text, url = '') {
+    if (!cfg.hideFriendRequestNotifs) return false;
+    if (url && FRIEND_REQ_HREF_RE.test(url)) return true;
+    const norm = String(text || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    if (!norm) return false;
+    const match = FRIEND_REQ_TEXT_RE.exec(norm);
+    if (!match) return false;
+    const prefix = norm.slice(0, match.index);
+    return !/["“”]/.test(prefix) && !COMMENT_OR_POST_CONTEXT_RE.test(prefix);
+  }
+
+  function dispatchNativeNotification({ title = '', body = '', url = '', kind = 'facebook', notifId = null } = {}) {
+    const cleanTitle = String(title || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    const cleanBody = String(body || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+    if (!cleanTitle && !cleanBody) return false;
+    if (isFriendRequestAlertText(`${cleanTitle} ${cleanBody}`, url)) return false;
+
+    const now = Date.now();
+    for (const [k, ts] of recentNativeNotifs) {
+      if (now - ts > 15000) recentNativeNotifs.delete(k);
+    }
+    const dedupeKey = `${kind}|${cleanTitle.toLowerCase()}|${cleanBody.toLowerCase()}`;
+    if (recentNativeNotifs.has(dedupeKey)) return false;
+    recentNativeNotifs.set(dedupeKey, now);
+
+    if (kind === 'messenger') lastMessengerToastAt = now;
+
+    let resolvedUrl = null;
+    if (url) {
+      try {
+        resolvedUrl = new URL(url, location.origin).href;
+      } catch {}
+    }
+
+    invoke('show_native_notification', {
+      title: cleanTitle || (kind === 'messenger' ? 'Messenger' : 'Facebook'),
+      body: cleanBody,
+      url: resolvedUrl,
+      kind,
+      notifId,
+    })?.catch(() => {});
+    return true;
+  }
+
+  window.__bfActivateNotification = (notifId) => {
+    const entry = nativeNotifCallbacks.get(notifId);
+    if (!entry) return;
+    nativeNotifCallbacks.delete(notifId);
+    try {
+      const ev = new Event('click');
+      if (typeof entry.instance?.onclick === 'function') entry.instance.onclick(ev);
+      entry.instance?.dispatchEvent?.(ev);
+    } catch {}
+  };
+
+  try {
+    class BetterFbNotification extends EventTarget {
+      constructor(title, options = {}) {
+        super();
+        const opts = options && typeof options === 'object' ? options : {};
+        this.title = String(title ?? '');
+        this.body = String(opts.body ?? '');
+        this.icon = String(opts.icon ?? '');
+        this.tag = String(opts.tag ?? '');
+        this.data = opts.data ?? null;
+        this.silent = !!opts.silent;
+        this.dir = opts.dir || 'auto';
+        this.lang = opts.lang || '';
+        this.onclick = null;
+        this.onshow = null;
+        this.onclose = null;
+        this.onerror = null;
+
+        const id = `bfn-${++nativeNotifSeq}`;
+        nativeNotifCallbacks.set(id, { instance: this, createdAt: Date.now() });
+        if (nativeNotifCallbacks.size > 32) {
+          nativeNotifCallbacks.delete(nativeNotifCallbacks.keys().next().value);
+        }
+
+        const dataUrl =
+          (typeof opts.data === 'string' && /^https?:|^\//.test(opts.data) && opts.data) ||
+          opts.data?.url ||
+          opts.data?.href ||
+          opts.data?.uri ||
+          '';
+        const looksMessenger =
+          location.hostname.includes('messenger.com') ||
+          location.pathname.startsWith('/messages') ||
+          (typeof dataUrl === 'string' && /\/messages(?:\/|$)/i.test(dataUrl)) ||
+          /\bmessenger\b|\bsent you a message\b|\bmessaged you\b|\bsent a photo\b|\bsent a sticker\b|\bsent a voice\b|\bsent an attachment\b/i.test(
+            `${this.title} ${this.body} ${this.tag}`
+          );
+
+        dispatchNativeNotification({
+          title: this.title,
+          body: this.body,
+          url: dataUrl,
+          kind: looksMessenger ? 'messenger' : 'facebook',
+          notifId: id,
+        });
+
+        queueMicrotask(() => {
+          try {
+            const ev = new Event('show');
+            if (typeof this.onshow === 'function') this.onshow(ev);
+            this.dispatchEvent(ev);
+          } catch {}
+        });
+      }
+      close() {
+        try {
+          const ev = new Event('close');
+          if (typeof this.onclose === 'function') this.onclose(ev);
+          this.dispatchEvent(ev);
+        } catch {}
+      }
+    }
+    Object.defineProperty(BetterFbNotification, 'permission', {
+      get: () => 'granted',
+      configurable: true,
+    });
+    BetterFbNotification.requestPermission = (cb) => {
+      try { if (typeof cb === 'function') cb('granted'); } catch {}
+      return Promise.resolve('granted');
+    };
+    Object.defineProperty(window, 'Notification', {
+      value: BetterFbNotification,
+      writable: true,
+      configurable: true,
+    });
+  } catch {}
+
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      const origPermQuery = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = function (desc) {
+        if (desc && desc.name === 'notifications') {
+          return Promise.resolve({
+            name: 'notifications',
+            state: 'granted',
+            onchange: null,
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent() { return false; },
+          });
+        }
+        return origPermQuery(desc);
+      };
+    }
+  } catch {}
+
   function getMasonryPreloadPx(cols = Number(cfg.feedColumns) || 1) {
     const c = Math.min(3, Math.max(1, Number(cols) || 1));
     if (c <= 1) return 320;
@@ -1313,6 +1477,8 @@
       html[data-bf-shell="1"] [id^="mount_"],
       html[data-bf-shell="1"] [data-bf-header-root="1"],
       html[data-bf-shell="1"] [role="main"],
+      html[data-bf-shell="1"] [role="main"] *,
+      html[data-bf-shell="1"] [role="navigation"] *,
       html[data-bf-shell="1"] .__fb-dark-mode,
       html[data-bf-shell="1"] .__fb-light-mode {
         --header-height: 0px !important;
@@ -1329,12 +1495,28 @@
         pointer-events: none !important;
       }
 
-      /* Clean Home layout: hide duplicate web left bookmarks, right promos, and floating chat fab */
+      /* Clean Home layout: hide duplicate web left bookmarks and right promos */
       html[data-bf-home="1"] [role="navigation"]:not([role="dialog"] [role="navigation"]):not([aria-modal="true"] [role="navigation"]),
       html[data-bf-home="1"] [role="complementary"],
-      html[data-bf-home="1"] [data-pagelet="RightRail"],
-      html[data-bf-home="1"] [aria-label="New message"] {
+      html[data-bf-home="1"] [data-pagelet="RightRail"] {
         display: none !important;
+      }
+
+      /* Messenger stays on Messenger: hide floating chat dock, New Message FAB, chat heads, and mini chat popups elsewhere */
+      html[data-bf-shell="1"]:not([data-bf-messenger="1"]) [aria-label="New message" i],
+      html[data-bf-shell="1"]:not([data-bf-messenger="1"]) [data-pagelet^="MWChat"],
+      html[data-bf-shell="1"]:not([data-bf-messenger="1"]) [data-pagelet*="ChatTab"],
+      html[data-bf-shell="1"]:not([data-bf-messenger="1"]) [data-pagelet*="ChatDock"],
+      html[data-bf-shell="1"]:not([data-bf-messenger="1"]) [data-bf-chat-dock="1"] {
+        display: none !important;
+      }
+
+      /* Hide Facebook's in-page bottom-left notification popup cards; routed to Windows notifications instead */
+      html[data-bf-shell="1"] [aria-label="New notification" i],
+      html[data-bf-shell="1"] [data-bf-toast-notif="1"] {
+        display: none !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
       }
 
       /* Ad & Clutter Hiding */
@@ -1443,6 +1625,7 @@
 
       /* Keep Messenger image/video preview lightboxes clear of the top Download & action buttons */
       html[data-bf-shell="1"] [data-bf-media-viewer="1"],
+      html[data-bf-shell="1"] [data-bf-media-viewer="1"] *,
       html[data-bf-shell="1"] [data-bf-media-viewer="1"] .__fb-dark-mode,
       html[data-bf-shell="1"] [data-bf-media-viewer="1"] .__fb-light-mode {
         --header-height: 56px !important;
@@ -1461,12 +1644,29 @@
       html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-bar="1"] {
         --header-height: 0px !important;
         top: 0px !important;
+        inset-block-start: 0px !important;
         margin-top: 0px !important;
       }
       html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-top="1"] {
         --header-height: 0px !important;
         top: var(--bf-sticky-top, 16px) !important;
+        inset-block-start: var(--bf-sticky-top, 16px) !important;
         transition: top 160ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-unpad="1"] {
+        padding-top: 0px !important;
+      }
+      html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-unmargin="1"] {
+        margin-top: 0px !important;
+      }
+      html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-unshift="1"] {
+        transform: none !important;
+      }
+      html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-spacer="1"] {
+        height: 0px !important;
+        min-height: 0px !important;
+        padding-top: 0px !important;
+        margin-top: 0px !important;
       }
 
       #bf-e2ee-helper {
@@ -2083,9 +2283,20 @@
 
   const trackedStickyCols = new Set();
   const trackedStickyBars = new Set();
+  const trackedStickyHelpers = new Set();
   let stickyStyleObserver = null;
   let stickyRaf = 0;
   let stickyLastDiscoverAt = 0;
+
+  function clearStickyHelperAttrs() {
+    for (const el of trackedStickyHelpers) {
+      el.removeAttribute('data-bf-sticky-unpad');
+      el.removeAttribute('data-bf-sticky-unmargin');
+      el.removeAttribute('data-bf-sticky-unshift');
+      el.removeAttribute('data-bf-sticky-spacer');
+    }
+    trackedStickyHelpers.clear();
+  }
 
   function clearStickyColumnTracking() {
     if (stickyRaf) {
@@ -2103,31 +2314,184 @@
     for (const bar of trackedStickyBars) {
       bar.removeAttribute('data-bf-sticky-bar');
     }
+    clearStickyHelperAttrs();
     trackedStickyCols.clear();
     trackedStickyBars.clear();
   }
 
+  function isNonCanvasOpaqueBg(bg) {
+    if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') return false;
+    const norm = bg.replace(/\s+/g, '');
+    if (norm === 'rgb(24,25,26)' || norm === 'rgb(240,242,245)') return false;
+    return true;
+  }
+
   function isVisibleOpaqueSubHeaderBar(bar) {
     if (!bar?.isConnected) return false;
+    if (bar.getAttribute('aria-hidden') === 'true') return false;
     const r = bar.getBoundingClientRect();
     if (r.height < 36 || r.height > 96 || r.width < 320 || r.top < -8 || r.top > 90) return false;
     if ((bar.textContent || '').trim().length === 0) return false;
+    if (!bar.querySelector('a, button, [role="button"], [role="tab"]')) return false;
     try {
       const cs = getComputedStyle(bar);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.1) return false;
-      const bg = cs.backgroundColor || '';
-      if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') return true;
+      if (
+        cs.display === 'none' ||
+        cs.visibility === 'hidden' ||
+        cs.pointerEvents === 'none' ||
+        parseFloat(cs.opacity) <= 0.1
+      ) {
+        return false;
+      }
+      if (isNonCanvasOpaqueBg(cs.backgroundColor)) return true;
       for (const ch of bar.children) {
         const cbg = getComputedStyle(ch).backgroundColor || '';
-        if (cbg && cbg !== 'transparent' && cbg !== 'rgba(0, 0, 0, 0)') return true;
+        if (isNonCanvasOpaqueBg(cbg)) return true;
       }
     } catch {}
     return false;
   }
 
+  function parseTranslateY(transform) {
+    if (!transform || transform === 'none') return 0;
+    const m2d = transform.match(/^matrix\(([^)]+)\)$/);
+    if (m2d) {
+      const parts = m2d[1].split(',').map((n) => parseFloat(n.trim()));
+      return parts.length === 6 && Number.isFinite(parts[5]) ? parts[5] : 0;
+    }
+    const m3d = transform.match(/^matrix3d\(([^)]+)\)$/);
+    if (m3d) {
+      const parts = m3d[1].split(',').map((n) => parseFloat(n.trim()));
+      return parts.length === 16 && Number.isFinite(parts[13]) ? parts[13] : 0;
+    }
+    return 0;
+  }
+
+  function clampStuckProfileSideCards(desiredTop, mainRect) {
+    const mainW = mainRect ? mainRect.width : window.innerWidth;
+    const mainLeft = mainRect ? mainRect.left : 0;
+    const nextHelpers = new Map();
+
+    for (const h of document.querySelectorAll('h2, h3, span[dir="auto"]')) {
+      const txt = (h.textContent || '').trim();
+      if (!/^(?:Personal details|Intro|About)$/i.test(txt)) continue;
+      if (h.closest(`[role="navigation"], ${MODAL}, [data-bf-masthead="1"], [data-bf-chat-dock="1"]`)) continue;
+      const hr = h.getBoundingClientRect();
+      if (hr.width <= 0 || hr.height <= 0 || hr.top < -20 || hr.top > 280) continue;
+
+      // Locate the enclosing card box for this side-column heading
+      let card = h.parentElement;
+      for (let up = 0; up < 6 && card && card !== document.body; up++, card = card.parentElement) {
+        const cr = card.getBoundingClientRect();
+        if (cr.width >= 200 && cr.width <= Math.min(620, mainW * 0.65) && cr.height >= 60) {
+          if (card.parentElement && card.parentElement.getBoundingClientRect().width > cr.width + 120) break;
+        }
+      }
+      if (!card || card === document.body) continue;
+
+      const cardRect = card.getBoundingClientRect();
+      if (cardRect.top <= desiredTop + 20 || cardRect.top > 240) continue;
+
+      // Confirm the page/container is actually scrolled down (adjacent Posts column already near/above top)
+      let isScrolled = window.scrollY > 180;
+      let scroller = card.parentElement;
+      for (let up = 0; up < 14 && scroller && scroller !== document.documentElement; up++, scroller = scroller.parentElement) {
+        if (scroller.scrollTop > 180) {
+          isScrolled = true;
+          break;
+        }
+      }
+      if (!isScrolled) {
+        let row = card.parentElement;
+        for (let up = 0; up < 10 && row && row !== document.body; up++, row = row.parentElement) {
+          const rr = row.getBoundingClientRect();
+          if (rr.width >= cardRect.width + 220) {
+            for (const sib of row.children) {
+              if (sib.contains(card)) continue;
+              const sr = sib.getBoundingClientRect();
+              if (sr.width >= 240 && sr.top < 24) {
+                isScrolled = true;
+                break;
+              }
+            }
+            break;
+          }
+        }
+      }
+      if (!isScrolled) continue;
+
+      // Walk up inside this side column (stopping before the 2-column row) to catch whatever creates the gap
+      let anc = card;
+      for (let up = 0; up < 12 && anc && anc !== document.body; up++, anc = anc.parentElement) {
+        const ar = anc.getBoundingClientRect();
+        if (ar.width > Math.max(cardRect.width + 160, mainW * 0.74)) break;
+        if (ar.left < mainLeft - 24) break;
+        let cs;
+        try {
+          cs = getComputedStyle(anc);
+        } catch {
+          continue;
+        }
+        if (cs.position === 'sticky' || cs.position === 'fixed') {
+          trackedStickyCols.add(anc);
+          const hadTop = anc.hasAttribute('data-bf-sticky-top');
+          if (hadTop) anc.removeAttribute('data-bf-sticky-top');
+          const nativeTop = parseFloat(getComputedStyle(anc).top);
+          if (
+            (Number.isFinite(nativeTop) && nativeTop > desiredTop + 4 && nativeTop <= 320) ||
+            ar.top > desiredTop + 20
+          ) {
+            anc.style.setProperty('--bf-sticky-top', `${desiredTop}px`);
+            anc.setAttribute('data-bf-sticky-top', '1');
+            anc._bfLastDesiredTop = desiredTop;
+          }
+        }
+        const padTop = parseFloat(cs.paddingTop);
+        if (Number.isFinite(padTop) && padTop > 32 && padTop <= 220) {
+          nextHelpers.set(anc, (nextHelpers.get(anc) || new Set()).add('data-bf-sticky-unpad'));
+        }
+        const marTop = parseFloat(cs.marginTop);
+        if (Number.isFinite(marTop) && marTop > 32 && marTop <= 220) {
+          nextHelpers.set(anc, (nextHelpers.get(anc) || new Set()).add('data-bf-sticky-unmargin'));
+        }
+        const ty = parseTranslateY(cs.transform);
+        if (ty > 32 && ty <= 220) {
+          nextHelpers.set(anc, (nextHelpers.get(anc) || new Set()).add('data-bf-sticky-unshift'));
+        }
+        const prevSib = anc.previousElementSibling;
+        if (
+          prevSib &&
+          prevSib.tagName === 'DIV' &&
+          !prevSib.querySelector('img, svg, video, a, button') &&
+          (prevSib.textContent || '').trim().length === 0
+        ) {
+          const pr = prevSib.getBoundingClientRect();
+          if (pr.height >= 36 && pr.height <= 220 && pr.top >= -20 && pr.bottom <= cardRect.top + 8) {
+            nextHelpers.set(prevSib, (nextHelpers.get(prevSib) || new Set()).add('data-bf-sticky-spacer'));
+          }
+        }
+      }
+    }
+
+    for (const prev of Array.from(trackedStickyHelpers)) {
+      const attrs = nextHelpers.get(prev);
+      for (const a of ['data-bf-sticky-unpad', 'data-bf-sticky-unmargin', 'data-bf-sticky-unshift', 'data-bf-sticky-spacer']) {
+        if (!attrs?.has(a) && prev.hasAttribute(a)) prev.removeAttribute(a);
+      }
+      if (!attrs || !attrs.size) trackedStickyHelpers.delete(prev);
+    }
+    for (const [el, attrs] of nextHelpers) {
+      for (const a of attrs) {
+        if (!el.hasAttribute(a)) el.setAttribute(a, '1');
+      }
+      trackedStickyHelpers.add(el);
+    }
+  }
+
   function applyStickyColumnOffsets() {
     stickyRaf = 0;
-    if ((!trackedStickyCols.size && !trackedStickyBars.size) || document.hidden) return;
+    if (document.hidden) return;
+    if (isHomeFeedPage() || isMessengerPage() || isAuthScreen()) return;
 
     let desiredTop = 16;
     for (const bar of Array.from(trackedStickyBars)) {
@@ -2154,15 +2518,20 @@
         trackedStickyCols.delete(el);
         continue;
       }
-      const rawKey = `${el.style.top || ''}|${typeof el.className === 'string' ? el.className : ''}`;
-      if (rawKey === el._bfLastRawKey && desiredTop === el._bfLastDesiredTop) continue;
+      const curRect = el.getBoundingClientRect();
+      const rawKey = `${el.getAttribute('style') || ''}|${typeof el.className === 'string' ? el.className : ''}`;
+      const visiblyOffset = !el.hasAttribute('data-bf-sticky-top') && curRect.top > desiredTop + 8 && curRect.top <= 260;
+      if (!visiblyOffset && rawKey === el._bfLastRawKey && desiredTop === el._bfLastDesiredTop) continue;
 
       const hadAttr = el.hasAttribute('data-bf-sticky-top');
       if (hadAttr) el.removeAttribute('data-bf-sticky-top');
       let nativeTop = NaN;
       try {
         const cs = getComputedStyle(el);
-        if (cs.position === 'sticky') nativeTop = parseFloat(cs.top);
+        if (cs.position === 'sticky' || cs.position === 'fixed') {
+          nativeTop = parseFloat(cs.top);
+          if (!Number.isFinite(nativeTop)) nativeTop = parseFloat(cs.insetBlockStart);
+        }
       } catch {}
       el._bfLastRawKey = rawKey;
       el._bfLastDesiredTop = desiredTop;
@@ -2174,6 +2543,9 @@
         el.style.removeProperty('--bf-sticky-top');
       }
     }
+
+    const main = getVisibleMain();
+    clampStuckProfileSideCards(desiredTop, main ? main.getBoundingClientRect() : null);
   }
 
   function scheduleStickyColumnSync() {
@@ -2214,15 +2586,22 @@
     }
 
     const mainRect = main.getBoundingClientRect();
-    if (mainRect.width < 600) {
+    if (mainRect.width < 420) {
       clearStickyColumnTracking();
       return;
     }
 
     const nextCols = new Set();
     const nextBars = new Set();
-    for (const el of main.querySelectorAll('div')) {
-      if (el.hasAttribute('data-bf-wide-media') || el.closest(MODAL)) continue;
+    const scanRoot = document.querySelector('[id^="mount_"]') || document.body || main;
+    for (const el of scanRoot.querySelectorAll('div, aside, section')) {
+      if (
+        el.hasAttribute('data-bf-wide-media') ||
+        el.closest(`${MODAL}, [role="navigation"], [data-bf-masthead="1"], [data-bf-chat-dock="1"], [data-bf-toast-notif="1"]`)
+      ) {
+        continue;
+      }
+      if (typeof el.id === 'string' && el.id.startsWith('bf-')) continue;
       let pos = '';
       try {
         pos = getComputedStyle(el).position;
@@ -2231,44 +2610,23 @@
       }
       if (pos !== 'sticky' && pos !== 'fixed') continue;
       const r = el.getBoundingClientRect();
-      if (r.width >= mainRect.width * 0.65 && r.height >= 36 && r.height <= 96 && r.top >= -8 && r.top <= 90) {
+      if (
+        r.left >= mainRect.left - 24 &&
+        r.width >= mainRect.width * 0.6 &&
+        r.height >= 36 &&
+        r.height <= 96 &&
+        r.top >= -8 &&
+        r.top <= 90
+      ) {
         nextBars.add(el);
-      } else if (pos === 'sticky' && r.width >= 200 && r.width < mainRect.width * 0.72 && r.height >= 40) {
+      } else if (
+        r.left >= mainRect.left - 24 &&
+        r.width >= 180 &&
+        r.width < mainRect.width * 0.78 &&
+        ((pos === 'sticky' && (r.height >= 40 || el.scrollHeight >= 40)) ||
+          (pos === 'fixed' && r.height >= 160))
+      ) {
         nextCols.add(el);
-      }
-    }
-
-    // Also detect portal-mounted fixed/sticky Group/Profile sub-header bars floating outside [role="main"]
-    const mountRoot = document.querySelector('[id^="mount_"]') || document.body;
-    if (mountRoot && mountRoot !== main) {
-      const q = [{ el: mountRoot, depth: 0 }];
-      for (let i = 0; i < q.length; i++) {
-        const { el, depth } = q[i];
-        if (depth > 6 || !el || el.nodeType !== 1) continue;
-        if (el === main || el.matches(`[data-bf-masthead="1"], ${MODAL}, [role="navigation"]`)) continue;
-        if (el !== mountRoot && !el.contains(main)) {
-          let pos = '';
-          try {
-            pos = getComputedStyle(el).position;
-          } catch {}
-          if (pos === 'fixed' || pos === 'sticky') {
-            const r = el.getBoundingClientRect();
-            if (
-              r.left >= mainRect.left - 24 &&
-              r.width >= mainRect.width * 0.65 &&
-              r.height >= 36 &&
-              r.height <= 96 &&
-              r.top >= -8 &&
-              r.top <= 90
-            ) {
-              nextBars.add(el);
-              continue;
-            }
-          }
-        }
-        for (const ch of el.children) {
-          if (ch.tagName === 'DIV') q.push({ el: ch, depth: depth + 1 });
-        }
       }
     }
 
@@ -2301,6 +2659,7 @@
     if (!trackedStickyCols.size && !trackedStickyBars.size) {
       stickyStyleObserver?.disconnect();
       stickyStyleObserver = null;
+      applyStickyColumnOffsets();
       return;
     }
 
@@ -2312,6 +2671,262 @@
       }
     }
     applyStickyColumnOffsets();
+  }
+
+  // ── 6b. Hide Non-Messenger Chats & Route In-Page Notification Cards to Windows ──
+  let lastProfileMessageClickAt = 0;
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted || isMessengerPage() || isAuthScreen()) return;
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function') return;
+      const btn = target.closest('button, [role="button"], a');
+      if (!btn || !btn.closest('[role="main"]')) return;
+      const label = (btn.getAttribute('aria-label') || btn.textContent || '').trim();
+      if (/^Message$/i.test(label)) {
+        lastProfileMessageClickAt = Date.now();
+      }
+    },
+    true
+  );
+
+  function syncNonMessengerChats(auth = isAuthScreen()) {
+    if (auth || isMessengerPage(auth)) {
+      document.querySelectorAll('[data-bf-chat-dock]').forEach((el) => el.removeAttribute('data-bf-chat-dock'));
+      return;
+    }
+
+    const vw = window.innerWidth || 1200;
+    const chatContainers = new Set();
+    const anchors = document.querySelectorAll(
+      '[aria-label="New message" i], [aria-label="Close chat" i], [aria-label="Minimize chat" i], [aria-label="Open in Messenger" i], [aria-label="Close all chats" i], [aria-label="Chat options" i], [data-pagelet^="MWChat"], [role="dialog"][aria-label="Messenger" i], [role="dialog"][aria-label="Chats" i]'
+    );
+
+    for (const anchor of anchors) {
+      if (anchor.closest('[role="main"], [data-bf-masthead="1"], [data-bf-media-viewer="1"]')) continue;
+      if (typeof anchor.id === 'string' && anchor.id.startsWith('bf-')) continue;
+
+      // If user intentionally clicked a profile's "Message" button, open the real Messenger thread instead of a mini chat popup
+      if (Date.now() - lastProfileMessageClickAt < 2800) {
+        const openLink =
+          anchor.matches('a[href*="/messages/"]')
+            ? anchor
+            : anchor.closest('[role="dialog"], [data-pagelet^="MWChat"], div')?.querySelector('a[href*="/messages/"]');
+        if (openLink) {
+          const href = openLink.getAttribute('href');
+          if (href && /\/messages\//i.test(href)) {
+            lastProfileMessageClickAt = 0;
+            const resolved = normalizeFbUrl(openLink.href || href);
+            if (resolved) {
+              location.assign(resolved.href);
+              return;
+            }
+          }
+        }
+      }
+
+      let box = anchor;
+      let cur = anchor.parentElement;
+      for (let up = 0; up < 10 && cur && cur !== document.body; up++, cur = cur.parentElement) {
+        if (
+          cur.id?.startsWith('mount_') ||
+          cur.matches('[role="main"], [role="navigation"], [data-bf-masthead="1"]') ||
+          cur.querySelector('[role="main"], [data-bf-masthead="1"]')
+        ) {
+          break;
+        }
+        const r = cur.getBoundingClientRect();
+        if (r.width > vw * 0.85 && r.height > window.innerHeight * 0.85) break;
+        let pos = '';
+        try {
+          pos = getComputedStyle(cur).position;
+        } catch {}
+        if (
+          pos === 'fixed' ||
+          cur.matches('[role="dialog"], [data-pagelet^="MWChat"], [data-pagelet*="ChatTab"], [data-pagelet*="ChatDock"]')
+        ) {
+          box = cur;
+        }
+      }
+      chatContainers.add(box);
+    }
+
+    // Also hide standalone Contacts / Group Chats right rails on non-Home pages (never touching Groups About cards)
+    for (const comp of document.querySelectorAll('[role="complementary"]')) {
+      if (comp.closest('[role="main"], [data-bf-masthead="1"]')) continue;
+      const txt = (comp.textContent || '').trim();
+      if (/\b(?:Contacts|Group chats|Group conversations)\b/i.test(txt) && !/\bRecent media\b/i.test(txt)) {
+        chatContainers.add(comp);
+      }
+    }
+
+    document.querySelectorAll('[data-bf-chat-dock]').forEach((el) => {
+      if (!chatContainers.has(el)) el.removeAttribute('data-bf-chat-dock');
+    });
+    for (const el of chatContainers) {
+      if (!el.hasAttribute('data-bf-chat-dock')) el.setAttribute('data-bf-chat-dock', '1');
+    }
+  }
+
+  const forwardedToastNodes = new WeakSet();
+
+  function extractWebToastInfo(card) {
+    let url = '';
+    for (const a of card.querySelectorAll('a[href]')) {
+      const href = a.getAttribute('href') || '';
+      if (!href || href === '#' || href.startsWith('javascript:')) continue;
+      url = a.href || href;
+      if (/[?&]notif_(?:id|t)=|\/messages\/|\/notifications/i.test(url)) break;
+    }
+
+    const rawPieces = [];
+    const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('button, [role="button"][aria-label*="Close" i], [role="button"][aria-label*="Dismiss" i]')) {
+        continue;
+      }
+      const s = (node.nodeValue || '').replace(/[\u200B-\u200F\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+      if (!s) continue;
+      if (/^(?:New notification|New message|Close|Dismiss|Mark as read|Just now|a few seconds ago|\d+\s*[smh])$/i.test(s)) {
+        continue;
+      }
+      rawPieces.push(s);
+    }
+
+    const fullText = rawPieces.join(' ').replace(/\s+/g, ' ').trim();
+    const isMsg =
+      /\/messages(?:\/|$)/i.test(url) ||
+      /new message/i.test(card.getAttribute('aria-label') || '') ||
+      /\bsent you a message\b|\bmessaged you\b|\bsent a photo\b|\bsent a sticker\b/i.test(fullText);
+
+    const strong = card.querySelector('strong, b');
+    const actor = (strong?.textContent || '').replace(/\s+/g, ' ').trim();
+    let title = isMsg ? 'Messenger' : 'Facebook';
+    let body = fullText;
+
+    if (isMsg && actor && fullText.toLowerCase().startsWith(actor.toLowerCase())) {
+      const rest = fullText.slice(actor.length).replace(/^[\s:–—-]+/, '').trim();
+      if (rest) {
+        title = actor;
+        body = rest;
+      }
+    }
+
+    return { title, body, url, kind: isMsg ? 'messenger' : 'facebook' };
+  }
+
+  function syncWebNotificationToasts(auth = isAuthScreen()) {
+    if (auth) return;
+    const vh = window.innerHeight || 720;
+    const candidates = new Set();
+
+    for (const el of document.querySelectorAll(
+      '[aria-label*="New notification" i], [aria-label*="New message" i], [role="alert"], [role="status"], [role="dialog"]'
+    )) {
+      candidates.add(el);
+    }
+
+    // Also catch unlabeled bottom-left fixed "New notification" / "New message" cards
+    for (const el of document.querySelectorAll('span, h2, h3, h4, div')) {
+      if (el.childElementCount > 0) continue;
+      const t = (el.textContent || '').trim();
+      if (t !== 'New notification' && t !== 'New message') continue;
+      if (el.closest('[role="main"], [role="navigation"], [data-bf-masthead="1"], [data-bf-toast-notif="1"]')) continue;
+      let cur = el.parentElement;
+      for (let up = 0; up < 8 && cur && cur !== document.body; up++, cur = cur.parentElement) {
+        if (cur.id?.startsWith('mount_') || cur.querySelector('[role="main"], [data-bf-masthead="1"]')) break;
+        const r = cur.getBoundingClientRect();
+        if (r.width >= 180 && r.width <= 480 && r.height >= 44 && r.height <= 260) {
+          candidates.add(cur);
+        }
+      }
+    }
+
+    for (const el of candidates) {
+      if (!el?.isConnected) continue;
+      if (typeof el.id === 'string' && el.id.startsWith('bf-')) continue;
+      if (el.closest('[role="main"], [role="navigation"], [data-bf-masthead="1"], [data-bf-media-viewer="1"], #bf-composer-status, #bf-e2ee-helper')) {
+        continue;
+      }
+      if (el.querySelector('[role="main"], input, textarea, [contenteditable="true"], video')) continue;
+      if (isNotificationsDialog(el)) continue;
+
+      const aria = el.getAttribute('aria-label') || '';
+      const explicitLabel = /new notification|new message/i.test(aria);
+      const r = el.getBoundingClientRect();
+      if (!explicitLabel && !el.hasAttribute('data-bf-toast-notif')) {
+        if (r.width < 180 || r.width > 480 || r.height < 44 || r.height > 260) continue;
+        if (r.left > 180 || r.bottom < vh - 220) continue;
+      }
+
+      const txt = (el.textContent || '').trim();
+      const hasNotifHeader = /\bNew notification\b|\bNew message\b/i.test(txt);
+      const hasNotifLink = !!el.querySelector(
+        'a[href*="notif_id="], a[href*="notif_t="], a[href*="/notifications"], a[href*="/messages/"], a[href*="/posts/"], a[href*="/permalink"], a[href*="/photo"], a[href*="/groups/"], a[href*="/friends/"]'
+      );
+      const hasAvatar = !!el.querySelector('img, svg image');
+      const hasClose = !!el.querySelector('[aria-label*="Close" i], [aria-label*="Dismiss" i]');
+
+      if (!explicitLabel && !hasNotifHeader && !(hasNotifLink && hasAvatar && hasClose)) continue;
+
+      // Walk up to the outermost floating card wrapper so no border/shadow shell stays visible
+      let card = el;
+      let cur = el.parentElement;
+      for (let up = 0; up < 5 && cur && cur !== document.body; up++, cur = cur.parentElement) {
+        if (cur.id?.startsWith('mount_') || cur.querySelector('[role="main"], [data-bf-masthead="1"]')) break;
+        const cr = cur.getBoundingClientRect();
+        if (cr.width > 500 || cr.height > 300) break;
+        if (cur.children.length === 1 || getComputedStyle(cur).position === 'fixed') {
+          card = cur;
+        }
+      }
+
+      if (!card.hasAttribute('data-bf-toast-notif')) {
+        card.setAttribute('data-bf-toast-notif', '1');
+      }
+
+      if (!forwardedToastNodes.has(card)) {
+        forwardedToastNodes.add(card);
+        const info = extractWebToastInfo(card);
+        if (info.body || info.title) {
+          dispatchNativeNotification(info);
+        }
+      }
+    }
+  }
+
+  let titleObserver = null;
+  let lastObservedTitle = '';
+  function observeTitleNotifications() {
+    if (titleObserver) return;
+    const titleEl = document.querySelector('head > title');
+    if (!titleEl) return;
+    lastObservedTitle = document.title || '';
+    titleObserver = new MutationObserver(() => {
+      const next = (document.title || '').replace(/\s+/g, ' ').trim();
+      if (!next || next === lastObservedTitle) return;
+      lastObservedTitle = next;
+      if (isAuthScreen() || Date.now() - bootTimestamp < 6000) return;
+
+      // Facebook & Messenger flash "<Sender> messaged you" / "<Sender> sent a message" in <title>
+      const m = next.match(/^(?:\(\d+\)\s*)?(.+?)\s+(?:messaged you|sent (?:you )?a message|sent a photo|sent a sticker|sent a voice message|sent an attachment)$/i);
+      if (m && Date.now() - lastMessengerToastAt > 2500) {
+        const sender = m[1].trim();
+        if (sender && !/^facebook|messenger$/i.test(sender)) {
+          const action = next.slice(next.indexOf(sender) + sender.length).trim();
+          dispatchNativeNotification({
+            title: sender,
+            body: action || 'Sent you a message',
+            url: '/messages/',
+            kind: 'messenger',
+          });
+        }
+      }
+    });
+    titleObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
   }
 
   // ── 7. Account Switcher on Signed-out Pages ────────────────────────────────
@@ -3543,10 +4158,6 @@
   let notifObserver = null;
   let notifSweepTimer = 0;
 
-  const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_accepted|friend_request_accepted)$/i;
-  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_accepted|friend_request_accepted)\b/i;
-  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|approved|confirmed|responded to) your friend request\b|\byou(?:'re|’re| are) now friends with\b|\byou and .+ are now friends\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
-  const COMMENT_OR_POST_CONTEXT_RE = /\b(?:commented on|replied to|mentioned you|tagged you|shared (?:a|your)|reacted to|posted in|wrote on)\b/i;
   const NOTIF_LIST_CHROME_RE = /^(?:new|earlier|today|yesterday|this week|notifications|all|unread|see all|see previous notifications|mark all as read|notification settings|friend requests?)$/i;
   const NOTIF_CONFIRM_BTN_RE = /^(?:confirm|kumpirmahin)$/i;
   const NOTIF_DELETE_BTN_RE = /^(?:delete|remove|i-delete|alisin)$/i;
@@ -4201,6 +4812,8 @@
       clearComposerRequest();
     }
     try {
+      syncNonMessengerChats(auth);
+      syncWebNotificationToasts(auth);
       syncNotificationFilter(auth);
       syncDockedNotifsRail(auth);
       syncWideScreenLayout(auth);
@@ -4235,15 +4848,41 @@
     }, 180);
   }
 
+  function checkMessengerUnreadToast(unreadMsgs, auth) {
+    if (auth || typeof unreadMsgs !== 'number') return;
+    if (lastUnreadMsgsCount === null || Date.now() - bootTimestamp < 8000) {
+      lastUnreadMsgsCount = unreadMsgs;
+      return;
+    }
+    if (unreadMsgs > lastUnreadMsgsCount) {
+      lastUnreadMsgsCount = unreadMsgs;
+      if (
+        Date.now() - lastMessengerToastAt > 5000 &&
+        (document.hidden || !document.hasFocus() || !isMessengerPage(auth))
+      ) {
+        dispatchNativeNotification({
+          title: 'Messenger',
+          body: unreadMsgs === 1 ? 'You have a new message' : `You have ${unreadMsgs} unread messages`,
+          url: '/messages/',
+          kind: 'messenger',
+        });
+      }
+    } else if (unreadMsgs < lastUnreadMsgsCount) {
+      lastUnreadMsgsCount = unreadMsgs;
+    }
+  }
+
   function pushRouteAndStats(auth = isAuthScreen(), force = false) {
     const htmlCls = document.documentElement?.className || '';
     const isLight = !auth && htmlCls.includes('__fb-light-mode');
+    const scraped = scrapeUserAndBadges(auth);
+    checkMessengerUnreadToast(scraped.unreadMsgs, auth);
     const payload = {
       adsBlocked: blockedCount,
       routeKey: currentRouteKey(auth),
       isLight,
       isAuth: auth,
-      ...scrapeUserAndBadges(auth),
+      ...scraped,
     };
     const signature = JSON.stringify(payload);
     const now = Date.now();
@@ -4261,7 +4900,19 @@
   let tick = 0;
 
   function heartbeat() {
-    if (document.hidden) return;
+    if (document.hidden) {
+      if (++tick % 3 === 0) {
+        const curAuth = lastAuth ?? isAuthScreen();
+        if (!curAuth) {
+          try {
+            syncWebNotificationToasts(curAuth);
+            const badges = scrapeUserAndBadges(curAuth);
+            checkMessengerUnreadToast(badges.unreadMsgs, curAuth);
+          } catch {}
+        }
+      }
+      return;
+    }
     if (
       location.href !== lastUrl ||
       (isHomeFeedPage(lastAuth) && !watchedFeedEl?.isConnected) ||
@@ -4270,6 +4921,10 @@
       scheduleScan();
     }
     const curAuth = lastAuth ?? isAuthScreen();
+    try {
+      syncNonMessengerChats(curAuth);
+      syncWebNotificationToasts(curAuth);
+    } catch {}
     const modalFlag = !curAuth && hasVisibleModal() ? '1' : '0';
     if (document.documentElement.getAttribute('data-bf-modal') !== modalFlag) {
       document.documentElement.setAttribute('data-bf-modal', modalFlag);
@@ -4310,6 +4965,7 @@
 
   function boot() {
     booted = true;
+    observeTitleNotifications();
     refreshPage();
     if (location.hash === POST_INTENT) {
       const target = new URL(location.href);
