@@ -1568,6 +1568,9 @@
         padding-top: 0px !important;
         margin-top: 0px !important;
       }
+      html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-pull="1"] {
+        transform: translateY(var(--bf-sticky-pull, 0px)) !important;
+      }
 
       #bf-e2ee-helper {
         position: fixed;
@@ -2194,6 +2197,9 @@
       el.removeAttribute('data-bf-sticky-unmargin');
       el.removeAttribute('data-bf-sticky-unshift');
       el.removeAttribute('data-bf-sticky-spacer');
+      el.removeAttribute('data-bf-sticky-pull');
+      el.style.removeProperty('--bf-sticky-pull');
+      el._bfStickyPullPx = 0;
     }
     trackedStickyHelpers.clear();
   }
@@ -2271,61 +2277,79 @@
     const mainW = mainRect ? mainRect.width : window.innerWidth;
     const mainLeft = mainRect ? mainRect.left : 0;
     const nextHelpers = new Map();
+    const nextPulls = new Map();
+    const markHelper = (node, attr) => {
+      let set = nextHelpers.get(node);
+      if (!set) {
+        set = new Set();
+        nextHelpers.set(node, set);
+      }
+      set.add(attr);
+    };
 
     for (const h of document.querySelectorAll('h2, h3, span[dir="auto"]')) {
       const txt = (h.textContent || '').trim();
       if (!/^(?:Personal details|Intro|About)$/i.test(txt)) continue;
       if (h.closest(`[role="navigation"], ${MODAL}, [data-bf-masthead="1"], [data-bf-chat-dock="1"]`)) continue;
       const hr = h.getBoundingClientRect();
-      if (hr.width <= 0 || hr.height <= 0 || hr.top < -20 || hr.top > 280) continue;
+      if (hr.width <= 0 || hr.height <= 0 || hr.top < -24 || hr.top > 300) continue;
 
-      // Locate the enclosing card box for this side-column heading
-      let card = h.parentElement;
-      for (let up = 0; up < 6 && card && card !== document.body; up++, card = card.parentElement) {
-        const cr = card.getBoundingClientRect();
-        if (cr.width >= 200 && cr.width <= Math.min(620, mainW * 0.65) && cr.height >= 60) {
-          if (card.parentElement && card.parentElement.getBoundingClientRect().width > cr.width + 120) break;
-        }
-      }
-      if (!card || card === document.body) continue;
-
-      const cardRect = card.getBoundingClientRect();
-      if (cardRect.top <= desiredTop + 20 || cardRect.top > 240) continue;
-
-      // Confirm the page/container is actually scrolled down (adjacent Posts column already near/above top)
-      let isScrolled = window.scrollY > 180;
-      let scroller = card.parentElement;
-      for (let up = 0; up < 14 && scroller && scroller !== document.documentElement; up++, scroller = scroller.parentElement) {
-        if (scroller.scrollTop > 180) {
-          isScrolled = true;
+      // Pick the smallest enclosing card box around the heading (never walk up to the full-height left column)
+      let card = null;
+      let cur = h.parentElement;
+      for (let up = 0; up < 8 && cur && cur !== document.body; up++, cur = cur.parentElement) {
+        const cr = cur.getBoundingClientRect();
+        if (cr.width >= 200 && cr.width <= Math.min(620, mainW * 0.65) && cr.height >= 56 && cr.height <= 900) {
+          card = cur;
           break;
         }
       }
-      if (!isScrolled) {
-        let row = card.parentElement;
-        for (let up = 0; up < 10 && row && row !== document.body; up++, row = row.parentElement) {
-          const rr = row.getBoundingClientRect();
-          if (rr.width >= cardRect.width + 220) {
-            for (const sib of row.children) {
-              if (sib.contains(card)) continue;
-              const sr = sib.getBoundingClientRect();
-              if (sr.width >= 240 && sr.top < 24) {
-                isScrolled = true;
-                break;
-              }
+      if (!card) continue;
+
+      // Account for any pull we already applied to an ancestor so we measure the natural top without flicker
+      let existingPull = 0;
+      for (let p = card; p && p !== document.body; p = p.parentElement) {
+        if (p._bfStickyPullPx) existingPull += p._bfStickyPullPx;
+      }
+      const cardRect = card.getBoundingClientRect();
+      const naturalCardTop = cardRect.top + existingPull;
+      if (naturalCardTop <= desiredTop + 18 || naturalCardTop > 260) continue;
+
+      // Find the 2-column row and verify the adjacent Posts column has scrolled higher than this side card
+      let row = null;
+      let sideCol = null;
+      let siblingScrolledPast = false;
+      let walk = card;
+      for (let up = 0; up < 24 && walk && walk.parentElement && walk.parentElement !== document.body; up++, walk = walk.parentElement) {
+        const parent = walk.parentElement;
+        const wr = walk.getBoundingClientRect();
+        const pr = parent.getBoundingClientRect();
+        if (pr.width >= wr.width + 220 && wr.width <= Math.min(640, mainW * 0.65)) {
+          row = parent;
+          sideCol = walk;
+          for (const sib of parent.children) {
+            if (sib === walk || sib.contains(card)) continue;
+            const sr = sib.getBoundingClientRect();
+            if (sr.width >= 240 && sr.top < Math.min(24, naturalCardTop - 24)) {
+              siblingScrolledPast = true;
+              break;
             }
-            break;
           }
+          break;
         }
       }
-      if (!isScrolled) continue;
+      if (!siblingScrolledPast || !sideCol) continue;
 
-      // Walk up inside this side column (stopping before the 2-column row) to catch whatever creates the gap
-      let anc = card;
-      for (let up = 0; up < 12 && anc && anc !== document.body; up++, anc = anc.parentElement) {
+      // Walk up inside this side column from the card to sideCol to catch sticky/fixed/padding/margin/spacer offsets
+      let pullTarget = null;
+      for (let anc = card; anc && anc !== row && anc !== document.body; anc = anc.parentElement) {
         const ar = anc.getBoundingClientRect();
-        if (ar.width > Math.max(cardRect.width + 160, mainW * 0.74)) break;
+        if (ar.width > Math.max(cardRect.width + 180, mainW * 0.74)) break;
         if (ar.left < mainLeft - 24) break;
+        const naturalAncTop = ar.top + (anc._bfStickyPullPx || 0);
+        if (naturalAncTop >= naturalCardTop - 28 && naturalAncTop <= naturalCardTop + 12) {
+          pullTarget = anc;
+        }
         let cs;
         try {
           cs = getComputedStyle(anc);
@@ -2339,7 +2363,7 @@
           const nativeTop = parseFloat(getComputedStyle(anc).top);
           if (
             (Number.isFinite(nativeTop) && nativeTop > desiredTop + 4 && nativeTop <= 320) ||
-            ar.top > desiredTop + 20
+            naturalAncTop > desiredTop + 18
           ) {
             anc.style.setProperty('--bf-sticky-top', `${desiredTop}px`);
             anc.setAttribute('data-bf-sticky-top', '1');
@@ -2347,16 +2371,18 @@
           }
         }
         const padTop = parseFloat(cs.paddingTop);
-        if (Number.isFinite(padTop) && padTop > 32 && padTop <= 220) {
-          nextHelpers.set(anc, (nextHelpers.get(anc) || new Set()).add('data-bf-sticky-unpad'));
+        if (Number.isFinite(padTop) && padTop > 32 && padTop <= 240) {
+          markHelper(anc, 'data-bf-sticky-unpad');
         }
         const marTop = parseFloat(cs.marginTop);
-        if (Number.isFinite(marTop) && marTop > 32 && marTop <= 220) {
-          nextHelpers.set(anc, (nextHelpers.get(anc) || new Set()).add('data-bf-sticky-unmargin'));
+        if (Number.isFinite(marTop) && marTop > 32 && marTop <= 240) {
+          markHelper(anc, 'data-bf-sticky-unmargin');
         }
-        const ty = parseTranslateY(cs.transform);
-        if (ty > 32 && ty <= 220) {
-          nextHelpers.set(anc, (nextHelpers.get(anc) || new Set()).add('data-bf-sticky-unshift'));
+        if (!anc._bfStickyPullPx) {
+          const ty = parseTranslateY(cs.transform);
+          if (ty > 32 && ty <= 240) {
+            markHelper(anc, 'data-bf-sticky-unshift');
+          }
         }
         const prevSib = anc.previousElementSibling;
         if (
@@ -2366,9 +2392,26 @@
           (prevSib.textContent || '').trim().length === 0
         ) {
           const pr = prevSib.getBoundingClientRect();
-          if (pr.height >= 36 && pr.height <= 220 && pr.top >= -20 && pr.bottom <= cardRect.top + 8) {
-            nextHelpers.set(prevSib, (nextHelpers.get(prevSib) || new Set()).add('data-bf-sticky-spacer'));
+          if (pr.height >= 36 && pr.height <= 240 && pr.top >= -20 && pr.bottom <= naturalCardTop + 8) {
+            markHelper(prevSib, 'data-bf-sticky-spacer');
           }
+        }
+        if (anc === sideCol) break;
+      }
+
+      // Apply direct CSS helper attrs now and re-check if the card STILL hangs below desiredTop
+      for (const [el, attrs] of nextHelpers) {
+        for (const a of attrs) {
+          if (!el.hasAttribute(a)) el.setAttribute(a, '1');
+        }
+      }
+      const afterRect = card.getBoundingClientRect();
+      const afterNaturalTop = afterRect.top + existingPull;
+      if (afterNaturalTop > desiredTop + 18 && afterNaturalTop <= 260 && pullTarget) {
+        const pullPx = Math.min(220, Math.round(afterNaturalTop - desiredTop));
+        if (pullPx > 16) {
+          nextPulls.set(pullTarget, pullPx);
+          markHelper(pullTarget, 'data-bf-sticky-pull');
         }
       }
     }
@@ -2378,12 +2421,25 @@
       for (const a of ['data-bf-sticky-unpad', 'data-bf-sticky-unmargin', 'data-bf-sticky-unshift', 'data-bf-sticky-spacer']) {
         if (!attrs?.has(a) && prev.hasAttribute(a)) prev.removeAttribute(a);
       }
-      if (!attrs || !attrs.size) trackedStickyHelpers.delete(prev);
+      if (!nextPulls.has(prev)) {
+        if (prev.hasAttribute('data-bf-sticky-pull')) prev.removeAttribute('data-bf-sticky-pull');
+        prev.style.removeProperty('--bf-sticky-pull');
+        prev._bfStickyPullPx = 0;
+      }
+      if ((!attrs || !attrs.size) && !nextPulls.has(prev)) trackedStickyHelpers.delete(prev);
     }
     for (const [el, attrs] of nextHelpers) {
       for (const a of attrs) {
         if (!el.hasAttribute(a)) el.setAttribute(a, '1');
       }
+      trackedStickyHelpers.add(el);
+    }
+    for (const [el, pullPx] of nextPulls) {
+      if (el._bfStickyPullPx !== pullPx) {
+        el.style.setProperty('--bf-sticky-pull', `-${pullPx}px`);
+        el._bfStickyPullPx = pullPx;
+      }
+      if (!el.hasAttribute('data-bf-sticky-pull')) el.setAttribute('data-bf-sticky-pull', '1');
       trackedStickyHelpers.add(el);
     }
   }
@@ -4708,6 +4764,9 @@
     try {
       syncNonMessengerChats(curAuth);
       syncWebNotificationToasts(curAuth);
+      if (!curAuth && !isHomeFeedPage(curAuth) && !isMessengerPage(curAuth)) {
+        applyStickyColumnOffsets();
+      }
     } catch {}
     const modalFlag = !curAuth && hasVisibleModal() ? '1' : '0';
     if (document.documentElement.getAttribute('data-bf-modal') !== modalFlag) {
