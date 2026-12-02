@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nanami Download Manager</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Toolbar -->
+    <header class="toolbar">
+      <div class="toolbar-group">
+        <button id="btn-add" class="btn btn-primary" title="Add URL (Ctrl+N)">
+          <span class="ico">+</span> Add URL
+        </button>
+        <div class="divider"></div>
+        <button id="btn-resume" class="btn" disabled title="Resume selected">
+          <span class="ico">&#9654;</span> Resume
+        </button>
+        <button id="btn-pause" class="btn" disabled title="Pause selected">
+          <span class="ico">&#10074;&#10074;</span> Pause
+        </button>
+        <button id="btn-refresh-link" class="btn" disabled title="Refresh expired download URL without losing progress">
+          <span class="ico">&#8635;</span> Refresh Link
+        </button>
+        <button id="btn-remove" class="btn btn-danger" disabled title="Remove selected">
+          <span class="ico">&times;</span> Remove
+        </button>
+        <div class="divider"></div>
+        <button id="btn-pause-all" class="btn" title="Pause all active downloads">Pause All</button>
+        <button id="btn-resume-all" class="btn" title="Resume all paused downloads">Resume All</button>
+        <button id="btn-clear-done" class="btn" title="Clear completed entries from list">Clear Done</button>
+      </div>
+
+      <div class="toolbar-right">
+        <div id="global-speed-pill" class="speed-pill" title="Total live download speed">
+          <span class="dot" id="speed-dot"></span>
+          <span id="global-speed">0 B/s</span>
+        </div>
+        <button id="btn-extension" class="btn" title="Browser capture extension setup">Browser</button>
+        <button id="btn-settings" class="btn" title="Settings">Settings</button>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="workspace">
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        <div class="sidebar-section">
+          <div class="sidebar-label">Status</div>
+          <button class="nav-item active" data-filter="all">
+            <span>All Downloads</span>
+            <span class="badge" id="cnt-all">0</span>
+          </button>
+          <button class="nav-item" data-filter="downloading">
+            <span>Downloading</span>
+            <span class="badge accent" id="cnt-downloading">0</span>
+          </button>
+          <button class="nav-item" data-filter="paused">
+            <span>Paused / Queue</span>
+            <span class="badge" id="cnt-paused">0</span>
+          </button>
+          <button class="nav-item" data-filter="completed">
+            <span>Completed</span>
+            <span class="badge success" id="cnt-completed">0</span>
+          </button>
+          <button class="nav-item" data-filter="error">
+            <span>Errors</span>
+            <span class="badge danger" id="cnt-error">0</span>
+          </button>
+        </div>
+
+        <div class="sidebar-section">
+          <div class="sidebar-label">Categories</div>
+          <button class="nav-item" data-filter="cat:Archives">
+            <span>Archives / VN</span>
+            <span class="badge" id="cnt-cat-Archives">0</span>
+          </button>
+          <button class="nav-item" data-filter="cat:Video">
+            <span>Video</span>
+            <span class="badge" id="cnt-cat-Video">0</span>
+          </button>
+          <button class="nav-item" data-filter="cat:Music">
+            <span>Music</span>
+            <span class="badge" id="cnt-cat-Music">0</span>
+          </button>
+          <button class="nav-item" data-filter="cat:Programs">
+            <span>Programs</span>
+            <span class="badge" id="cnt-cat-Programs">0</span>
+          </button>
+          <button class="nav-item" data-filter="cat:Documents">
+            <span>Documents</span>
+            <span class="badge" id="cnt-cat-Documents">0</span>
+          </button>
+          <button class="nav-item" data-filter="cat:General">
+            <span>General</span>
+            <span class="badge" id="cnt-cat-General">0</span>
+          </button>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="bridge-status">
+            <span class="dot online"></span>
+            <div>
+              <div class="bridge-title">Browser Bridge</div>
+              <div class="bridge-sub" id="bridge-port-label">127.0.0.1:48921</div>
+            </div>
+          </div>
+          <div class="limit-chip" id="speed-limit-label">Speed Limit: Unlimited</div>
+        </div>
+      </aside>
+
+      <!-- Main Table + Inspector -->
+      <main class="main-pane">
+        <div class="list-header">
+          <input id="search-input" type="text" placeholder="Filter downloads by filename, URL, or folder..." />
+          <div id="clipboard-banner" class="clipboard-banner hidden">
+            <span id="clipboard-banner-text">URL detected in clipboard</span>
+            <button id="btn-clipboard-add" class="btn btn-sm btn-primary">Download</button>
+            <button id="btn-clipboard-dismiss" class="btn btn-sm">&times;</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="dl-table">
+            <thead>
+              <tr>
+                <th class="col-name">File Name</th>
+                <th class="col-size">Size</th>
+                <th class="col-progress">Progress</th>
+                <th class="col-speed">Speed</th>
+                <th class="col-eta">ETA</th>
+                <th class="col-conns">Conns</th>
+                <th class="col-status">Status</th>
+                <th class="col-actions">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="dl-tbody"></tbody>
+          </table>
+
+          <div id="empty-state" class="empty-state hidden">
+            <div class="empty-title">No downloads here yet</div>
+            <div class="empty-sub">Click <strong>+ Add URL</strong> (or press <code>Ctrl+N</code>) to start a multi-connection download straight to your target drive.</div>
+          </div>
+        </div>
+
+        <!-- Live Segment Inspector Drawer -->
+        <section id="inspector" class="inspector hidden">
+          <div class="inspector-top">
+            <div class="inspector-title-wrap">
+              <strong id="insp-name">Selected File</strong>
+              <span id="insp-range-badge" class="pill">Range Resume</span>
+              <span id="insp-category-badge" class="pill muted">General</span>
+            </div>
+            <div class="inspector-actions">
+              <button id="insp-open-file" class="btn btn-sm">Open File</button>
+              <button id="insp-open-folder" class="btn btn-sm">Show in Folder</button>
+              <button id="insp-copy-url" class="btn btn-sm">Copy URL</button>
+              <button id="insp-refresh" class="btn btn-sm btn-primary">Refresh Link</button>
+            </div>
+          </div>
+
+          <div id="insp-error" class="insp-error hidden"></div>
+
+          <div class="insp-meta">
+            <div><span class="meta-k">Save Path:</span> <code id="insp-path"></code></div>
+            <div><span class="meta-k">Source URL:</span> <code id="insp-url"></code></div>
+          </div>
+
+          <div class="segments-header">
+            <span>Parallel Segment Map</span>
+            <span id="insp-seg-summary" class="muted-text"></span>
+          </div>
+          <div id="insp-segments" class="segments-grid"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Add Download Modal -->
+  <div id="modal-add" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Add New Download</h2>
+        <button class="modal-close" data-close="modal-add">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="add-url">Download URL</label>
+          <div class="row">
+            <input id="add-url" type="url" placeholder="https://..." autocomplete="off" />
+            <button id="btn-probe" class="btn">Probe</button>
+          </div>
+          <div id="probe-status" class="hint">Paste any HTTP/HTTPS link. Probing detects real filename, size, and multi-thread support.</div>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="add-filename">File Name</label>
+            <input id="add-filename" type="text" placeholder="Auto-detected on probe" />
+          </div>
+          <div class="field">
+            <label for="add-category">Category</label>
+            <select id="add-category">
+              <option value="Archives">Archives / VN</option>
+              <option value="Video">Video</option>
+              <option value="Music">Music</option>
+              <option value="Programs">Programs</option>
+              <option value="Documents">Documents</option>
+              <option value="General">General</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="add-savedir">Save Directly To (Same-Drive Staging)</label>
+          <div class="row">
+            <input id="add-savedir" type="text" placeholder="D:\vn" />
+            <button id="btn-browse-save" class="btn">Browse...</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="add-connections">Parallel Connections: <strong id="add-conns-val">8</strong></label>
+          <input id="add-connections" type="range" min="1" max="16" value="8" />
+        </div>
+
+        <details class="advanced-box">
+          <summary>Advanced Headers (Cookie, Referer, User-Agent)</summary>
+          <div class="field">
+            <label for="add-referer">Referer</label>
+            <input id="add-referer" type="text" placeholder="Optional referer URL" />
+          </div>
+          <div class="field">
+            <label for="add-cookie">Cookie</label>
+            <input id="add-cookie" type="text" placeholder="Optional session Cookie header" />
+          </div>
+          <div class="field">
+            <label for="add-ua">User-Agent</label>
+            <input id="add-ua" type="text" placeholder="Leave blank for Chrome desktop default" />
+          </div>
+        </details>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-add">Cancel</button>
+        <button id="btn-add-paused" class="btn">Add Paused</button>
+        <button id="btn-add-start" class="btn btn-primary">Start Download</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Refresh Expired Link Modal -->
+  <div id="modal-refresh" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Refresh Expired Download Link</h2>
+        <button class="modal-close" data-close="modal-refresh">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint" id="refresh-info">Swap in a fresh signed URL (like itch.io R2 or Google Drive) to resume right where you left off without losing downloaded bytes.</p>
+        <div class="field">
+          <label for="refresh-url">New Download URL</label>
+          <input id="refresh-url" type="url" placeholder="https://..." />
+        </div>
+        <div class="field">
+          <label for="refresh-referer">New Referer (optional)</label>
+          <input id="refresh-referer" type="text" placeholder="Keep existing if blank" />
+        </div>
+        <div class="field">
+          <label for="refresh-cookie">New Cookie (optional)</label>
+          <input id="refresh-cookie" type="text" placeholder="Keep existing if blank" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-refresh">Cancel</button>
+        <button id="btn-refresh-confirm" class="btn btn-primary">Update Link &amp; Resume</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remove Confirm Modal -->
+  <div id="modal-remove" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-header">
+        <h2>Remove Download</h2>
+        <button class="modal-close" data-close="modal-remove">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="remove-desc">Remove this entry from Nanami Download Manager?</p>
+        <label class="checkbox-row">
+          <input id="remove-delete-files" type="checkbox" />
+          <span>Also delete downloaded file from disk</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-remove">Cancel</button>
+        <button id="btn-remove-confirm" class="btn btn-danger">Remove</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modal-settings" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Settings</h2>
+        <button class="modal-close" data-close="modal-settings">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="set-default-dir">Default Save Directory</label>
+          <div class="row">
+            <input id="set-default-dir" type="text" />
+            <button id="btn-browse-default" class="btn">Browse...</button>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div class="field">
+            <label for="set-conns">Default Connections (1-16)</label>
+            <input id="set-conns" type="number" min="1" max="16" />
+          </div>
+          <div class="field">
+            <label for="set-concurrent">Max Simultaneous Downloads (1-10)</label>
+            <input id="set-concurrent" type="number" min="1" max="10" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="set-speed-limit">Global Speed Limit (KB/s, 0 = Unlimited)</label>
+          <input id="set-speed-limit" type="number" min="0" step="100" />
+        </div>
+
+        <label class="checkbox-row">
+          <input id="set-close-tray" type="checkbox" />
+          <span>Minimize to system tray when closing window</span>
+        </label>
+
+        <label class="checkbox-row">
+          <input id="set-auto-capture" type="checkbox" />
+          <span>Auto-start downloads captured from browser extension without prompting</span>
+        </label>
+
+        <div class="sidebar-label" style="margin-top: 14px;">Category Save Folders</div>
+        <div id="set-categories-list" class="cat-settings-list"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" data-close="modal-settings">Cancel</button>
+        <button id="btn-save-settings" class="btn btn-primary">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Browser Extension Modal -->
+  <div id="modal-extension" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Samsung Browser &amp; Chromium Integration</h2>
+        <button class="modal-close" data-close="modal-extension">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">
+          Windows Chromium browsers (including Samsung Browser) block silent unsigned extension installs unless listed on an extension store. You have two fast options:
+        </p>
+
+        <div class="info-card">
+          <strong>Option 1: Zero-Extension Clipboard Capture (Ready Now)</strong>
+          <p class="hint">Right-click any download button, choose <em>Copy link address</em>, and switch to Nanami Download Manager (or press <code>Ctrl+N</code>). It detects the link automatically!</p>
+        </div>
+
+        <div class="info-card">
+          <strong>Option 2: Load the Bundled MV3 Auto-Capture Extension (1-Time Setup)</strong>
+          <p class="hint">Captures downloads + cookies + referers straight from Samsung Browser (perfect for Google Drive and itch.io!):</p>
+          <ol class="steps-list">
+            <li>Open <code>samsunginternet://extensions</code> (or <code>chrome://extensions</code>) and toggle <strong>Developer mode</strong> on.</li>
+            <li>Click <strong>Load unpacked</strong> and select the bundled extension folder below.</li>
+          </ol>
+          <div class="row" style="margin-top: 8px;">
+            <input id="ext-folder-path" type="text" readonly />
+            <button id="btn-copy-ext-path" class="btn">Copy</button>
+            <button id="btn-open-ext-folder" class="btn btn-primary">Open Folder</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" data-close="modal-extension">Got it</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

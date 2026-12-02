@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Nanami Download Manager Integration",
+  "version": "1.0.0",
+  "description": "Captures downloads, cookies, and links from Samsung Browser and Chromium into Nanami Download Manager.",
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Nanami Download Manager",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "downloads",
+    "cookies",
+    "contextMenus",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ]
+}

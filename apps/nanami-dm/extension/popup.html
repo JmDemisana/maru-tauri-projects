@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Nanami Download Manager</title>
+  <style>
+    body {
+      width: 270px;
+      margin: 0;
+      padding: 12px;
+      background: #111317;
+      color: #eef2f8;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      font-size: 12.5px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #2a303c;
+    }
+    .title {
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #ef4444;
+    }
+    .dot.ok {
+      background: #22c55e;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+    select {
+      background: #181b21;
+      color: #eef2f8;
+      border: 1px solid #2a303c;
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+    .foot {
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.4;
+      border-top: 1px solid #2a303c;
+      padding-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <span class="title">Nanami DM</span>
+    <span class="status"><span id="dot" class="dot"></span><span id="status-txt">Checking...</span></span>
+  </div>
+
+  <label class="row" style="cursor: pointer;">
+    <span>Auto-intercept downloads</span>
+    <input id="chk-enabled" type="checkbox" />
+  </label>
+
+  <div class="row">
+    <span>Minimum file size</span>
+    <select id="sel-min-size">
+      <option value="0">All files</option>
+      <option value="1">1 MB+</option>
+      <option value="5">5 MB+</option>
+      <option value="25">25 MB+</option>
+      <option value="100">100 MB+</option>
+    </select>
+  </div>
+
+  <div class="foot">
+    Right-click any link and pick <strong>Download with Nanami Download Manager</strong> to send it manually.
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

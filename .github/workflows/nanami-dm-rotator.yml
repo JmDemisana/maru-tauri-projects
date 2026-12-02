@@ -1,0 +1,115 @@
+name: Nanami Download Manager Rotator
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/nanami-dm/**"
+      - ".github/workflows/nanami-dm-rotator.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nanami-dm-rotator
+  cancel-in-progress: false
+
+jobs:
+  windows-rotator:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Rotator version
+        shell: pwsh
+        run: |
+          $pkg = Get-Content "apps/nanami-dm/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $baseVer = $pkg.version
+          $rotatorVer = "$baseVer-rotator.$env:GITHUB_RUN_NUMBER"
+          "NDM_BASE_VERSION=$baseVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NDM_ROTATOR_VERSION=$rotatorVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Building Nanami Download Manager Rotator $rotatorVer"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build output
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/nanami-dm/src-tauri -> target"
+
+      - name: Build Nanami Download Manager Windows installer
+        working-directory: apps/nanami-dm
+        run: npm exec --yes --package '@tauri-apps/cli@2.12.6' -- tauri build
+
+      - name: Stage Rotator assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $nsisDir = "apps/nanami-dm/src-tauri/target/release/bundle/nsis"
+          $msiDir = "apps/nanami-dm/src-tauri/target/release/bundle/msi"
+          $exe = Get-ChildItem $nsisDir -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msi = Get-ChildItem $msiDir -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { throw "Missing NSIS setup EXE in $nsisDir" }
+          Copy-Item $exe.FullName "out/NanamiDownloadManager-rotator-x64-setup.exe"
+          $hashLines = @()
+          $exeHash = (Get-FileHash "out/NanamiDownloadManager-rotator-x64-setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hashLines += "$exeHash  NanamiDownloadManager-rotator-x64-setup.exe"
+          $msiSize = 0
+          $msiHash = ""
+          if ($msi) {
+            Copy-Item $msi.FullName "out/NanamiDownloadManager-rotator-x64.msi"
+            $msiSize = (Get-Item "out/NanamiDownloadManager-rotator-x64.msi").Length
+            $msiHash = (Get-FileHash "out/NanamiDownloadManager-rotator-x64.msi" -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hashLines += "$msiHash  NanamiDownloadManager-rotator-x64.msi"
+          }
+          $hashLines | Set-Content -Path "out/SHA256SUMS.txt" -Encoding utf8
+          $meta = [ordered]@{
+            version = $env:NDM_ROTATOR_VERSION
+            baseVersion = $env:NDM_BASE_VERSION
+            runNumber = [int]$env:GITHUB_RUN_NUMBER
+            commit = $env:GITHUB_SHA
+            sha256 = $exeHash
+            exeSize = (Get-Item "out/NanamiDownloadManager-rotator-x64-setup.exe").Length
+            msiSha256 = $msiHash
+            msiSize = $msiSize
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path "out/update.json" -Encoding utf8
+
+      - name: Upload Rotator artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nanami-dm-rotator-${{ env.NDM_ROTATOR_VERSION }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Publish rolling Rotator prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nanami-dm-rotator
+          target_commitish: ${{ github.sha }}
+          name: Nanami Download Manager Rotator (${{ env.NDM_ROTATOR_VERSION }})
+          draft: false
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            out/NanamiDownloadManager-rotator-x64-setup.exe
+            out/NanamiDownloadManager-rotator-x64.msi
+            out/SHA256SUMS.txt
+            out/update.json
+          body: |
+            Rolling development build for **Nanami Download Manager** (`${{ env.NDM_ROTATOR_VERSION }}`).
+
+            [GitHub Actions run ${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) built commit `${{ github.sha }}`.
+
+      - name: Point rolling tag at published commit
+        shell: bash
+        run: git push origin "+HEAD:refs/tags/nanami-dm-rotator"
