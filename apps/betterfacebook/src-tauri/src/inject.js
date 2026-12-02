@@ -118,21 +118,47 @@
 
   function getMasonryPreloadPx(cols = Number(cfg.feedColumns) || 1) {
     const c = Math.min(3, Math.max(1, Number(cols) || 1));
-    if (c <= 1) return 240;
-    return c * 450;
+    if (c <= 1) return 320;
+    return c === 2 ? 1400 : 2200;
   }
 
   function getSentinelPreloadPx(cols = Number(cfg.feedColumns) || 1) {
     const c = Math.min(3, Math.max(1, Number(cols) || 1));
-    if (c <= 1) return 240;
-    return c * 750;
+    if (c <= 1) return 400;
+    return c === 2 ? 2200 : 3400;
+  }
+
+  function buildBoostedRootMargin(rawMargin, cols) {
+    const targetBottom = getSentinelPreloadPx(cols);
+    if (typeof rawMargin !== 'string' || !rawMargin.trim()) {
+      return `0px 0px ${targetBottom}px 0px`;
+    }
+    const parts = rawMargin.trim().split(/\s+/);
+    const top = parts[0] || '0px';
+    const right = parts[1] ?? top;
+    const bottom = parts[2] ?? top;
+    const left = parts[3] ?? right;
+    const m = bottom.match(/^(-?\d+(?:\.\d+)?)px$/i);
+    const curPx = m ? parseFloat(m[1]) : 0;
+    if (Number.isFinite(curPx) && curPx >= targetBottom) return rawMargin;
+    return `${top} ${right} ${targetBottom}px ${left}`;
+  }
+
+  function canPromoteObserverMargin(rawMargin, cols) {
+    if (typeof rawMargin !== 'string' || !rawMargin.trim()) return true;
+    const parts = rawMargin.trim().split(/\s+/);
+    const bottom = parts[2] ?? parts[0] ?? '0px';
+    const m = bottom.match(/^(-?\d+(?:\.\d+)?)px$/i);
+    if (!m) return false;
+    const px = parseFloat(m[1]);
+    return px >= -20 && px < getSentinelPreloadPx(cols);
   }
 
   function isFeedTailSentinel(target) {
     if (!target || target.nodeType !== 1 || !isHomeFeedPage()) return false;
     if (
       target.closest(
-        '[data-bf-feed-item], [role="article"], [data-bf-stories-box], [data-bf-full-span], [role="navigation"], [role="complementary"], [role="dialog"], video'
+        '[role="article"], [data-bf-stories-box], [data-bf-full-span], [role="navigation"], [role="complementary"], [role="dialog"], video'
       )
     ) {
       return false;
@@ -142,16 +168,25 @@
       !!target.querySelector('[role="progressbar"], [data-visualcompletion="loading-state"], [aria-busy="true"]');
     if (!watchedFeedEl) {
       const main = document.querySelector('[role="main"]');
-      return !!(main && main.contains(target) && hasLoadingMarker && target.offsetHeight < 160);
+      return !!(main && main.contains(target) && (hasLoadingMarker || target.offsetHeight < 12));
     }
     if (watchedFeedEl.contains(target)) {
-      return target.offsetHeight < 12 || hasLoadingMarker;
+      let unit = target;
+      while (unit && unit.parentElement !== watchedFeedEl) unit = unit.parentElement;
+      if (
+        unit &&
+        unit.parentElement === watchedFeedEl &&
+        unit.querySelector('[data-ad-rendering-role="profile_name"], [data-ad-comet-preview="message"], [data-ad-rendering-role="story_message"]')
+      ) {
+        return false;
+      }
+      return target.offsetHeight < 16 || hasLoadingMarker || (unit ? isPureSkeletonUnit(unit, unit.offsetHeight) : false);
     }
     const main = watchedFeedEl.closest('[role="main"]');
     if (main && main.contains(target)) {
       const feedBottom = watchedFeedEl.getBoundingClientRect().bottom;
       const rect = target.getBoundingClientRect();
-      if (rect.top >= feedBottom - 80 && (rect.height < 160 || hasLoadingMarker)) {
+      if (rect.top >= feedBottom - 160 && (rect.height < 200 || hasLoadingMarker)) {
         return true;
       }
     }
@@ -233,7 +268,7 @@
         };
 
         nativeObserver = new NativeIO(wrappedCallback, options);
-        if (isViewportObserver && !options?.rootMargin) {
+        if (isViewportObserver && canPromoteObserverMargin(options?.rootMargin, 3)) {
           let sentinelCols = 0;
           const nativeTargets = new Set();
           const sentinelTargets = new Set();
@@ -248,7 +283,7 @@
               sentinelObserver?.disconnect();
               sentinelCols = cols;
               const sentinelOpts = Object.assign({}, options || {}, {
-                rootMargin: `0px 0px ${getSentinelPreloadPx(cols)}px 0px`,
+                rootMargin: buildBoostedRootMargin(options?.rootMargin, cols),
               });
               sentinelObserver = new NativeIO(wrappedCallback, sentinelOpts);
               for (const t of prevTargets) {
@@ -584,6 +619,10 @@
     );
   }
 
+  function isFriendRequestsPath(pathname) {
+    return /^\/friends\/requests(?:\/|$)/i.test(pathname || '');
+  }
+
   function handleAnchorEvent(event) {
     if (event.defaultPrevented) return;
     if (event.type === 'auxclick' && event.button !== 1) return;
@@ -595,11 +634,31 @@
     if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
 
     const resolved = unwrapFacebookUrl(anchor.href || rawHref);
-    if (resolved && !isInternalFacebookHost(resolved.hostname)) {
+    if (!resolved) return;
+    if (!isInternalFacebookHost(resolved.hostname)) {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
       invoke('open_external_url', { url: resolved.href })?.catch(() => {});
+      return;
+    }
+    // Facebook's desktop SPA router leaves the left Friend Requests sidebar blank when
+    // deep-linking into /friends/requests from Notifications or other tabs; do a clean load.
+    if (
+      event.type === 'click' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !event.altKey &&
+      isFacebookWebHost(resolved.hostname) &&
+      isFriendRequestsPath(resolved.pathname) &&
+      !isFriendRequestsPath(location.pathname)
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      const targetUrl = normalizeFbUrl(resolved.href);
+      location.assign((targetUrl || resolved).href);
     }
   }
 
@@ -1319,6 +1378,23 @@
         color: #f5f6f7;
         font: 14px 'Segoe UI', sans-serif;
         box-shadow: 0 2px 12px #0006;
+        animation: bf-toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      @keyframes bf-toast-in {
+        from { opacity: 0; transform: translateY(10px) scale(0.97); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      @keyframes bf-card-in {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      #bf-ctx-menu {
+        animation: bf-menu-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        transform-origin: top left;
+      }
+      @keyframes bf-menu-in {
+        from { opacity: 0; transform: scale(0.96); }
+        to { opacity: 1; transform: scale(1); }
       }
 
       html[data-bf-home="1"] [data-bf-stories-box="1"] {
@@ -1381,6 +1457,7 @@
       /* Eliminate excess top gap on sticky side columns (e.g. Profile left column when scrolling up) */
       html[data-bf-shell="1"]:not([data-bf-home="1"]):not([data-bf-messenger="1"]) [data-bf-sticky-top="1"] {
         top: var(--bf-sticky-top, 16px) !important;
+        transition: top 160ms cubic-bezier(0.22, 1, 0.36, 1);
       }
 
       #bf-e2ee-helper {
@@ -1462,6 +1539,16 @@
       html[data-bf-home="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] > * {
         box-sizing: border-box !important;
         margin: 0 !important;
+        animation: bf-card-in 160ms ease-out both;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #bf-composer-status,
+        #bf-ctx-menu,
+        #bf-e2ee-helper,
+        html[data-bf-home="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] > * {
+          animation: none !important;
+          transition: none !important;
+        }
       }
 
       /* Notifications & Wide Single-Post / Photo Pages (Flatten Nested Scroll) */
@@ -1989,6 +2076,7 @@
   const trackedStickyBars = new Set();
   let stickyStyleObserver = null;
   let stickyRaf = 0;
+  let stickyLastDiscoverAt = 0;
 
   function clearStickyColumnTracking() {
     if (stickyRaf) {
@@ -2000,7 +2088,7 @@
     for (const el of trackedStickyCols) {
       el.removeAttribute('data-bf-sticky-top');
       el.style.removeProperty('--bf-sticky-top');
-      el._bfLastRawTop = undefined;
+      el._bfLastRawKey = undefined;
       el._bfLastDesiredTop = undefined;
     }
     trackedStickyCols.clear();
@@ -2021,7 +2109,14 @@
       if (r.top >= -4 && r.top <= 16 && r.height >= 36 && r.height <= 96 && r.width >= 320) {
         try {
           const cs = getComputedStyle(bar);
-          if (cs.visibility !== 'hidden' && parseFloat(cs.opacity) > 0.1) {
+          const bg = cs.backgroundColor || '';
+          const hasOpaqueBg = bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)';
+          if (
+            hasOpaqueBg &&
+            cs.visibility !== 'hidden' &&
+            parseFloat(cs.opacity) > 0.1 &&
+            (bar.textContent || '').trim().length > 0
+          ) {
             desiredTop = Math.max(desiredTop, Math.round(r.bottom) + 12);
           }
         } catch {}
@@ -2033,8 +2128,8 @@
         trackedStickyCols.delete(el);
         continue;
       }
-      const rawTop = el.style.top || '';
-      if (rawTop === el._bfLastRawTop && desiredTop === el._bfLastDesiredTop) continue;
+      const rawKey = `${el.style.top || ''}|${typeof el.className === 'string' ? el.className : ''}`;
+      if (rawKey === el._bfLastRawKey && desiredTop === el._bfLastDesiredTop) continue;
 
       const hadAttr = el.hasAttribute('data-bf-sticky-top');
       if (hadAttr) el.removeAttribute('data-bf-sticky-top');
@@ -2043,10 +2138,10 @@
         const cs = getComputedStyle(el);
         if (cs.position === 'sticky') nativeTop = parseFloat(cs.top);
       } catch {}
-      el._bfLastRawTop = rawTop;
+      el._bfLastRawKey = rawKey;
       el._bfLastDesiredTop = desiredTop;
 
-      if (Number.isFinite(nativeTop) && nativeTop > desiredTop + 4 && nativeTop <= 260) {
+      if (Number.isFinite(nativeTop) && nativeTop > desiredTop + 4 && nativeTop <= 320) {
         el.style.setProperty('--bf-sticky-top', `${desiredTop}px`);
         el.setAttribute('data-bf-sticky-top', '1');
       } else {
@@ -2056,7 +2151,17 @@
   }
 
   function scheduleStickyColumnSync() {
-    if (!trackedStickyCols.size || stickyRaf || document.hidden) return;
+    if (stickyRaf || document.hidden) return;
+    if (!trackedStickyCols.size) {
+      const now = Date.now();
+      if (now - stickyLastDiscoverAt < 450) return;
+      stickyLastDiscoverAt = now;
+      stickyRaf = requestAnimationFrame(() => {
+        stickyRaf = 0;
+        syncStickyColumnOffsets();
+      });
+      return;
+    }
     stickyRaf = requestAnimationFrame(applyStickyColumnOffsets);
   }
 
@@ -2087,7 +2192,7 @@
       const r = el.getBoundingClientRect();
       if (r.width >= mainRect.width * 0.72 && r.height >= 36 && r.height <= 96) {
         nextBars.add(el);
-      } else if (r.width >= 200 && r.width < mainRect.width * 0.72 && r.height >= 120) {
+      } else if (r.width >= 200 && r.width < mainRect.width * 0.72 && r.height >= 40) {
         nextCols.add(el);
       }
     }
@@ -2096,7 +2201,7 @@
       if (!nextCols.has(prev)) {
         prev.removeAttribute('data-bf-sticky-top');
         prev.style.removeProperty('--bf-sticky-top');
-        prev._bfLastRawTop = undefined;
+        prev._bfLastRawKey = undefined;
         prev._bfLastDesiredTop = undefined;
         trackedStickyCols.delete(prev);
       }
@@ -2123,7 +2228,7 @@
       stickyStyleObserver?.disconnect();
       stickyStyleObserver = new MutationObserver(scheduleStickyColumnSync);
       for (const col of trackedStickyCols) {
-        stickyStyleObserver.observe(col, { attributes: true, attributeFilter: ['style'] });
+        stickyStyleObserver.observe(col, { attributes: true, attributeFilter: ['style', 'class'] });
       }
     }
     applyStickyColumnOffsets();
@@ -2191,7 +2296,7 @@
         if (watchedFeedEl.getBoundingClientRect().top + backfillColumnBottom < window.innerHeight + getMasonryPreloadPx(effCols)) {
           scheduleFeedBackfill();
         }
-      } else if (trackedStickyCols.size) {
+      } else if (!isHomeFeedPage() && !isMessengerPage() && !isAuthScreen()) {
         scheduleStickyColumnSync();
       }
     },
@@ -2316,9 +2421,10 @@
 
       backfillLastAt = Date.now();
       backfillCount++;
+      reconcileFeedSentinels();
       window.dispatchEvent(new Event('scroll'));
       scheduleFeedBackfill();
-    }, Math.max(60, 320 - elapsed));
+    }, Math.max(50, 220 - elapsed));
   }
 
   function layoutMasonryFeed() {
@@ -2913,7 +3019,7 @@
   function inspectReactPropsDeep(unit) {
     const sampleNodes = [unit];
     const descendants = unit.querySelectorAll('div, span, a, h4');
-    for (let i = 0; i < descendants.length && i < 65; i++) {
+    for (let i = 0; i < descendants.length && i < 22; i++) {
       sampleNodes.push(descendants[i]);
     }
 
@@ -2938,7 +3044,7 @@
           }
         } else if (key.startsWith('__reactFiber$') || key.startsWith('__reactInternalInstance$')) {
           let fib = domNode[key];
-          for (let up = 0; up < 18 && fib; up++, fib = fib.return) {
+          for (let up = 0; up < 12 && fib; up++, fib = fib.return) {
             if (seenFibers.has(fib)) break;
             seenFibers.add(fib);
             const p = fib.memoizedProps;
@@ -3092,13 +3198,14 @@
       unit.querySelectorAll('video').forEach(limitVideoPreload);
     }
 
-    const verdict = inspectDomAdSignals(unit, true) || inspectReactPropsDeep(unit);
+    const textLen = (unit.textContent || '').trim().length;
+    const verdict =
+      inspectDomAdSignals(unit, true) || (textLen >= 12 ? inspectReactPropsDeep(unit) : null);
     if (verdict) {
       markHiddenUnit(unit, verdict);
       return;
     }
 
-    const textLen = (unit.textContent || '').trim().length;
     const hasHeader = !!unit.querySelector('[data-ad-rendering-role="profile_name"], [role="article"]');
     if (hasHeader && textLen > 45) {
       unit.dataset.bfChecked = 'done';
@@ -3932,9 +4039,29 @@
   function refreshPage() {
     if (document.hidden) return;
     const auth = isAuthScreen();
+    const prevUrl = lastUrl;
     const routeChanged = location.href !== lastUrl || auth !== lastAuth;
     lastAuth = auth;
     lastUrl = location.href;
+
+    // Fallback when Facebook uses JS pushState (instead of an <a> click) to enter /friends/requests.
+    if (prevUrl && routeChanged && !auth && isFriendRequestsPath(location.pathname)) {
+      let prevPath = '';
+      try { prevPath = new URL(prevUrl).pathname; } catch {}
+      if (!isFriendRequestsPath(prevPath)) {
+        const key = '__bf_fr_reload';
+        let recent = false;
+        try {
+          const last = JSON.parse(sessionStorage.getItem(key) || 'null');
+          recent = !!(last && last.href === location.href && Date.now() - last.at < 5000);
+          if (!recent) sessionStorage.setItem(key, JSON.stringify({ href: location.href, at: Date.now() }));
+        } catch {}
+        if (!recent) {
+          location.reload();
+          return;
+        }
+      }
+    }
     injectStyles();
     if (routeChanged || !document.documentElement.hasAttribute('data-bf-shell')) syncDataAttributes(auth);
     else document.documentElement.setAttribute('data-bf-modal', !auth && hasVisibleModal() ? '1' : '0');
@@ -4053,6 +4180,9 @@
     if (++tick % 3 === 0) {
       try {
         syncDockedNotifsRail(curAuth);
+        if (!curAuth && !isHomeFeedPage(curAuth) && !isMessengerPage(curAuth) && !trackedStickyCols.size) {
+          syncStickyColumnOffsets(curAuth);
+        }
       } catch {}
       const auth = isAuthScreen();
       if (auth !== lastAuth || !document.getElementById('bf-content-style')) scheduleScan();

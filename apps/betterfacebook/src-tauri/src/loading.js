@@ -15,6 +15,7 @@
       background: #18191a;
       color: #e4e6eb;
       font: 600 17px 'Segoe UI', Arial, sans-serif;
+      transition: opacity 160ms ease-out;
     }
     @media (prefers-color-scheme: light) {
       #bf-startup-cover { background: #f0f2f5; color: #1c1e21; }
@@ -45,12 +46,19 @@
   });
   if (!mount()) rootObserver.observe(document, { childList: true });
 
+  let finished = false;
   function finish() {
+    if (finished) return;
+    finished = true;
     clearTimeout(timeout);
     rootObserver.disconnect();
-    cover.remove();
-    style.remove();
     delete window.__bfFinishLoading;
+    cover.style.pointerEvents = 'none';
+    cover.style.opacity = '0';
+    setTimeout(() => {
+      cover.remove();
+      style.remove();
+    }, 170);
   }
 
   // Let Facebook load normally if the main enhancement script fails to initialize.
