@@ -22,11 +22,19 @@ import {
   streamMagnet,
   streamDedupKey,
   streamDetailSummary,
+  isMatureTitle,
+  deriveMovieAdvisory,
+  languageName,
   simklStartPin,
   simklPollPin,
   simklProfile,
   simklMarkWatched,
+  simklRemoveWatched,
   simklAddWatchlist,
+  simklRemoveFromList,
+  simklRateTitle,
+  simklFetchLibrarySnapshot,
+  runMovieDiagnostics,
 } from "./api.js";
 
 const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
@@ -37,7 +45,13 @@ const HOME_FILTERS = [
   "Sci-Fi", "Thriller", "Horror", "Drama", "Crime", "Romance", "Family",
 ];
 
+const SEARCH_EXPLORE_CHIPS = [
+  "For You", "Trending Now", "New Releases", "Top Rated", "Movies", "TV Shows",
+  "Cartoons", "Action", "Sci-Fi", "Comedy", "Thriller", "Horror", "Romance", "Family",
+];
+
 const LIST_TABS = [
+  { id: "downloads", label: "Downloads" },
   { id: "watching", label: "Watching" },
   { id: "plantowatch", label: "Plan to Watch" },
   { id: "completed", label: "Completed" },
@@ -45,70 +59,98 @@ const LIST_TABS = [
   { id: "dropped", label: "Dropped" },
 ];
 
+const SORT_OPTIONS = [
+  { id: "recent_added", label: "Recently Added" },
+  { id: "recent_released", label: "Newest Release" },
+  { id: "rating_released", label: "Rating, Then Released" },
+  { id: "rating_added", label: "Rating, Then Added" },
+  { id: "rating_alpha", label: "Rating, Then A-Z" },
+  { id: "alpha", label: "Alphabetical (A-Z)" },
+];
+
+const SUB_SIZES = [
+  { label: "Small", scale: 0.8 },
+  { label: "Normal", scale: 1.0 },
+  { label: "Large", scale: 1.25 },
+  { label: "XL", scale: 1.45 },
+];
+
 const state = {
   tab: "home",
   detailStack: [],
   homeFilter: "All",
   homeCache: new Map(),
+  heroIndex: 0,
+  heroTimer: null,
   listSubTab: "watching",
+  listKindFilter: "ALL",
+  listSort: "recent_added",
   searchQuery: "",
+  searchKindFilter: "ALL",
+  searchExploreChip: "For You",
+  searchExploreCache: new Map(),
   searchResults: [],
   searching: false,
 
-  // Persisted library & settings
-  saved: {},       // refKey -> { title, status, rating, updatedAt }
-  progress: {},    // key -> { refKey, kind, imdbId, season, episode, position, duration, completed, updatedAt, title, poster }
+  saved: {},       // refKey -> { title, status, updatedAt }
+  ratings: {},     // refKey -> 1..10
+  progress: {},    // progressKey or slotResumeKey -> { ... }
+  vaultMeta: {},   // imdbId -> full MovieTitle snapshot for offline Title Page
+  sourceMemory: {},// seriesImdbId -> { infoHash, quality, groupTag }
   settings: {
     preferredQuality: "1080p",
+    defaultSpeed: 1.0,
     completionPct: 90,
+    reportProgress: true,
+    rememberPosition: true,
     autoplay: true,
     autoSkipIntro: false,
+    persistentProgress: true,
     subScale: 1.0,
     subBlackFill: true,
     videoFit: "fit",
+    hideMature: false,
+    doNotTrackMature: false,
     railExpanded: false,
   },
-  simkl: { token: null, username: null },
+  simklAccounts: [], // [{ id, token, username, avatar }]
+  activeSimklId: null,
+  simklSyncing: false,
   downloads: [],
   appVersion: "1.0.0",
 
-  // Playback state
   player: {
     active: false,
     minimized: false,
     fullscreen: false,
     drawerOpen: true,
+    showRemaining: false,
     title: null,
     episode: null,
+    drawerSeason: null,
     offlinePath: null,
     sources: [],
     selectedSource: null,
     sourceIdx: 0,
+    attemptedIndices: new Set(),
     torrentId: null,
     coverage: null,
     segments: [],
     extSubs: [],
-    dismissedPartPrompt: false,
+    activeExtSubUrl: null,
     nextCountdown: null,
     nextTimer: null,
+    advisoryTimer: null,
+    fsHideTimer: null,
     loadingText: "",
     loadingSub: "",
+    prebufferPct: 0,
     errorText: null,
     mpv: {
-      ready: false,
-      position: 0,
-      duration: 0,
-      buffered: 0,
-      paused: false,
-      buffering: false,
-      eof: false,
-      volume: 100,
-      muted: false,
-      speed: 1.0,
-      audioTracks: [],
-      subTracks: [],
+      ready: false, position: 0, duration: 0, buffered: 0, paused: false,
+      buffering: false, eof: false, volume: 100, muted: false, speed: 1.0,
+      audioTracks: [], subTracks: [],
     },
-    lastSavedPartIdx: -1,
     statsInterval: null,
   },
 };
@@ -143,6 +185,11 @@ function toast(msg) {
   setTimeout(() => el.remove(), 3200);
 }
 
+function activeSimkl() {
+  if (!state.activeSimklId) return null;
+  return state.simklAccounts.find((a) => a.id === state.activeSimklId) || null;
+}
+
 function progressKey(refKey, season, episode) {
   return `${refKey}/${season ?? "movie"}/${episode ?? "movie"}`;
 }
@@ -152,6 +199,7 @@ function slotResumeKey(refKey, season, episode) {
 }
 
 function getResumeSeconds(refKey, episode) {
+  if (!state.settings.rememberPosition) return 0;
   if (episode) {
     const slot = state.progress[slotResumeKey(refKey, episode.season, episode.episode)];
     if (slot && !slot.completed && slot.position >= 5) return slot.position;
@@ -160,12 +208,49 @@ function getResumeSeconds(refKey, episode) {
   return prev && !prev.completed && prev.position >= 5 ? prev.position : 0;
 }
 
-async function saveStore(key, value) {
-  try {
-    await invoke("store_set", { key, value });
-  } catch (e) {
-    console.warn("store_set failed", e);
+function visibleTitles(list) {
+  if (!state.settings.hideMature) return list || [];
+  return (list || []).filter((t) => !isMatureTitle(t));
+}
+
+function isTitleWatched(refKey) {
+  if (state.saved[refKey]?.status === "completed") return true;
+  return Object.values(state.progress).some((p) => p.refKey === refKey && p.completed);
+}
+
+function isDownloadWatched(d) {
+  const refKey = `${d.kind || "SERIES"}:${d.seriesId}`;
+  if (d.season == null || d.episode == null) {
+    return isTitleWatched(refKey);
   }
+  if (Array.isArray(d.coveredEpisodes) && d.coveredEpisodes.length) {
+    return d.coveredEpisodes.every((num) => !!state.progress[progressKey(refKey, d.season, num)]?.completed);
+  }
+  return !!state.progress[progressKey(refKey, d.season, d.episode)]?.completed;
+}
+
+function getContinueWatchingEntries(filter = "All") {
+  const seen = new Set();
+  return Object.values(state.progress)
+    .filter((p) => p.duration > 0 && p.position >= 5 && !p.completed)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .filter((p) => {
+      if (seen.has(p.refKey)) return false;
+      seen.add(p.refKey);
+      if (state.settings.hideMature && p.mature) return false;
+      if (filter === "Movies") return p.kind === "MOVIE";
+      if (filter === "TV Shows") return p.kind === "SERIES";
+      if (filter !== "All" && Array.isArray(p.genres) && p.genres.length) {
+        if (filter === "Cartoons") return p.genres.some((g) => /animation/i.test(g));
+        return p.genres.some((g) => g.toLowerCase() === filter.toLowerCase());
+      }
+      return true;
+    })
+    .slice(0, 14);
+}
+
+async function saveStore(key, value) {
+  try { await invoke("store_set", { key, value }); } catch (e) { console.warn("store_set failed", e); }
 }
 
 async function refreshDownloads() {
@@ -179,7 +264,9 @@ async function refreshDownloads() {
     } else {
       badge.classList.add("hidden");
     }
-    if (state.tab === "downloads" && state.detailStack.length === 0) renderCurrentView();
+    if ((state.tab === "downloads" || (state.tab === "list" && state.listSubTab === "downloads")) && state.detailStack.length === 0) {
+      renderCurrentView();
+    }
   } catch {}
 }
 
@@ -190,7 +277,8 @@ let lastRectKey = "";
 async function syncMpvRect(force = false) {
   const p = state.player;
   const modalOpen = !$("modal-root").classList.contains("hidden");
-  if (!p.active || modalOpen) {
+  const dropOpen = !$("account-dropdown").classList.contains("hidden");
+  if (!p.active || modalOpen || dropOpen) {
     if (lastRectKey !== "hidden" || force) {
       lastRectKey = "hidden";
       await invoke("mpv_set_rect", { rect: { x: 0, y: 0, width: 0, height: 0, visible: false } }).catch(() => {});
@@ -222,16 +310,20 @@ async function syncMpvRect(force = false) {
   }
 }
 
+// ============================================================================
+// Navigation Rail, Topbar & Multi-Account SIMKL Dropdown
+// ============================================================================
 function updateRailUI() {
-  const rail = $("right-rail");
+  const rail = $("left-rail");
   rail.classList.toggle("expanded", !!state.settings.railExpanded);
   rail.classList.toggle("collapsed", !state.settings.railExpanded);
   document.querySelectorAll(".rail-btn[data-tab]").forEach((btn) => {
     btn.classList.toggle("active", state.detailStack.length === 0 && btn.dataset.tab === state.tab);
   });
+  const acc = activeSimkl();
   const chip = $("btn-account-chip");
-  chip.classList.toggle("connected", !!state.simkl.token);
-  $("account-chip-label").textContent = state.simkl.username ? `@${state.simkl.username}` : (state.simkl.token ? "SIMKL" : "Guest");
+  chip.classList.toggle("connected", !!acc);
+  $("account-chip-label").textContent = acc ? `@${acc.username}` : (state.simklAccounts.length ? "Guest" : "Sign In");
 }
 
 function updateTopbar() {
@@ -243,7 +335,7 @@ function updateTopbar() {
     pageTitle.textContent = state.detailStack[state.detailStack.length - 1].title || "Details";
     pageTitle.classList.remove("hidden");
   } else if (state.tab !== "home") {
-    const names = { list: "My List", downloads: "Downloads", search: "Search", settings: "Settings" };
+    const names = { list: "My List", downloads: "Downloads", search: "Search & Explore", settings: "Account & Settings" };
     pageTitle.textContent = names[state.tab] || "";
     pageTitle.classList.remove("hidden");
   } else {
@@ -251,40 +343,127 @@ function updateTopbar() {
   }
 }
 
+function toggleAccountDropdown(force) {
+  const dd = $("account-dropdown");
+  const open = typeof force === "boolean" ? force : dd.classList.contains("hidden");
+  if (!open) { dd.classList.add("hidden"); syncMpvRect(true); return; }
+  const active = activeSimkl();
+  dd.innerHTML = `
+    ${state.simklAccounts.map((acc) => `
+      <button class="acc-drop-item ${acc.id === active?.id ? "active" : ""}" data-switch-acc="${esc(acc.id)}">
+        <span>@${esc(acc.username)}</span>
+        <span>${acc.id === active?.id ? "Active" : ""}</span>
+      </button>
+    `).join("")}
+    ${state.simklAccounts.length ? `<div class="acc-drop-div"></div>` : ""}
+    ${active ? `<button class="acc-drop-item" data-acc-act="sync"><span>Sync SIMKL Now</span><span>↻</span></button>` : ""}
+    <button class="acc-drop-item" data-acc-act="add" style="color:var(--accent)"><span>+ Connect SIMKL Account</span></button>
+    ${active ? `<button class="acc-drop-item" data-acc-act="guest" style="color:var(--muted)"><span>Switch to Guest Mode</span></button>` : ""}
+    <div class="acc-drop-div"></div>
+    <button class="acc-drop-item" data-acc-act="settings"><span>Account &amp; Settings</span><span>›</span></button>
+  `;
+  dd.classList.remove("hidden");
+  dd.querySelectorAll("[data-switch-acc]").forEach((b) => b.addEventListener("click", async () => {
+    state.activeSimklId = b.dataset.switchAcc;
+    await saveStore("activeSimklId", state.activeSimklId);
+    toggleAccountDropdown(false);
+    updateRailUI();
+    syncSimklLibrary(true);
+  }));
+  dd.querySelectorAll("[data-acc-act]").forEach((b) => b.addEventListener("click", async () => {
+    const act = b.dataset.accAct;
+    toggleAccountDropdown(false);
+    if (act === "add") startSimklPinAuth();
+    else if (act === "sync") syncSimklLibrary(true);
+    else if (act === "guest") {
+      state.activeSimklId = null;
+      await saveStore("activeSimklId", null);
+      updateRailUI();
+      renderCurrentView();
+      toast("Switched to Local Guest Mode.");
+    } else if (act === "settings") {
+      state.tab = "settings";
+      state.detailStack = [];
+      renderCurrentView();
+    }
+  }));
+  syncMpvRect(true);
+}
+
+async function syncSimklLibrary(showToast = false) {
+  const acc = activeSimkl();
+  if (!acc || state.simklSyncing) return;
+  state.simklSyncing = true;
+  try {
+    const snap = await simklFetchLibrarySnapshot(acc.token);
+    for (const [k, v] of Object.entries(snap.saved)) {
+      if (!state.saved[k] || (v.updatedAt || 0) >= (state.saved[k].updatedAt || 0)) {
+        state.saved[k] = { ...v, title: state.saved[k]?.title?.overview ? state.saved[k].title : v.title };
+      }
+    }
+    for (const [k, r] of Object.entries(snap.ratings)) {
+      if (!state.ratings[k]) state.ratings[k] = r;
+    }
+    for (const c of snap.completed) {
+      const pk = progressKey(c.refKey, c.season, c.episode);
+      if (!state.progress[pk]?.completed) {
+        state.progress[pk] = {
+          refKey: c.refKey, kind: c.kind, imdbId: c.imdbId,
+          season: c.season, episode: c.episode,
+          position: 1, duration: 1, completed: true, updatedAt: Date.now(),
+          title: c.title, poster: c.poster,
+        };
+      }
+    }
+    await Promise.all([
+      saveStore("saved", state.saved),
+      saveStore("ratings", state.ratings),
+      saveStore("progress", state.progress),
+    ]);
+    if (showToast) toast(`Synced SIMKL (@${acc.username})`);
+    renderCurrentView();
+  } catch (e) {
+    if (showToast) toast(`SIMKL sync failed: ${e.message}`);
+  } finally {
+    state.simklSyncing = false;
+  }
+}
+
 // ============================================================================
-// Poster Card & Shelf Builders
+// Card & Shelf Builders (Android Visual Parity!)
 // ============================================================================
 function createPosterCard(title, opts = {}) {
   const card = document.createElement("div");
-  card.className = "poster-card";
-  const sub = opts.subtitleOverride ?? [
-    title.kind === "SERIES" ? "Series" : "Movie",
-    title.rating ? `★ ${title.rating.toFixed(1)}` : null,
-    title.year ? String(title.year).slice(0, 4) : null,
-  ].filter(Boolean).join(" • ");
+  card.className = `poster-card ${opts.rankNumber ? "has-rank" : ""}`;
+  const userRating = state.ratings[title.refKey] || 0;
+  let subHtml;
+  if (opts.subtitleOverride != null) {
+    subHtml = esc(opts.subtitleOverride);
+  } else {
+    const parts = [title.kind === "SERIES" ? "Series" : "Movie"];
+    if (userRating > 0) parts.push(`<span class="gold">★ ${userRating}/10</span>`);
+    else if (title.rating) parts.push(`★ ${title.rating.toFixed(1)}`);
+    if (title.year) parts.push(esc(String(title.year).slice(0, 4)));
+    subHtml = parts.join(" • ");
+  }
 
-  const progBar = opts.progressRatio > 0
-    ? `<div class="poster-progress"><div style="width:${Math.min(100, Math.round(opts.progressRatio * 100))}%"></div></div>`
-    : "";
   const watchedBadge = opts.watched ? `<div class="poster-badge-check" title="Watched">✓</div>` : "";
-  const trashBtn = opts.onBulkDelete
-    ? `<button class="poster-hover-trash" title="Delete all downloads for this title">🗑</button>`
-    : "";
+  const trashBtn = opts.onBulkDelete ? `<button class="poster-hover-trash" title="Delete all downloads">✕</button>` : "";
+  const rankEl = opts.rankNumber ? `<div class="poster-rank-num">${opts.rankNumber}</div>` : "";
 
   card.innerHTML = `
+    ${rankEl}
     <div class="poster-thumb">
-      ${title.poster ? `<img src="${esc(title.poster)}" loading="lazy" alt="" />` : ""}
+      ${title.poster || title.backdrop ? `<img src="${esc(title.poster || title.backdrop)}" loading="lazy" alt="" />` : ""}
       ${watchedBadge}
       ${trashBtn}
-      ${progBar}
     </div>
     <div class="poster-name">${esc(title.title)}</div>
-    <div class="poster-sub">${esc(sub)}</div>
+    <div class="poster-sub">${subHtml}</div>
   `;
 
   if (opts.onBulkDelete) {
-    const btn = card.querySelector(".poster-hover-trash");
-    btn.addEventListener("click", (e) => {
+    card.querySelector(".poster-hover-trash").addEventListener("click", (e) => {
       e.stopPropagation();
       opts.onBulkDelete();
     });
@@ -293,7 +472,6 @@ function createPosterCard(title, opts = {}) {
       opts.onBulkDelete();
     });
   }
-
   card.addEventListener("click", () => {
     if (opts.onClick) opts.onClick(title);
     else openTitleDetail(title);
@@ -301,253 +479,464 @@ function createPosterCard(title, opts = {}) {
   return card;
 }
 
-function createShelf(heading, items, onExploreAll = null) {
-  if (!items || !items.length) return null;
+function createContinueCard(r) {
+  const card = document.createElement("div");
+  card.className = "cw-card";
+  const pct = r.duration > 0 ? Math.min(100, Math.round((r.position / r.duration) * 100)) : 0;
+  const remMin = Math.max(0, Math.floor((r.duration - r.position) / 60));
+  const cwSet = r.season != null && r.episode != null ? getSetNumberForAnchor(r.imdbId, r.season, r.episode) : null;
+  const badge = r.season != null && r.episode != null
+    ? (cwSet != null ? `S${r.season} · Set ${cwSet}` : `S${r.season}:E${r.episode}`)
+    : null;
+  const art = r.backdrop || r.poster || "";
+  card.innerHTML = `
+    <div class="cw-thumb">
+      ${art ? `<img src="${esc(art)}" loading="lazy" alt="" />` : ""}
+      <div class="cw-grad"></div>
+      ${badge ? `<div class="cw-badge">${esc(badge)}</div>` : ""}
+    </div>
+    <div class="cw-progress"><div style="width:${pct}%"></div></div>
+    <div class="cw-footer">
+      <div class="cw-name">${esc(r.title)}</div>
+      <div class="cw-rem">${remMin > 0 ? `${remMin}m remaining` : "Resume"}</div>
+    </div>
+  `;
+  card.addEventListener("click", () => {
+    openTitleDetail({
+      kind: r.kind, imdbId: r.imdbId, refKey: r.refKey,
+      title: r.title, poster: r.poster, backdrop: r.backdrop,
+    });
+  });
+  return card;
+}
+
+function createShelf(heading, items, onExplore = null, opts = {}) {
+  const filtered = visibleTitles(items);
+  if (!filtered.length) return null;
   const sec = document.createElement("section");
   sec.className = "shelf";
   sec.innerHTML = `
     <div class="shelf-header">
-      <h2 class="shelf-title">${esc(heading)}</h2>
-      ${onExploreAll ? `<button class="shelf-link">Explore All ›</button>` : ""}
+      <div class="shelf-title-wrap">
+        ${opts.top10 ? `<span class="top10-pill">TOP 10</span>` : ""}
+        <h2 class="shelf-title">${esc(heading)}</h2>
+      </div>
+      ${onExplore ? `<button class="shelf-link">Explore All ›</button>` : ""}
     </div>
     <div class="shelf-wrap">
-      <button class="shelf-arrow left" title="Scroll left">‹</button>
+      <button class="shelf-arrow left" aria-label="Scroll left">‹</button>
       <div class="shelf-row"></div>
-      <button class="shelf-arrow right" title="Scroll right">›</button>
+      <button class="shelf-arrow right" aria-label="Scroll right">›</button>
     </div>
   `;
   const row = sec.querySelector(".shelf-row");
-  for (const item of items) {
-    const watched = isTitleWatched(item.refKey);
-    row.appendChild(createPosterCard(item, { watched }));
-  }
-  sec.querySelector(".shelf-arrow.left").addEventListener("click", () => row.scrollBy({ left: -640, behavior: "smooth" }));
-  sec.querySelector(".shelf-arrow.right").addEventListener("click", () => row.scrollBy({ left: 640, behavior: "smooth" }));
-  if (onExploreAll) {
-    sec.querySelector(".shelf-link").addEventListener("click", onExploreAll);
-  }
+  filtered.forEach((item, idx) => {
+    row.appendChild(createPosterCard(item, {
+      watched: isTitleWatched(item.refKey),
+      rankNumber: opts.top10 ? idx + 1 : null,
+    }));
+  });
+  sec.querySelector(".shelf-arrow.left").addEventListener("click", () => row.scrollBy({ left: -660, behavior: "smooth" }));
+  sec.querySelector(".shelf-arrow.right").addEventListener("click", () => row.scrollBy({ left: 660, behavior: "smooth" }));
+  if (onExplore) sec.querySelector(".shelf-link").addEventListener("click", onExplore);
   return sec;
 }
 
-function isTitleWatched(refKey) {
-  if (state.saved[refKey]?.status === "completed") return true;
-  return Object.values(state.progress).some((p) => p.refKey === refKey && p.season == null && p.completed);
+// ============================================================================
+// Home Screen (5-Item Hero Carousel, Continue Watching, Recommended, TOP 10, Curated Shelves)
+// ============================================================================
+function shelfSpecsForFilter(filter) {
+  const yr = String(new Date().getFullYear());
+  if (filter === "Movies") {
+    return [
+      { label: "Trending Movies", kind: "MOVIE", feed: "top", genre: null },
+      { label: "New Movie Releases", kind: "MOVIE", feed: "year", genre: yr },
+      { label: "Critically Acclaimed", kind: "MOVIE", feed: "imdbRating", genre: null },
+      { label: "Action Blockbusters", kind: "MOVIE", feed: "top", genre: "Action" },
+      { label: "Comedy Hits", kind: "MOVIE", feed: "top", genre: "Comedy" },
+      { label: "Sci-Fi Cinema", kind: "MOVIE", feed: "top", genre: "Sci-Fi" },
+      { label: "Thrillers & Suspense", kind: "MOVIE", feed: "top", genre: "Thriller" },
+      { label: "Horror Nights", kind: "MOVIE", feed: "top", genre: "Horror" },
+      { label: "Drama Essentials", kind: "MOVIE", feed: "top", genre: "Drama" },
+      { label: "Crime & Mystery", kind: "MOVIE", feed: "top", genre: "Crime" },
+      { label: "Romance", kind: "MOVIE", feed: "top", genre: "Romance" },
+      { label: "Animated Films", kind: "MOVIE", feed: "top", genre: "Animation" },
+    ];
+  }
+  if (filter === "TV Shows") {
+    return [
+      { label: "Trending TV Shows", kind: "SERIES", feed: "top", genre: null },
+      { label: "New TV Series", kind: "SERIES", feed: "year", genre: yr },
+      { label: "Top-Rated TV", kind: "SERIES", feed: "imdbRating", genre: null },
+      { label: "Crime & Mystery Series", kind: "SERIES", feed: "top", genre: "Crime" },
+      { label: "Action & Adventure Series", kind: "SERIES", feed: "top", genre: "Action" },
+      { label: "Comedy Series", kind: "SERIES", feed: "top", genre: "Comedy" },
+      { label: "Sci-Fi & Fantasy Series", kind: "SERIES", feed: "top", genre: "Sci-Fi" },
+      { label: "Drama Series", kind: "SERIES", feed: "top", genre: "Drama" },
+      { label: "Thriller Series", kind: "SERIES", feed: "top", genre: "Thriller" },
+      { label: "Cartoons & Animated Series", kind: "SERIES", feed: "top", genre: "Animation" },
+      { label: "Family Favorites", kind: "SERIES", feed: "top", genre: "Family" },
+    ];
+  }
+  if (filter === "Cartoons") {
+    return [
+      { label: "Popular Cartoons", kind: "SERIES", feed: "top", genre: "Animation" },
+      { label: "Animated Films", kind: "MOVIE", feed: "top", genre: "Animation" },
+      { label: "Top-Rated Cartoons", kind: "SERIES", feed: "imdbRating", genre: "Animation" },
+      { label: "Top-Rated Animated Movies", kind: "MOVIE", feed: "imdbRating", genre: "Animation" },
+      { label: "Family Series", kind: "SERIES", feed: "top", genre: "Family" },
+      { label: "Family Movies", kind: "MOVIE", feed: "top", genre: "Family" },
+      { label: "Comedy Cartoons", kind: "SERIES", feed: "top", genre: "Comedy" },
+    ];
+  }
+  if (filter !== "All") {
+    return [
+      { label: `${filter} Movies`, kind: "MOVIE", feed: "top", genre: filter },
+      { label: `${filter} TV Shows`, kind: "SERIES", feed: "top", genre: filter },
+      { label: `Top-Rated ${filter} Movies`, kind: "MOVIE", feed: "imdbRating", genre: filter },
+      { label: `Top-Rated ${filter} Series`, kind: "SERIES", feed: "imdbRating", genre: filter },
+    ];
+  }
+  return [
+    { label: "Trending Movies", kind: "MOVIE", feed: "top", genre: null },
+    { label: "Trending TV Shows", kind: "SERIES", feed: "top", genre: null },
+    { label: "New Movie Releases", kind: "MOVIE", feed: "year", genre: yr },
+    { label: "New TV Series", kind: "SERIES", feed: "year", genre: yr },
+    { label: "Cartoons & Animation", kind: "SERIES", feed: "top", genre: "Animation" },
+    { label: "Animated Films", kind: "MOVIE", feed: "top", genre: "Animation" },
+    { label: "Action & Adventure", kind: "MOVIE", feed: "top", genre: "Action" },
+    { label: "Comedy Hits", kind: "MOVIE", feed: "top", genre: "Comedy" },
+    { label: "Sci-Fi Worlds", kind: "MOVIE", feed: "top", genre: "Sci-Fi" },
+    { label: "Crime & Thriller Series", kind: "SERIES", feed: "top", genre: "Crime" },
+    { label: "Drama Essentials", kind: "MOVIE", feed: "top", genre: "Drama" },
+    { label: "Horror Nights", kind: "MOVIE", feed: "top", genre: "Horror" },
+    { label: "Critically Acclaimed Movies", kind: "MOVIE", feed: "imdbRating", genre: null },
+    { label: "Top-Rated TV Series", kind: "SERIES", feed: "imdbRating", genre: null },
+  ];
 }
 
-// ============================================================================
-// Views: Home, Detail, My List, Downloads, Search, Settings
-// ============================================================================
-async function renderHome(container) {
+async function loadHomeData(filter, forceRefresh = false) {
+  if (!forceRefresh && state.homeCache.has(filter)) return state.homeCache.get(filter);
+  const specs = shelfSpecsForFilter(filter);
+  const shelves = [];
+  for (let i = 0; i < specs.length; i += 4) {
+    const chunk = specs.slice(i, i + 4);
+    const results = await Promise.all(chunk.map(async (s) => {
+      const items = await fetchCatalog(s.kind, s.feed, s.genre, 0).catch(() => []);
+      return { ...s, items };
+    }));
+    shelves.push(...results);
+  }
+  const pool = shelves.flatMap((s) => s.items);
+  const seen = new Set();
+  const spotlight = [];
+  for (const t of pool) {
+    if (seen.has(t.refKey) || !t.backdrop) continue;
+    seen.add(t.refKey);
+    spotlight.push(t);
+    if (spotlight.length >= 5) break;
+  }
+  // Hydrate spotlight items so ClearLogo & cert appear immediately!
+  const hydratedSpot = await Promise.all(spotlight.map((s) => fetchDetails(s.kind, s.imdbId).catch(() => s)));
+  const top10 = [];
+  const seen10 = new Set();
+  const top10Source = filter === "TV Shows" || filter === "Cartoons" ? shelves[0]?.items : shelves[0]?.items;
+  for (const t of (top10Source || pool)) {
+    if (seen10.has(t.refKey)) continue;
+    seen10.add(t.refKey);
+    top10.push(t);
+    if (top10.length >= 10) break;
+  }
+  const data = { spotlight: hydratedSpot.filter(Boolean), top10, shelves };
+  state.homeCache.set(filter, data);
+  return data;
+}
+
+function clearHeroTimer() {
+  if (state.heroTimer) { clearInterval(state.heroTimer); state.heroTimer = null; }
+}
+
+async function renderHome(container, forceRefresh = false) {
+  clearHeroTimer();
   container.innerHTML = "";
   const bar = document.createElement("div");
   bar.className = "chip-bar";
   for (const f of HOME_FILTERS) {
-    const btn = document.createElement("button");
-    btn.className = `chip ${state.homeFilter === f ? "active" : ""}`;
-    btn.textContent = f;
-    btn.addEventListener("click", () => {
+    const b = document.createElement("button");
+    b.className = `chip ${state.homeFilter === f ? "active" : ""}`;
+    b.textContent = f;
+    b.addEventListener("click", () => {
       state.homeFilter = f;
+      state.heroIndex = 0;
       renderHome(container);
     });
-    bar.appendChild(btn);
+    bar.appendChild(b);
   }
-  const surprise = document.createElement("button");
-  surprise.className = "chip";
-  surprise.textContent = "🎲 Surprise Me";
-  surprise.addEventListener("click", () => {
-    const cached = state.homeCache.get(state.homeFilter);
-    const pool = cached ? cached.shelves.flatMap((s) => s.items) : [];
-    if (pool.length) openTitleDetail(pool[Math.floor(Math.random() * pool.length)]);
-  });
-  bar.appendChild(surprise);
+  const surpriseBtn = document.createElement("button");
+  surpriseBtn.className = "chip surprise";
+  surpriseBtn.textContent = "Surprise Me";
+  bar.appendChild(surpriseBtn);
   container.appendChild(bar);
 
   const body = document.createElement("div");
-  body.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading catalog…</div></div>`;
+  body.innerHTML = `
+    <div class="shimmer shimmer-hero"></div>
+    <div class="shimmer-row">${Array.from({ length: 8 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>
+    <div class="shimmer-row">${Array.from({ length: 8 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>
+  `;
   container.appendChild(body);
 
-  let data = state.homeCache.get(state.homeFilter);
-  if (!data) {
-    try {
-      const f = state.homeFilter;
-      const shelfSpecs =
-        f === "Movies" ? [
-          ["Popular Movies", "MOVIE", "top", null],
-          ["Top Rated Movies", "MOVIE", "imdbRating", null],
-          ["New Movies", "MOVIE", "year", null],
-          ["Action Hits", "MOVIE", "top", "Action"],
-          ["Sci-Fi & Adventure", "MOVIE", "top", "Sci-Fi"],
-          ["Comedy Favorites", "MOVIE", "top", "Comedy"],
-        ] : f === "TV Shows" ? [
-          ["Popular TV Series", "SERIES", "top", null],
-          ["Top Rated Series", "SERIES", "imdbRating", null],
-          ["New Series", "SERIES", "year", null],
-          ["Drama Series", "SERIES", "top", "Drama"],
-          ["Sci-Fi Series", "SERIES", "top", "Sci-Fi"],
-          ["Comedy Series", "SERIES", "top", "Comedy"],
-        ] : f === "Cartoons" ? [
-          ["Popular Cartoons & Animation", "SERIES", "top", "Animation"],
-          ["Animated Movies", "MOVIE", "top", "Animation"],
-          ["Family Animated Series", "SERIES", "imdbRating", "Animation"],
-          ["Family Movies", "MOVIE", "top", "Family"],
-        ] : f === "All" ? [
-          ["Trending Movies", "MOVIE", "top", null],
-          ["Trending TV Series", "SERIES", "top", null],
-          ["Top Rated Cinema", "MOVIE", "imdbRating", null],
-          ["Acclaimed TV Series", "SERIES", "imdbRating", null],
-          ["Cartoons & Animation", "SERIES", "top", "Animation"],
-          ["Action & Sci-Fi", "MOVIE", "top", "Action"],
-        ] : [
-          [`Popular ${f} Movies`, "MOVIE", "top", f],
-          [`Popular ${f} Series`, "SERIES", "top", f],
-          [`Top Rated ${f} Movies`, "MOVIE", "imdbRating", f],
-          [`Top Rated ${f} Series`, "SERIES", "imdbRating", f],
-        ];
-
-      const results = await Promise.all(
-        shelfSpecs.map(async ([label, kind, feed, genre]) => ({
-          label,
-          kind,
-          feed,
-          genre,
-          items: await fetchCatalog(kind, feed, genre).catch(() => []),
-        }))
-      );
-      const validShelves = results.filter((s) => s.items.length > 0);
-      const heroPool = validShelves[0]?.items || [];
-      const hero = heroPool[Math.floor(Math.random() * Math.min(8, heroPool.length))] || null;
-      data = { hero, shelves: validShelves };
-      state.homeCache.set(f, data);
-    } catch (e) {
-      body.innerHTML = `<div class="empty-state"><h3>Couldn't load catalog</h3><div>${esc(e.message)}</div></div>`;
-      return;
-    }
-  }
-
+  const data = await loadHomeData(state.homeFilter, forceRefresh);
   if (state.tab !== "home" || state.detailStack.length > 0) return;
+
+  const allPool = visibleTitles(data.shelves.flatMap((s) => s.items));
+  surpriseBtn.addEventListener("click", () => {
+    if (!allPool.length) return;
+    const pick = allPool[Math.floor(Math.random() * allPool.length)];
+    openTitleDetail(pick);
+  });
+
   body.innerHTML = "";
 
-  // Cinematic Hero Banner
-  if (data.hero) {
-    const h = data.hero;
-    const isSaved = !!state.saved[h.refKey];
+  // 1. 5-Item Full-Bleed Hero Billboard Carousel
+  const spotItems = visibleTitles(data.spotlight);
+  if (spotItems.length) {
     const heroEl = document.createElement("section");
-    heroEl.className = "hero-banner";
-    heroEl.innerHTML = `
-      <img class="hero-bg" src="${esc(h.backdrop || h.poster || "")}" alt="" />
-      <div class="hero-gradient"></div>
-      <div class="hero-content">
-        <div class="hero-kicker">Featured ${h.kind === "SERIES" ? "Series" : "Movie"}</div>
-        <h1 class="hero-title">${esc(h.title)}</h1>
-        <div class="hero-meta">
-          ${h.rating ? `<span style="color:var(--gold)">★ ${h.rating.toFixed(1)}</span>` : ""}
-          ${h.year ? `<span>${esc(h.year)}</span>` : ""}
-          ${h.genres.slice(0, 3).map((g) => `<span>${esc(g)}</span>`).join(" · ")}
+    heroEl.className = "hero-carousel";
+    const renderHeroSlide = () => {
+      const idx = ((state.heroIndex % spotItems.length) + spotItems.length) % spotItems.length;
+      state.heroIndex = idx;
+      const h = spotItems[idx];
+      const isSaved = !!state.saved[h.refKey];
+      const matchPct = h.rating ? Math.min(99, Math.max(72, Math.round(h.rating * 10))) : null;
+      const titleMark = h.logo
+        ? `<img class="hero-logo-img" src="${esc(h.logo)}" alt="${esc(h.title)}" onerror="this.replaceWith(Object.assign(document.createElement('h1'),{className:'hero-title',textContent:${JSON.stringify(h.title)}}))" />`
+        : `<h1 class="hero-title">${esc(h.title)}</h1>`;
+
+      heroEl.innerHTML = `
+        <img class="hero-bg" src="${esc(h.backdrop || h.poster || "")}" alt="" />
+        <div class="hero-gradient"></div>
+        ${spotItems.length > 1 ? `<button class="hero-nav-btn prev" id="hero-prev">‹</button><button class="hero-nav-btn next" id="hero-next">›</button>` : ""}
+        <div class="hero-content">
+          ${titleMark}
+          <div class="hero-meta">
+            ${matchPct ? `<span class="hero-match">${matchPct}% Match</span>` : ""}
+            ${h.year ? `<span>${esc(String(h.year).slice(0, 4))}</span>` : ""}
+            ${h.certification ? `<span class="hero-cert">${esc(h.certification)}</span>` : ""}
+            ${(h.genres || []).slice(0, 2).map((g) => `<span>${esc(g)}</span>`).join(" · ")}
+          </div>
+          <p class="hero-overview">${esc(h.overview)}</p>
+          <div class="hero-actions">
+            <button class="btn-white" id="hero-play-btn">▶ PLAY</button>
+            <button class="btn-ghost" id="hero-list-btn">${isSaved ? "✓ MY LIST" : "+ MY LIST"}</button>
+            <button class="btn-ghost btn-square" id="hero-info-btn" title="More Info">i</button>
+          </div>
         </div>
-        <p class="hero-overview">${esc(h.overview)}</p>
-        <div class="hero-actions">
-          <button class="btn-white" id="hero-play-btn">▶ Play</button>
-          <button class="btn-ghost" id="hero-list-btn">${isSaved ? "✓ In My List" : "+ My List"}</button>
-          <button class="btn-ghost" id="hero-info-btn">ℹ Details</button>
-        </div>
-      </div>
-    `;
-    heroEl.querySelector("#hero-play-btn").addEventListener("click", async () => {
-      const full = await fetchDetails(h.kind, h.imdbId).catch(() => h);
-      const ep = full.kind === "SERIES" ? (full.episodes.find((e) => e.season > 0 && e.available) || full.episodes[0] || null) : null;
-      startPlayback(full, ep);
-    });
-    heroEl.querySelector("#hero-list-btn").addEventListener("click", () => {
-      toggleSaveTitle(h);
-      renderHome(container);
-    });
-    heroEl.querySelector("#hero-info-btn").addEventListener("click", () => openTitleDetail(h));
+        ${spotItems.length > 1 ? `
+          <div class="hero-dots">
+            ${spotItems.map((_, di) => `<button class="hero-dot ${di === idx ? "active" : ""}" data-hdot="${di}"></button>`).join("")}
+          </div>
+        ` : ""}
+      `;
+      heroEl.querySelector("#hero-play-btn").addEventListener("click", async () => {
+        const full = h.episodes?.length ? h : await fetchDetails(h.kind, h.imdbId).catch(() => h);
+        const ep = pickSmartPlayEpisode(full);
+        startPlayback(full, ep);
+      });
+      heroEl.querySelector("#hero-list-btn").addEventListener("click", () => {
+        toggleSaveTitle(h);
+        renderHeroSlide();
+      });
+      heroEl.querySelector("#hero-info-btn").addEventListener("click", () => openTitleDetail(h));
+      heroEl.querySelector("#hero-prev")?.addEventListener("click", () => { state.heroIndex--; renderHeroSlide(); });
+      heroEl.querySelector("#hero-next")?.addEventListener("click", () => { state.heroIndex++; renderHeroSlide(); });
+      heroEl.querySelectorAll("[data-hdot]").forEach((d) => d.addEventListener("click", () => {
+        state.heroIndex = parseInt(d.dataset.hdot, 10);
+        renderHeroSlide();
+      }));
+    };
+    renderHeroSlide();
+    if (spotItems.length > 1) {
+      state.heroTimer = setInterval(() => {
+        if (state.tab !== "home" || state.detailStack.length > 0 || state.player.active) return;
+        state.heroIndex++;
+        renderHeroSlide();
+      }, 7500);
+    }
     body.appendChild(heroEl);
   }
 
-  // Continue Watching Shelf
-  const seenCw = new Set();
-  const recent = Object.values(state.progress)
-    .filter((p) => p.duration > 0 && p.position >= 5 && !p.completed)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .filter((p) => {
-      if (seenCw.has(p.refKey)) return false;
-      seenCw.add(p.refKey);
-      return true;
-    })
-    .slice(0, 12);
+  // 2. 16:9 Landscape Continue Watching Lane
+  const recent = getContinueWatchingEntries(state.homeFilter);
   if (recent.length) {
     const sec = document.createElement("section");
     sec.className = "shelf";
-    sec.innerHTML = `<div class="shelf-header"><h2 class="shelf-title">Continue Watching</h2></div><div class="shelf-wrap"><div class="shelf-row"></div></div>`;
+    sec.innerHTML = `<div class="shelf-header"><h2 class="shelf-title">Continue Watching</h2></div><div class="shelf-wrap"><button class="shelf-arrow left">‹</button><div class="shelf-row"></div><button class="shelf-arrow right">›</button></div>`;
     const row = sec.querySelector(".shelf-row");
-    for (const r of recent) {
-      const cardTitle = { kind: r.kind, imdbId: r.imdbId, refKey: r.refKey, title: r.title, poster: r.poster };
-      const cwSet = r.season != null && r.episode != null ? getSetNumberForAnchor(r.imdbId, r.season, r.episode) : null;
-      const epTag = r.season != null
-        ? (cwSet != null ? `S${r.season} · Set ${cwSet} • ${fmtTime(r.position)}` : `S${r.season}:E${r.episode} • ${fmtTime(r.position)}`)
-        : fmtTime(r.position);
-      row.appendChild(createPosterCard(cardTitle, {
-        subtitleOverride: epTag,
-        progressRatio: r.position / r.duration,
-        onClick: async () => {
-          const full = await fetchDetails(r.kind, r.imdbId).catch(() => cardTitle);
-          const ep = r.season != null ? full.episodes?.find((e) => e.season === r.season && e.episode === r.episode) : null;
-          startPlayback(full, ep || null);
-        },
-      }));
-    }
+    for (const r of recent) row.appendChild(createContinueCard(r));
+    sec.querySelector(".shelf-arrow.left").addEventListener("click", () => row.scrollBy({ left: -660, behavior: "smooth" }));
+    sec.querySelector(".shelf-arrow.right").addEventListener("click", () => row.scrollBy({ left: 660, behavior: "smooth" }));
     body.appendChild(sec);
   }
 
-  // Catalog Shelves
+  // 2b. Personalized "Recommended For You" Lane (on All tab)
+  if (state.homeFilter === "All") {
+    const seedGenres = [];
+    for (const s of Object.values(state.saved)) {
+      for (const g of s.title?.genres || []) seedGenres.push(g);
+    }
+    for (const p of Object.values(state.progress)) {
+      for (const g of p.genres || []) seedGenres.push(g);
+    }
+    const counts = new Map();
+    for (const g of seedGenres) counts.set(g, (counts.get(g) || 0) + 1);
+    const topGenre = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (topGenre) {
+      const recPlaceholder = document.createElement("div");
+      body.appendChild(recPlaceholder);
+      Promise.all([
+        fetchCatalog("MOVIE", "top", topGenre, 0).catch(() => []),
+        fetchCatalog("SERIES", "top", topGenre, 0).catch(() => []),
+      ]).then(([m, s]) => {
+        if (state.tab !== "home" || state.detailStack.length > 0 || state.homeFilter !== "All") return;
+        const recs = [...m.slice(0, 12), ...s.slice(0, 12)].filter((t) => !isTitleWatched(t.refKey));
+        const sh = createShelf(`Recommended For You (${topGenre})`, recs);
+        if (sh) recPlaceholder.replaceWith(sh);
+      });
+    }
+  }
+
+  // 3. Netflix TOP 10 Shelf with Oversized Outlined Rank Numbers
+  const top10Label = state.homeFilter === "Movies" ? "Movies Today"
+    : state.homeFilter === "TV Shows" ? "TV Shows Today"
+      : state.homeFilter === "All" ? "Trending Today"
+        : `${state.homeFilter} Today`;
+  if (data.top10.length >= 5) {
+    const top10El = createShelf(top10Label, data.top10, null, { top10: true });
+    if (top10El) body.appendChild(top10El);
+  }
+
+  // 4. All Curated Shelves with Paginated Explore All
   for (const shelf of data.shelves) {
-    const el = createShelf(shelf.label, shelf.items.slice(0, 28), () => openExploreCollection(shelf));
+    const el = createShelf(shelf.label, shelf.items.slice(0, 30), () => openExploreCollection(shelf));
     if (el) body.appendChild(el);
   }
 }
 
+function pickSmartPlayEpisode(full) {
+  if (!full || full.kind !== "SERIES") return null;
+  const titleResume = Object.values(state.progress)
+    .filter((p) => p.refKey === full.refKey && p.duration > 0 && p.position >= 5 && !p.completed)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  if (titleResume) {
+    const match = full.episodes?.find((e) => e.season === titleResume.season && e.episode === titleResume.episode);
+    if (match) return match;
+  }
+  return full.episodes?.find((e) => e.season > 0 && e.available && !state.progress[progressKey(full.refKey, e.season, e.episode)]?.completed)
+    || full.episodes?.find((e) => e.season > 0 && e.available)
+    || full.episodes?.[0]
+    || null;
+}
+
 function openExploreCollection(shelf) {
-  state.detailStack.push({ type: "collection", title: shelf.label, shelf });
+  clearHeroTimer();
+  state.detailStack.push({
+    type: "collection",
+    title: shelf.label,
+    shelf: { ...shelf, items: [...(shelf.items || [])], skip: shelf.items?.length || 0, exhausted: false },
+  });
   renderCurrentView();
 }
 
 function openTitleDetail(title) {
-  state.detailStack.push({ type: "title", title: title.title, preview: title, chosenSeason: null });
+  clearHeroTimer();
+  state.detailStack.push({
+    type: "title",
+    title: title.title,
+    preview: title,
+    chosenSeason: null,
+    activeTab: title.kind === "SERIES" ? "episodes" : "related",
+    expandedOverview: false,
+  });
   renderCurrentView();
 }
 
+// ============================================================================
+// Title Details Screen (Full Android Parity: Tabs, Rate 1-10, Trailer, Advisory, Download Dialog)
+// ============================================================================
 async function renderDetail(container, entry) {
   if (entry.type === "collection") {
-    container.innerHTML = `<div class="poster-grid"></div>`;
-    const grid = container.querySelector(".poster-grid");
-    for (const item of entry.shelf.items) {
-      grid.appendChild(createPosterCard(item, { watched: isTitleWatched(item.refKey) }));
-    }
+    container.innerHTML = `<div class="poster-grid" id="col-grid"></div><div id="col-footer" style="text-align:center;padding:8px 0 28px"></div>`;
+    const grid = container.querySelector("#col-grid");
+    const footer = container.querySelector("#col-footer");
+    const renderItems = () => {
+      grid.innerHTML = "";
+      for (const item of visibleTitles(entry.shelf.items)) {
+        grid.appendChild(createPosterCard(item, { watched: isTitleWatched(item.refKey) }));
+      }
+      footer.innerHTML = entry.shelf.exhausted
+        ? `<span style="color:var(--muted);font-size:12.5px">End of catalog</span>`
+        : `<button id="col-load-more" class="btn-ghost">Load More</button>`;
+      footer.querySelector("#col-load-more")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = "Loading…";
+        try {
+          const nextSkip = entry.shelf.skip + 50;
+          const more = await fetchCatalog(entry.shelf.kind, entry.shelf.feed, entry.shelf.genre, nextSkip);
+          const seen = new Set(entry.shelf.items.map((x) => x.refKey));
+          const fresh = more.filter((x) => !seen.has(x.refKey));
+          if (!fresh.length) entry.shelf.exhausted = true;
+          else { entry.shelf.items.push(...fresh); entry.shelf.skip = nextSkip; }
+        } catch {
+          toast("Couldn't load more titles.");
+        }
+        renderItems();
+      });
+    };
+    renderItems();
     return;
   }
 
-  container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading details…</div></div>`;
+  container.innerHTML = `<div class="shimmer shimmer-hero"></div>`;
   let title = entry.full;
   if (!title) {
-    title = await fetchDetails(entry.preview.kind, entry.preview.imdbId).catch(() => entry.preview);
+    title = await fetchDetails(entry.preview.kind, entry.preview.imdbId)
+      .catch(() => state.vaultMeta[entry.preview.imdbId] || entry.preview);
     entry.full = title;
+    if (title?.imdbId && (title.overview || title.episodes?.length)) {
+      state.vaultMeta[title.imdbId] = title;
+      saveStore("vaultMeta", state.vaultMeta);
+    }
   }
   if (state.detailStack[state.detailStack.length - 1] !== entry) return;
 
   const savedEntry = state.saved[title.refKey];
-  const seasons = [...new Set(title.episodes.map((e) => e.season))].sort((a, b) => a - b);
+  const userRating = state.ratings[title.refKey] || 0;
+  const advisory = deriveMovieAdvisory(title);
+  const seasons = [...new Set((title.episodes || []).map((e) => e.season))].sort((a, b) => a - b);
   const titleResume = Object.values(state.progress)
     .filter((p) => p.refKey === title.refKey && p.duration > 0 && p.position >= 5 && !p.completed)
-    .sort((a, b) => b.updatedAt - a.updatedAt)[0] || null;
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
   const activeSeason = entry.chosenSeason ?? (titleResume?.season ?? seasons.find((s) => s > 0) ?? seasons[0] ?? 1);
-  const seasonEps = title.episodes.filter((e) => e.season === activeSeason);
+  const seasonEps = (title.episodes || []).filter((e) => e.season === activeSeason);
   let heroPlayTarget = title.kind === "SERIES"
     ? (titleResume ? title.episodes.find((e) => e.season === titleResume.season && e.episode === titleResume.episode) : null)
       || title.episodes.find((e) => e.season > 0 && e.available && !state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed)
       || seasonEps[0]
       || null
     : null;
+
+  const movieDlKey = `${title.imdbId}_movie`;
+  const movieDl = title.kind === "MOVIE" ? state.downloads.find((d) => d.key === movieDlKey) : null;
+  const movieDlLabel = !movieDl ? "⬇ Download"
+    : movieDl.state === "COMPLETE" ? `✓ Remove Download${movieDl.progress?.total ? ` (${fmtBytes(movieDl.progress.total)})` : ""}`
+      : movieDl.state === "FAILED" ? "↻ Retry Download"
+        : `✕ ${movieDl.message || "Downloading…"}`;
+
+  const resumeFrac = titleResume && titleResume.duration > 0 ? Math.min(100, Math.round((titleResume.position / titleResume.duration) * 100)) : 0;
+  const resumeRemMin = titleResume ? Math.max(0, Math.floor((titleResume.duration - titleResume.position) / 60)) : 0;
+  const regularSeasons = seasons.filter((s) => s > 0).length;
 
   container.innerHTML = `
     <div class="detail-hero">
@@ -559,77 +948,178 @@ async function renderDetail(container, entry) {
         <div class="detail-subline">
           ${title.rating ? `<span style="color:var(--gold)">★ ${title.rating.toFixed(1)}</span>` : ""}
           ${title.year ? `<span>${esc(title.year)}</span>` : ""}
+          ${regularSeasons > 0 ? `<span>${regularSeasons} ${regularSeasons === 1 ? "Season" : "Seasons"}</span>` : ""}
           ${title.runtime ? `<span>${esc(title.runtime)}</span>` : ""}
-          ${title.certification ? `<span>${esc(title.certification)}</span>` : ""}
-          ${title.genres.length ? `<span>${esc(title.genres.join(" • "))}</span>` : ""}
+          ${(title.genres || []).length ? `<span>${esc(title.genres.slice(0, 4).join(" • "))}</span>` : ""}
         </div>
-        <p class="detail-overview">${esc(title.overview)}</p>
+        <div class="advisory-row">
+          <span class="advisory-badge ${advisory.level === "mature" ? "mature" : ""}">${esc(advisory.badge)}</span>
+          <span>${esc(advisory.summary)}</span>
+        </div>
+        <p class="detail-overview ${entry.expandedOverview ? "" : "clamped"}" id="det-overview">${esc(title.overview)}</p>
+        ${(title.overview || "").length > 180 ? `<button id="det-more-btn" class="shelf-link" style="align-self:flex-start;padding:0">${entry.expandedOverview ? "Show less" : "More"}</button>` : ""}
+        ${title.cast?.length ? `<div class="detail-credits"><b>Starring:</b> ${esc(title.cast.slice(0, 5).join(", "))}</div>` : ""}
+        ${title.directors?.length ? `<div class="detail-credits"><b>Director:</b> ${esc(title.directors.slice(0, 2).join(", "))}</div>` : ""}
         <div class="detail-actions">
           <button id="det-play-btn" class="btn-white">▶ ${heroPlayTarget ? `${titleResume ? "Resume" : "Play"} S${heroPlayTarget.season}:E${heroPlayTarget.episode}` : (titleResume ? "Resume" : "Play")}</button>
-          <button id="det-list-btn" class="btn-ghost">${savedEntry ? `✓ ${LIST_TABS.find((t) => t.id === savedEntry.status)?.label || "In My List"}` : "+ My List"}</button>
-          ${title.kind === "MOVIE" ? `<button id="det-dl-movie-btn" class="btn-ghost">⬇ Download</button>` : ""}
+          ${title.kind === "MOVIE"
+            ? `<button id="det-dl-movie-btn" class="btn-ghost">${esc(movieDlLabel)}</button>`
+            : `<button id="det-dl-unwatched-btn" class="btn-ghost">⬇ Download Unwatched</button>`}
+          <button id="det-list-btn" class="btn-ghost">${savedEntry ? `✓ ${LIST_TABS.find((t) => t.id === savedEntry.status)?.label || "My List"}` : "+ My List"}</button>
+          <button id="det-rate-btn" class="btn-ghost">${userRating > 0 ? `<span style="color:var(--gold)">★ ${userRating}/10</span>` : "☆ Rate"}</button>
+          ${title.trailerId ? `<button id="det-trailer-btn" class="btn-ghost">▶ Trailer</button>` : ""}
         </div>
+        ${titleResume ? `
+          <div class="detail-resume-bar">
+            <div class="detail-resume-track"><div class="detail-resume-fill" style="width:${resumeFrac}%"></div></div>
+            <span class="detail-resume-text">${resumeRemMin}m remaining</span>
+          </div>
+        ` : ""}
       </div>
     </div>
+    <div class="nx-tabs" id="det-tabs"></div>
     <div class="detail-body" id="detail-body"></div>
   `;
 
   const detPlayBtn = container.querySelector("#det-play-btn");
   detPlayBtn.addEventListener("click", () => startPlayback(title, heroPlayTarget));
+  container.querySelector("#det-more-btn")?.addEventListener("click", () => {
+    entry.expandedOverview = !entry.expandedOverview;
+    renderDetail(container, entry);
+  });
   container.querySelector("#det-list-btn").addEventListener("click", () => openStatusPickerModal(title, () => renderDetail(container, entry)));
-  const dlMovieBtn = container.querySelector("#det-dl-movie-btn");
-  if (dlMovieBtn) {
-    dlMovieBtn.addEventListener("click", () => queueEpisodeDownload(title, null));
-  }
-
-  const body = container.querySelector("#detail-body");
-  if (title.kind === "SERIES" && seasons.length > 0) {
-    const toolbar = document.createElement("div");
-    toolbar.className = "season-toolbar";
-    const pills = document.createElement("div");
-    pills.className = "season-pills";
-    for (const s of seasons) {
-      const b = document.createElement("button");
-      b.className = `chip ${s === activeSeason ? "active" : ""}`;
-      b.textContent = s === 0 ? "Specials" : `Season ${s}`;
-      b.addEventListener("click", () => {
-        entry.chosenSeason = s;
-        renderDetail(container, entry);
-      });
-      pills.appendChild(b);
+  container.querySelector("#det-rate-btn").addEventListener("click", () => openRateModal(title, () => renderDetail(container, entry)));
+  container.querySelector("#det-trailer-btn")?.addEventListener("click", () => {
+    invoke("open_external_url", { url: `https://www.youtube.com/watch?v=${encodeURIComponent(title.trailerId)}` }).catch(() => {});
+  });
+  container.querySelector("#det-dl-movie-btn")?.addEventListener("click", () => {
+    if (movieDl?.state === "COMPLETE") {
+      confirmDeleteSingleDownload(movieDl, () => renderDetail(container, entry));
+    } else if (movieDl && (movieDl.state === "DOWNLOADING" || movieDl.state === "QUEUED")) {
+      invoke("vault_delete_download", { key: movieDl.key }).then(() => { refreshDownloads(); renderDetail(container, entry); });
+    } else {
+      queueEpisodeDownload(title, null);
     }
-    toolbar.appendChild(pills);
+  });
 
-    const dlUnwatched = document.createElement("button");
-    dlUnwatched.className = "btn-ghost btn-sm";
-    dlUnwatched.textContent = "⬇ Download Unwatched (5)";
-    let currentGroups = buildEpisodeCardGroups(seasonEps, getCachedSeasonCoverages(title.imdbId, activeSeason) || new Map());
-    dlUnwatched.addEventListener("click", async () => {
-      const unwatched = currentGroups
-        .filter((g) => g.episodes.some((e) => e.available) && !g.episodes.every((e) => state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed))
-        .slice(0, 5)
-        .map((g) => g.playEpisode);
-      if (!unwatched.length) { toast("No unwatched episodes left in this season!"); return; }
-      toast(`Queueing ${unwatched.length} episode(s)…`);
-      for (const ep of unwatched) await queueEpisodeDownload(title, ep, true);
-      refreshDownloads();
+  // Tabs (Episodes/Sets | More Like This | Cast & Details)
+  let currentGroups = buildEpisodeCardGroups(seasonEps, getCachedSeasonCoverages(title.imdbId, activeSeason) || new Map());
+  const tabsEl = container.querySelector("#det-tabs");
+  const body = container.querySelector("#detail-body");
+  const detDlUnwatched = container.querySelector("#det-dl-unwatched-btn");
+
+  const renderTabsBar = () => {
+    const inSetSeason = currentGroups.some((g) => g.isCombined);
+    const tabs = [];
+    if (title.kind === "SERIES" && seasons.length) {
+      tabs.push({ id: "episodes", label: `${inSetSeason ? "Sets" : "Episodes"} (${currentGroups.length})` });
+    }
+    tabs.push({ id: "related", label: "More Like This" });
+    tabs.push({ id: "cast", label: "Cast & Details" });
+    if (!tabs.some((t) => t.id === entry.activeTab)) entry.activeTab = tabs[0].id;
+    tabsEl.innerHTML = tabs.map((t) => `<button class="nx-tab ${entry.activeTab === t.id ? "active" : ""}" data-dtab="${t.id}">${esc(t.label)}</button>`).join("");
+    tabsEl.querySelectorAll("[data-dtab]").forEach((b) => b.addEventListener("click", () => {
+      entry.activeTab = b.dataset.dtab;
+      renderTabsBar();
+      renderTabBody();
+    }));
+  };
+
+  const getDownloadableAnchors = (groups) => groups.filter((g) => {
+    const anchorKey = `${title.imdbId}_s${g.playEpisode.season}_e${g.playEpisode.episode}`;
+    const hasDl = state.downloads.some((d) => d.key === anchorKey && (d.state === "COMPLETE" || d.state === "DOWNLOADING" || d.state === "QUEUED"));
+    const allW = g.episodes.every((e) => state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed);
+    return (g.episodes.some((e) => e.available) || g.playEpisode.available) && !hasDl && !allW;
+  }).map((g) => g.playEpisode);
+
+  const syncUnwatchedBtn = () => {
+    if (!detDlUnwatched) return;
+    const avail = getDownloadableAnchors(currentGroups);
+    const activeCnt = currentGroups.filter((g) => {
+      const k = `${title.imdbId}_s${g.playEpisode.season}_e${g.playEpisode.episode}`;
+      return state.downloads.some((d) => d.key === k && (d.state === "DOWNLOADING" || d.state === "QUEUED"));
+    }).length;
+    if (!avail.length && activeCnt > 0) detDlUnwatched.textContent = `Downloading Unwatched (${activeCnt} active)…`;
+    else if (avail.length && activeCnt > 0) detDlUnwatched.textContent = `⬇ Download Unwatched (${avail.length} left • ${activeCnt} active)`;
+    else if (avail.length) detDlUnwatched.textContent = `⬇ Download Unwatched (${avail.length})`;
+    else detDlUnwatched.textContent = "✓ Season Downloaded";
+  };
+
+  detDlUnwatched?.addEventListener("click", () => {
+    const avail = getDownloadableAnchors(currentGroups);
+    if (!avail.length) { toast("All unwatched items in this season are already downloaded!"); return; }
+    const isSets = currentGroups.some((g) => g.isCombined);
+    openDownloadUnwatchedDialog(avail, isSets, async (count) => {
+      const pick = avail.slice(0, count);
+      toast(`Queueing ${pick.length} ${isSets ? "set" : "episode"}(s)…`);
+      for (const ep of pick) await queueEpisodeDownload(title, ep, true);
+      await refreshDownloads();
+      syncUnwatchedBtn();
+      if (entry.activeTab === "episodes") renderTabBody();
     });
-    toolbar.appendChild(dlUnwatched);
-    body.appendChild(toolbar);
+  });
+
+  const renderTabBody = async () => {
+    body.innerHTML = "";
+    if (entry.activeTab === "related") {
+      body.innerHTML = `<div class="shimmer-row">${Array.from({ length: 6 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>`;
+      const g = title.genres?.[0] || null;
+      const rel = entry.related || await fetchCatalog(title.kind, "top", g, 0)
+        .then((list) => list.filter((x) => x.refKey !== title.refKey).slice(0, 24))
+        .catch(() => []);
+      entry.related = rel;
+      if (entry.activeTab !== "related") return;
+      body.innerHTML = "";
+      if (!rel.length) { body.innerHTML = `<div class="empty-state"><div>No related titles found.</div></div>`; return; }
+      const grid = document.createElement("div");
+      grid.className = "poster-grid";
+      grid.style.padding = "0";
+      for (const item of visibleTitles(rel)) grid.appendChild(createPosterCard(item, { watched: isTitleWatched(item.refKey) }));
+      body.appendChild(grid);
+      return;
+    }
+
+    if (entry.activeTab === "cast") {
+      body.innerHTML = `
+        <div class="cast-details-card">
+          ${title.cast?.length ? `<div><div class="cast-field-label">Cast</div><div class="cast-field-val">${esc(title.cast.join(", "))}</div></div>` : ""}
+          ${title.directors?.length ? `<div><div class="cast-field-label">Director</div><div class="cast-field-val">${esc(title.directors.join(", "))}</div></div>` : ""}
+          ${title.writers?.length ? `<div><div class="cast-field-label">Writers</div><div class="cast-field-val">${esc(title.writers.join(", "))}</div></div>` : ""}
+          ${title.genres?.length ? `<div><div class="cast-field-label">Genres</div><div class="cast-field-val">${esc(title.genres.join(" • "))}</div></div>` : ""}
+          ${title.status ? `<div><div class="cast-field-label">Status</div><div class="cast-field-val">${esc(title.status)}</div></div>` : ""}
+          <div><div class="cast-field-label">Maturity Rating</div><div class="cast-field-val">${esc(advisory.badge)} · ${esc(advisory.summary)}</div></div>
+        </div>
+      `;
+      return;
+    }
+
+    // Episodes / Sets Tab
+    if (seasons.length > 1) {
+      const toolbar = document.createElement("div");
+      toolbar.className = "season-toolbar";
+      const pills = document.createElement("div");
+      pills.className = "season-pills";
+      for (const s of seasons) {
+        const b = document.createElement("button");
+        b.className = `chip ${s === activeSeason ? "active" : ""}`;
+        b.textContent = s === 0 ? "Specials" : `Season ${s}`;
+        b.addEventListener("click", () => {
+          entry.chosenSeason = s;
+          renderDetail(container, entry);
+        });
+        pills.appendChild(b);
+      }
+      toolbar.appendChild(pills);
+      body.appendChild(toolbar);
+    }
 
     const grid = document.createElement("div");
     grid.className = "episode-grid";
     const renderEpisodeCards = (groups) => {
       currentGroups = groups;
+      renderTabsBar();
+      syncUnwatchedBtn();
       const inSetSeason = groups.some((g) => g.isCombined);
-      const unwatchedCount = groups.filter((g) => {
-        const anchorKey = `${title.imdbId}_s${g.playEpisode.season}_e${g.playEpisode.episode}`;
-        const hasDl = state.downloads.some((d) => d.key === anchorKey && (d.state === "COMPLETE" || d.state === "DOWNLOADING" || d.state === "QUEUED"));
-        const allW = g.episodes.every((e) => state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed);
-        return (g.episodes.some((e) => e.available) || g.playEpisode.available) && !hasDl && !allW;
-      }).length;
-      dlUnwatched.textContent = unwatchedCount > 0 ? `⬇ Download Unwatched (${Math.min(5, unwatchedCount)} of ${unwatchedCount})` : "✓ Season Downloaded";
-
       if (inSetSeason && groups.length) {
         let targetIdx = -1;
         if (titleResume && titleResume.season === activeSeason) {
@@ -653,44 +1143,59 @@ async function renderDetail(container, entry) {
         const isCombined = eps.length >= 2;
         const singleEp = eps[0] || anchor;
         const allWatched = eps.every((e) => !!state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed);
+        const slotProg = state.progress[slotResumeKey(title.refKey, anchor.season, anchor.episode)]
+          || (!allWatched ? state.progress[progressKey(title.refKey, anchor.season, anchor.episode)] : null);
+        const epResumePct = slotProg && !slotProg.completed && slotProg.duration > 0 && slotProg.position >= 5
+          ? Math.min(100, Math.round((slotProg.position / slotProg.duration) * 100))
+          : 0;
         const dlKey = `${title.imdbId}_s${anchor.season}_e${anchor.episode}`;
         const dl = state.downloads.find((d) => d.key === dlKey);
         const card = document.createElement("div");
         card.className = `episode-card ${isCombined ? "combined" : ""} ${allWatched ? "watched" : ""}`;
         card.title = allWatched ? "Right-click to mark unwatched" : "Right-click to mark watched";
-        const dlLabel = dl?.state === "COMPLETE"
-          ? "✓ Saved"
-          : dl?.state === "DOWNLOADING"
-            ? (dl.message || "Downloading…")
-            : "⬇ Download";
+
+        const dlLabel = dl?.state === "COMPLETE" ? "✓ Remove"
+          : dl?.state === "DOWNLOADING" || dl?.state === "QUEUED" ? "✕ Cancel"
+            : dl?.state === "FAILED" ? "↻ Retry"
+              : "⬇ Download";
 
         const thumbsHtml = eps.map((ep, idx) => `
           <div class="ep-thumb">
             <img src="${esc(ep.thumbnail || title.backdrop || title.poster || "")}" loading="lazy" alt="" />
             <span class="ep-num-tag">E${ep.episode}</span>
-            ${idx === 0 && allWatched ? `<div class="poster-badge-check" style="width:20px;height:20px;font-size:11px;top:4px;right:4px">✓</div>` : ""}
+            ${idx === 0 && allWatched ? `<div class="poster-badge-check" style="width:19px;height:19px;font-size:10.5px;top:4px;right:4px">✓</div>` : ""}
+            ${idx === 0 && !allWatched && epResumePct > 0 ? `<div class="ep-thumb-prog"><div style="width:${epResumePct}%"></div></div>` : ""}
           </div>
         `).join("");
 
-        const textsHtml = isCombined
+        const metaParts = [];
+        if (singleEp.rating) metaParts.push(`★ ${singleEp.rating.toFixed(1)}`);
+        if (!singleEp.available && singleEp.releasedAt) metaParts.push(`Airs ${String(singleEp.releasedAt).slice(0, 10)}`);
+        if (dl?.state === "COMPLETE" && dl.progress?.total) metaParts.push(fmtBytes(dl.progress.total));
+        const dlStatus = dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED" || dl.state === "FAILED")
+          ? (dl.message || dl.state)
+          : null;
+        const dlPct = dl?.progress?.total > 0 ? Math.min(100, Math.round((dl.progress.bytes / dl.progress.total) * 100)) : 0;
+
+        const textsHtml = (isCombined
           ? `<div class="ep-combo-header">Set ${setNum} (${eps.map((e) => `E${e.episode}`).join(", ")})</div>` +
             eps.map((ep, idx) => `
               ${idx > 0 ? `<div class="ep-combo-divider"></div>` : ""}
               <div class="ep-title">${ep.episode}. ${esc(ep.title)}</div>
-              <div class="ep-desc">${esc(ep.overview || "Click to stream.")}</div>
+              <div class="ep-desc">${esc(ep.overview || "")}</div>
             `).join("")
           : `${inSetSeason ? `<div class="ep-combo-header">Set ${setNum} (E${singleEp.episode})</div>` : ""}
              <div class="ep-title">${singleEp.episode}. ${esc(singleEp.title)}</div>
-             <div class="ep-desc">${esc(singleEp.overview || "Click to stream this episode.")}</div>`;
+             <div class="ep-desc">${esc(singleEp.overview || "")}</div>`)
+          + (dlStatus ? `<div class="ep-meta-line" style="color:${dl.state === "FAILED" ? "#ff8086" : "var(--accent)"}">${esc(dlStatus)}</div>` : (metaParts.length ? `<div class="ep-meta-line">${esc(metaParts.join(" • "))}</div>` : ""))
+          + (dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED") ? `<div class="ep-dl-bar"><div style="width:${dlPct}%"></div></div>` : "");
 
         card.innerHTML = `
           <div class="ep-thumb-col">
             ${thumbsHtml}
-            <button class="btn-ghost btn-sm ep-dl-btn" style="width:100%">${esc(dlLabel)}</button>
+            <button class="btn-ghost btn-sm ep-dl-btn" style="width:100%;${dl?.state === "COMPLETE" ? "color:var(--green);border-color:rgba(70,211,105,0.4)" : ""}">${esc(dlLabel)}</button>
           </div>
-          <div class="ep-info-col">
-            ${textsHtml}
-          </div>
+          <div class="ep-info-col">${textsHtml}</div>
         `;
         card.addEventListener("click", () => startPlayback(title, anchor));
         card.addEventListener("contextmenu", async (e) => {
@@ -703,8 +1208,13 @@ async function renderDetail(container, entry) {
         });
         card.querySelector(".ep-dl-btn").addEventListener("click", (e) => {
           e.stopPropagation();
-          if (dl?.state === "COMPLETE") { startPlayback(title, anchor); return; }
-          queueEpisodeDownload(title, anchor);
+          if (dl?.state === "COMPLETE") {
+            confirmDeleteSingleDownload(dl, () => renderEpisodeCards(currentGroups));
+          } else if (dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED")) {
+            invoke("vault_delete_download", { key: dl.key }).then(async () => { await refreshDownloads(); renderEpisodeCards(currentGroups); });
+          } else {
+            queueEpisodeDownload(title, anchor);
+          }
         });
         grid.appendChild(card);
       });
@@ -712,40 +1222,229 @@ async function renderDetail(container, entry) {
     renderEpisodeCards(currentGroups);
     body.appendChild(grid);
 
-    resolveSeasonEpisodeGroups(title, activeSeason, seasonEps, state.settings.preferredQuality, state.downloads, (updated) => {
-      if (state.detailStack[state.detailStack.length - 1] !== entry) return;
-      if ((entry.chosenSeason ?? activeSeason) !== activeSeason) return;
-      renderEpisodeCards(updated);
-    });
+    if (title.kind === "SERIES" && seasonEps.length >= 2) {
+      resolveSeasonEpisodeGroups(title, activeSeason, seasonEps, state.settings.preferredQuality, state.downloads, (updated) => {
+        if (state.detailStack[state.detailStack.length - 1] !== entry) return;
+        if ((entry.chosenSeason ?? activeSeason) !== activeSeason) return;
+        currentGroups = updated;
+        if (entry.activeTab === "episodes") renderEpisodeCards(updated);
+        else { renderTabsBar(); syncUnwatchedBtn(); }
+      });
+    }
+  };
+
+  renderTabsBar();
+  syncUnwatchedBtn();
+  renderTabBody();
+}
+
+function openRateModal(title, onDone) {
+  let score = state.ratings[title.refKey] || 8;
+  openModal({
+    title: `Rate ${title.title}`,
+    html: `
+      <div style="text-align:center;font-size:26px;font-weight:900;color:var(--gold)" id="rate-val">★ ${score} / 10</div>
+      <input id="rate-slider" type="range" min="1" max="10" value="${score}" style="width:100%;accent-color:var(--gold);margin:10px 0" />
+    `,
+    actions: [
+      ...(state.ratings[title.refKey] ? [{
+        label: "Clear Rating",
+        cls: "btn-danger",
+        onClick: async () => {
+          delete state.ratings[title.refKey];
+          await saveStore("ratings", state.ratings);
+          const acc = activeSimkl();
+          if (acc) simklRateTitle(acc.token, title.imdbId, title.kind === "SERIES", 0).catch(() => {});
+          closeModal();
+          onDone();
+        },
+      }] : []),
+      { label: "Cancel", cls: "btn-ghost", onClick: closeModal },
+      {
+        label: "Save Rating",
+        cls: "btn-primary",
+        onClick: async () => {
+          state.ratings[title.refKey] = score;
+          await saveStore("ratings", state.ratings);
+          const acc = activeSimkl();
+          if (acc) simklRateTitle(acc.token, title.imdbId, title.kind === "SERIES", score).catch(() => {});
+          closeModal();
+          toast(`Rated ${title.title} ${score}/10`);
+          onDone();
+        },
+      },
+    ],
+    onMount(root) {
+      const sl = root.querySelector("#rate-slider");
+      sl.addEventListener("input", () => {
+        score = parseInt(sl.value, 10);
+        root.querySelector("#rate-val").textContent = `★ ${score} / 10`;
+      });
+    },
+  });
+}
+
+function openDownloadUnwatchedDialog(avail, isSets, onEnqueue) {
+  const unitP = isSets ? "sets" : "episodes";
+  const unitS = isSets ? "set" : "episode";
+  openModal({
+    title: isSets ? "Download Sets" : "Download Episodes",
+    html: `
+      <div style="font-size:13px;color:var(--muted);margin-bottom:10px">${avail.length} unwatched ${unitP} ready to download</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        ${avail.length > 5 ? `<button id="dl-next-5" class="btn-ghost btn-sm">Next 5</button>` : ""}
+        <button id="dl-all-unw" class="btn-primary btn-sm">All Unwatched (${avail.length})</button>
+      </div>
+      <input id="dl-custom-cnt" class="modal-input" type="number" min="1" max="${avail.length}" placeholder="Or enter custom ${unitS} count (1–${avail.length})" />
+    `,
+    actions: [
+      { label: "Cancel", cls: "btn-ghost", onClick: closeModal },
+      {
+        label: "Download",
+        cls: "btn-primary",
+        onClick: () => {
+          const v = parseInt($("dl-custom-cnt")?.value || "", 10);
+          if (v >= 1 && v <= avail.length) { closeModal(); onEnqueue(v); }
+        },
+      },
+    ],
+    onMount(root) {
+      root.querySelector("#dl-next-5")?.addEventListener("click", () => { closeModal(); onEnqueue(5); });
+      root.querySelector("#dl-all-unw")?.addEventListener("click", () => { closeModal(); onEnqueue(avail.length); });
+    },
+  });
+}
+
+function confirmDeleteSingleDownload(dl, onDone) {
+  const label = dl.season != null && dl.episode != null ? `${dl.title} • S${dl.season}:E${dl.episode}` : dl.title;
+  openModal({
+    title: "Delete Download?",
+    html: `<p style="margin:0;color:var(--muted);font-size:13.5px">Remove saved file for <b>${esc(label)}</b>${dl.progress?.total ? ` (${fmtBytes(dl.progress.total)})` : ""}?</p>`,
+    actions: [
+      { label: "Keep", cls: "btn-ghost", onClick: closeModal },
+      {
+        label: "Remove",
+        cls: "btn-danger",
+        onClick: async () => {
+          closeModal();
+          await invoke("vault_delete_download", { key: dl.key }).catch(() => {});
+          await refreshDownloads();
+          toast("Removed download.");
+          onDone?.();
+        },
+      },
+    ],
+  });
+}
+
+// ============================================================================
+// My List (Android Parity: Underline Tabs with Downloads First, 6 Sorts, Kind Filter, Random)
+// ============================================================================
+function collectListItems(subTab) {
+  const map = new Map();
+  for (const row of Object.values(state.saved)) {
+    if (row.status === subTab && row.title) map.set(row.title.refKey, row);
   }
+  if (subTab === "watching") {
+    for (const r of getContinueWatchingEntries("All")) {
+      if (!map.has(r.refKey)) {
+        map.set(r.refKey, {
+          title: { kind: r.kind, imdbId: r.imdbId, refKey: r.refKey, title: r.title, poster: r.poster, backdrop: r.backdrop, genres: r.genres || [] },
+          status: "watching",
+          updatedAt: r.updatedAt || 0,
+        });
+      }
+    }
+  } else if (subTab === "completed") {
+    for (const p of Object.values(state.progress)) {
+      if (p.completed && !map.has(p.refKey)) {
+        map.set(p.refKey, {
+          title: { kind: p.kind, imdbId: p.imdbId, refKey: p.refKey, title: p.title, poster: p.poster, backdrop: p.backdrop, genres: p.genres || [] },
+          status: "completed",
+          updatedAt: p.updatedAt || 0,
+        });
+      }
+    }
+  }
+  let rows = [...map.values()].filter((r) => !state.settings.hideMature || !isMatureTitle(r.title));
+  if (state.listKindFilter !== "ALL") rows = rows.filter((r) => r.title.kind === state.listKindFilter);
+
+  const ratingOf = (r) => state.ratings[r.title.refKey] || r.title.rating || 0;
+  const yearOf = (r) => parseInt(String(r.title.year || "0").slice(0, 4), 10) || 0;
+  rows.sort((a, b) => {
+    switch (state.listSort) {
+      case "recent_released": return yearOf(b) - yearOf(a) || (b.updatedAt || 0) - (a.updatedAt || 0);
+      case "rating_released": return ratingOf(b) - ratingOf(a) || yearOf(b) - yearOf(a);
+      case "rating_added": return ratingOf(b) - ratingOf(a) || (b.updatedAt || 0) - (a.updatedAt || 0);
+      case "rating_alpha": return ratingOf(b) - ratingOf(a) || a.title.title.localeCompare(b.title.title);
+      case "alpha": return a.title.title.localeCompare(b.title.title);
+      default: return (b.updatedAt || 0) - (a.updatedAt || 0);
+    }
+  });
+  return rows;
 }
 
 function renderMyList(container) {
   container.innerHTML = "";
-  const bar = document.createElement("div");
-  bar.className = "chip-bar";
+  const tabsBar = document.createElement("div");
+  tabsBar.className = "nx-tabs";
   for (const t of LIST_TABS) {
-    const count = Object.values(state.saved).filter((x) => x.status === t.id).length;
+    const cnt = t.id === "downloads"
+      ? new Set(state.downloads.map((d) => d.seriesId)).size
+      : collectListItems(t.id).length;
     const b = document.createElement("button");
-    b.className = `chip ${state.listSubTab === t.id ? "active" : ""}`;
-    b.textContent = `${t.label} (${count})`;
+    b.className = `nx-tab ${state.listSubTab === t.id ? "active" : ""}`;
+    b.textContent = `${t.label} (${cnt})`;
     b.addEventListener("click", () => { state.listSubTab = t.id; renderMyList(container); });
-    bar.appendChild(b);
+    tabsBar.appendChild(b);
   }
-  const listItems = Object.values(state.saved)
-    .filter((x) => x.status === state.listSubTab)
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  container.appendChild(tabsBar);
 
-  if (listItems.length) {
-    const rand = document.createElement("button");
-    rand.className = "chip";
-    rand.textContent = "🎲 Random";
-    rand.addEventListener("click", () => openTitleDetail(listItems[Math.floor(Math.random() * listItems.length)].title));
-    bar.appendChild(rand);
+  if (state.listSubTab === "downloads") {
+    const host = document.createElement("div");
+    renderDownloads(host);
+    container.appendChild(host);
+    return;
   }
-  container.appendChild(bar);
 
-  if (!listItems.length) {
+  if (!activeSimkl()) {
+    const banner = document.createElement("div");
+    banner.className = "list-banner";
+    banner.innerHTML = `<span>Guest Mode · Lists are saved locally on this PC.</span><button class="btn-primary btn-sm" id="btn-banner-simkl">Connect SIMKL</button>`;
+    banner.querySelector("#btn-banner-simkl").addEventListener("click", startSimklPinAuth);
+    container.appendChild(banner);
+  }
+
+  const rows = collectListItems(state.listSubTab);
+  const toolbar = document.createElement("div");
+  toolbar.className = "list-toolbar";
+  toolbar.innerHTML = `
+    <div class="list-toolbar-group">
+      ${[["ALL", "All"], ["MOVIE", "Movies"], ["SERIES", "TV Shows"]].map(([k, lbl]) => `
+        <button class="chip ${state.listKindFilter === k ? "active" : ""}" data-lkind="${k}">${lbl}</button>
+      `).join("")}
+    </div>
+    <div class="list-toolbar-group">
+      <select id="list-sort-select" class="deck-pill">
+        ${SORT_OPTIONS.map((o) => `<option value="${o.id}" ${state.listSort === o.id ? "selected" : ""}>${o.label}</option>`).join("")}
+      </select>
+      ${rows.length ? `<button id="list-random-btn" class="chip surprise">Random</button>` : ""}
+    </div>
+  `;
+  toolbar.querySelectorAll("[data-lkind]").forEach((b) => b.addEventListener("click", () => {
+    state.listKindFilter = b.dataset.lkind;
+    renderMyList(container);
+  }));
+  toolbar.querySelector("#list-sort-select").addEventListener("change", (e) => {
+    state.listSort = e.target.value;
+    renderMyList(container);
+  });
+  toolbar.querySelector("#list-random-btn")?.addEventListener("click", () => {
+    openTitleDetail(rows[Math.floor(Math.random() * rows.length)].title);
+  });
+  container.appendChild(toolbar);
+
+  if (!rows.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
     empty.innerHTML = `<h3>Nothing here yet</h3><div>Add movies or TV shows to this list from any Details page.</div>`;
@@ -754,24 +1453,29 @@ function renderMyList(container) {
   }
   const grid = document.createElement("div");
   grid.className = "poster-grid";
-  for (const row of listItems) {
-    grid.appendChild(createPosterCard(row.title, { watched: row.status === "completed" }));
+  for (const row of rows) {
+    // Single Visual Indicator rule: hide redundant green check inside Completed tab!
+    const showWatched = state.listSubTab !== "completed" && isTitleWatched(row.title.refKey);
+    grid.appendChild(createPosterCard(row.title, { watched: showWatched }));
   }
   container.appendChild(grid);
 }
 
+// ============================================================================
+// Downloads Tab (Watched Indicators, Offline Title Pages, Bulk Delete)
+// ============================================================================
 function renderDownloads(container) {
   container.innerHTML = "";
   const dls = state.downloads;
   if (!dls.length) {
-    container.innerHTML = `<div class="empty-state"><h3>No Offline Downloads Yet</h3><div>Click <b>⬇ Save</b> on any movie or episode to watch completely offline.<br/>Right-click any saved cover (or click its trash icon) to delete an entire series in bulk.</div></div>`;
+    container.innerHTML = `<div class="empty-state"><h3>No Offline Downloads Yet</h3><div>Click <b>⬇ Download</b> on any movie or episode to watch completely offline.<br/>Right-click any saved cover to delete an entire series in bulk.</div></div>`;
     return;
   }
 
   const totalBytes = dls.filter((d) => d.state === "COMPLETE").reduce((sum, d) => sum + (d.progress?.total || 0), 0);
   const doneCount = dls.filter((d) => d.state === "COMPLETE").length;
   const header = document.createElement("div");
-  header.style.cssText = "padding: 14px 24px 0; font-size: 13px; color: var(--muted);";
+  header.style.cssText = "padding: 14px 24px 0; font-size: 12.5px; color: var(--muted);";
   header.textContent = `${doneCount} downloaded • ${fmtBytes(totalBytes) || "0 MB"} • Right-click any cover to delete a whole series`;
   container.appendChild(header);
 
@@ -787,13 +1491,18 @@ function renderDownloads(container) {
     const first = group[0];
     const ready = group.filter((d) => d.state === "COMPLETE").length;
     const active = group.filter((d) => d.state === "DOWNLOADING" || d.state === "QUEUED").length;
+    const watchedCnt = group.filter(isDownloadWatched).length;
+    const allWatched = ready > 0 && watchedCnt >= group.length && active === 0;
     const bytes = group.filter((d) => d.state === "COMPLETE").reduce((s, d) => s + (d.progress?.total || 0), 0);
-    const sub = active > 0
-      ? `${ready}/${group.length} Ready • Downloading…`
-      : first.kind === "MOVIE"
-        ? (fmtBytes(bytes) || "Ready offline")
-        : `${group.length} ${group.length === 1 ? "Episode" : "Episodes"} Saved${bytes ? ` • ${fmtBytes(bytes)}` : ""}`;
-    const cardTitle = {
+    const isSingleMovie = group.length === 1 && first.kind === "MOVIE";
+    const sub = isSingleMovie && active > 0 ? (first.message || "Downloading…")
+      : isSingleMovie && first.state === "FAILED" ? "Download failed"
+        : isSingleMovie ? (fmtBytes(bytes) || "Ready offline")
+          : active > 0 ? `${ready}/${group.length} Ready • Downloading…`
+            : !allWatched && watchedCnt > 0 ? `${group.length} Saved • ${watchedCnt}/${group.length} Watched`
+              : `${group.length} ${group.length === 1 ? "Set" : "Sets"} Saved${bytes ? ` • ${fmtBytes(bytes)}` : ""}`;
+    const cachedFull = state.vaultMeta[seriesId];
+    const cardTitle = cachedFull || {
       kind: first.kind || "SERIES",
       imdbId: seriesId,
       refKey: `${first.kind || "SERIES"}:${seriesId}`,
@@ -801,6 +1510,7 @@ function renderDownloads(container) {
       poster: first.poster,
     };
     grid.appendChild(createPosterCard(cardTitle, {
+      watched: allWatched,
       subtitleOverride: sub,
       onClick: () => openTitleDetail(cardTitle),
       onBulkDelete: () => confirmBulkDeleteSeries(seriesId, first.title, group),
@@ -831,131 +1541,324 @@ function confirmBulkDeleteSeries(seriesId, titleName, group) {
   });
 }
 
-function renderSearch(container) {
+// ============================================================================
+// Search & Unified Explore Hub (Matches Android Search Screen!)
+// ============================================================================
+async function loadSearchExplore(chip) {
+  if (state.searchExploreCache.has(chip)) return state.searchExploreCache.get(chip);
+  const yr = String(new Date().getFullYear());
+  let items = [];
+  if (chip === "For You" || chip === "Trending Now") {
+    const [m, s] = await Promise.all([fetchCatalog("MOVIE", "top").catch(() => []), fetchCatalog("SERIES", "top").catch(() => [])]);
+    items = [...m.slice(0, 18), ...s.slice(0, 18)];
+  } else if (chip === "New Releases") {
+    const [m, s] = await Promise.all([fetchCatalog("MOVIE", "year", yr).catch(() => []), fetchCatalog("SERIES", "year", yr).catch(() => [])]);
+    items = [...m.slice(0, 18), ...s.slice(0, 18)];
+  } else if (chip === "Top Rated") {
+    const [m, s] = await Promise.all([fetchCatalog("MOVIE", "imdbRating").catch(() => []), fetchCatalog("SERIES", "imdbRating").catch(() => [])]);
+    items = [...m.slice(0, 18), ...s.slice(0, 18)];
+  } else if (chip === "Movies") {
+    items = await fetchCatalog("MOVIE", "top").catch(() => []);
+  } else if (chip === "TV Shows") {
+    items = await fetchCatalog("SERIES", "top").catch(() => []);
+  } else if (chip === "Cartoons") {
+    const [s, m] = await Promise.all([fetchCatalog("SERIES", "top", "Animation").catch(() => []), fetchCatalog("MOVIE", "top", "Animation").catch(() => [])]);
+    items = [...s.slice(0, 20), ...m.slice(0, 14)];
+  } else {
+    const [m, s] = await Promise.all([fetchCatalog("MOVIE", "top", chip).catch(() => []), fetchCatalog("SERIES", "top", chip).catch(() => [])]);
+    items = [...m.slice(0, 18), ...s.slice(0, 18)];
+  }
+  state.searchExploreCache.set(chip, items);
+  return items;
+}
+
+async function renderSearch(container) {
   container.innerHTML = "";
   if (state.searching) {
-    container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Searching “${esc(state.searchQuery)}”…</div></div>`;
+    container.innerHTML = `<div class="shimmer-row" style="flex-wrap:wrap">${Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>`;
     return;
   }
+
   if (!state.searchQuery.trim()) {
-    container.innerHTML = `<div class="empty-state"><h3>Search Movies &amp; TV Shows</h3><div>Type in the search bar above (or press <b>Ctrl+K</b>) to search Cinemeta.</div></div>`;
+    // Unified Explore Hub!
+    const bar = document.createElement("div");
+    bar.className = "chip-bar";
+    for (const c of SEARCH_EXPLORE_CHIPS) {
+      const b = document.createElement("button");
+      b.className = `chip ${state.searchExploreChip === c ? "active" : ""}`;
+      b.textContent = c;
+      b.addEventListener("click", () => { state.searchExploreChip = c; renderSearch(container); });
+      bar.appendChild(b);
+    }
+    container.appendChild(bar);
+
+    const acc = activeSimkl();
+    const heading = document.createElement("div");
+    heading.style.cssText = "padding: 8px 24px 0; font-size: 18px; font-weight: 800;";
+    heading.textContent = state.searchExploreChip === "For You"
+      ? (acc ? `For You, @${acc.username}` : "Top Picks For You")
+      : state.searchExploreChip;
+    container.appendChild(heading);
+
+    const grid = document.createElement("div");
+    grid.className = "poster-grid";
+    grid.innerHTML = Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster" style="width:100%"></div>`).join("");
+    container.appendChild(grid);
+
+    const items = await loadSearchExplore(state.searchExploreChip);
+    if (state.tab !== "search" || state.searchQuery.trim() || state.detailStack.length > 0) return;
+    grid.innerHTML = "";
+    for (const item of visibleTitles(items)) grid.appendChild(createPosterCard(item, { watched: isTitleWatched(item.refKey) }));
     return;
   }
-  if (!state.searchResults.length) {
-    container.innerHTML = `<div class="empty-state"><h3>No Matches Found</h3><div>No movies or TV shows matched “${esc(state.searchQuery)}”.</div></div>`;
+
+  const bar = document.createElement("div");
+  bar.className = "chip-bar";
+  for (const [k, lbl] of [["ALL", "All"], ["MOVIE", "Movies"], ["SERIES", "TV Shows"]]) {
+    const b = document.createElement("button");
+    b.className = `chip ${state.searchKindFilter === k ? "active" : ""}`;
+    b.textContent = lbl;
+    b.addEventListener("click", () => { state.searchKindFilter = k; renderSearch(container); });
+    bar.appendChild(b);
+  }
+  container.appendChild(bar);
+
+  const filtered = visibleTitles(state.searchResults).filter((t) => state.searchKindFilter === "ALL" || t.kind === state.searchKindFilter);
+  if (!filtered.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.innerHTML = `<h3>No Matches Found</h3><div>No movies or TV shows matched “${esc(state.searchQuery)}”.</div>`;
+    container.appendChild(empty);
     return;
   }
   const grid = document.createElement("div");
   grid.className = "poster-grid";
-  for (const item of state.searchResults) {
-    grid.appendChild(createPosterCard(item, { watched: isTitleWatched(item.refKey) }));
-  }
+  for (const item of filtered) grid.appendChild(createPosterCard(item, { watched: isTitleWatched(item.refKey) }));
   container.appendChild(grid);
 }
 
+// ============================================================================
+// Account & Settings (Full Android Parity + Multi-Account SIMKL + Diagnostics)
+// ============================================================================
 function renderSettings(container) {
   const s = state.settings;
+  const acc = activeSimkl();
+  const dlDone = state.downloads.filter((d) => d.state === "COMPLETE");
+  const dlBytes = dlDone.reduce((sum, d) => sum + (d.progress?.total || 0), 0);
+
   container.innerHTML = `
     <div class="settings-wrap">
       <div class="card-panel">
-        <h3 class="panel-title">SIMKL Account &amp; Cloud Sync</h3>
+        <h3 class="panel-title">SIMKL Accounts &amp; Cloud Sync</h3>
         <div class="setting-row">
           <div>
-            <div class="setting-label">${state.simkl.token ? `Connected as ${esc(state.simkl.username || "SIMKL User")}` : "Guest Mode (Local Storage)"}</div>
-            <div class="setting-sub">Sync your watch history and My List automatically with SIMKL.</div>
+            <div class="setting-label">${acc ? `Active: @${esc(acc.username)}` : "Local Guest Mode"}</div>
+            <div class="setting-sub">2-way sync for My List, ratings, and watched history across devices.</div>
           </div>
-          <div style="display:flex;gap:8px">
-            ${state.simkl.token
-              ? `<button id="btn-simkl-disconnect" class="btn-danger btn-sm">Disconnect</button>`
-              : `<button id="btn-simkl-connect" class="btn-primary btn-sm">Connect SIMKL (PIN)</button>`}
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${acc ? `<button id="btn-simkl-sync" class="btn-ghost btn-sm">↻ Sync Now</button>` : ""}
+            <button id="btn-simkl-add" class="btn-primary btn-sm">+ Connect SIMKL</button>
           </div>
         </div>
+        ${state.simklAccounts.length ? `
+          <div class="modal-list">
+            ${state.simklAccounts.map((a) => `
+              <div class="diag-row">
+                <span><b>@${esc(a.username)}</b> ${a.id === acc?.id ? `<span style="color:var(--green);font-size:11px;margin-left:6px">ACTIVE</span>` : ""}</span>
+                <div style="display:flex;gap:6px">
+                  ${a.id !== acc?.id ? `<button class="btn-ghost btn-sm" data-set-acc="${esc(a.id)}">Use</button>` : `<button class="btn-ghost btn-sm" data-set-guest="1">Guest</button>`}
+                  <button class="btn-danger btn-sm" data-rem-acc="${esc(a.id)}">Remove</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
       </div>
 
       <div class="card-panel">
-        <h3 class="panel-title">Playback &amp; Desktop Controls</h3>
+        <h3 class="panel-title">Playback &amp; Subtitles</h3>
         <div class="setting-row">
-          <div>
-            <div class="setting-label">Preferred Quality</div>
-            <div class="setting-sub">Prioritizes healthy streams matching this resolution.</div>
-          </div>
-          <select id="set-quality" class="deck-pill">
-            ${["4K", "1080p", "720p", "480p"].map((q) => `<option value="${q}" ${s.preferredQuality === q ? "selected" : ""}>${q}</option>`).join("")}
-          </select>
+          <div><div class="setting-label">Preferred Quality</div><div class="setting-sub">Prioritizes streams matching this resolution.</div></div>
+          <div class="seg-group">${["720p", "1080p", "4K"].map((q) => `<button class="seg-btn ${s.preferredQuality === q ? "active" : ""}" data-qual="${q}">${q}</button>`).join("")}</div>
         </div>
         <div class="setting-row">
-          <div>
-            <div class="setting-label">Autoplay Next Episode</div>
-            <div class="setting-sub">Automatically skips covered 2-in-1 pairs so files never replay.</div>
-          </div>
+          <div><div class="setting-label">Default Playback Speed</div><div class="setting-sub">Applied automatically to every new video.</div></div>
+          <div class="seg-group">${[0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => `<button class="seg-btn ${Math.abs((s.defaultSpeed || 1) - sp) < 0.05 ? "active" : ""}" data-spd="${sp}">${sp}×</button>`).join("")}</div>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Subtitle Size</div><div class="setting-sub">Rendered via native libmpv subtitle engine.</div></div>
+          <div class="seg-group">${SUB_SIZES.map((sz) => `<button class="seg-btn ${Math.abs((s.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-subsz="${sz.scale}">${sz.label}</button>`).join("")}</div>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Black Fill Behind Subtitles</div><div class="setting-sub">Crisp dark box for high readability.</div></div>
+          <input id="set-subbg" type="checkbox" ${s.subBlackFill ? "checked" : ""} />
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Autoplay Next Episode</div><div class="setting-sub">8-second Up Next countdown at end of episode.</div></div>
           <input id="set-autoplay" type="checkbox" ${s.autoplay ? "checked" : ""} />
         </div>
         <div class="setting-row">
-          <div>
-            <div class="setting-label">Auto-Skip Verified Intros</div>
-            <div class="setting-sub">Uses IntroDB timestamps when available.</div>
-          </div>
+          <div><div class="setting-label">Auto-Skip Verified Intros</div><div class="setting-sub">Skips IntroDB segments automatically.</div></div>
           <input id="set-autoskip" type="checkbox" ${s.autoSkipIntro ? "checked" : ""} />
         </div>
         <div class="setting-row">
-          <div>
-            <div class="setting-label">Black Fill Behind Subtitles</div>
-            <div class="setting-sub">Adds a clean dark backdrop behind libmpv subtitle text.</div>
+          <div><div class="setting-label">Persistent Bottom Progress Bar</div><div class="setting-sub">Shows a slim crimson progress line in fullscreen when controls hide.</div></div>
+          <input id="set-persist-prog" type="checkbox" ${s.persistentProgress ? "checked" : ""} />
+        </div>
+      </div>
+
+      <div class="card-panel">
+        <h3 class="panel-title">Watch History &amp; Content Safety</h3>
+        <div class="setting-row">
+          <div><div class="setting-label">Mark Watched &amp; Sync Progress</div><div class="setting-sub">Record completed episodes locally and to SIMKL.</div></div>
+          <input id="set-report" type="checkbox" ${s.reportProgress ? "checked" : ""} />
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Completion Threshold (<span id="set-comp-val">${s.completionPct}%</span>)</div><div class="setting-sub">Percentage watched before marking a movie or set completed.</div></div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <input id="set-comp-slider" type="range" min="10" max="100" step="5" value="${s.completionPct}" style="width:120px;accent-color:var(--accent)" />
+            <div class="seg-group">${[50, 75, 80, 90, 95].map((p) => `<button class="seg-btn ${s.completionPct === p ? "active" : ""}" data-comp="${p}">${p}%</button>`).join("")}</div>
           </div>
-          <input id="set-subbg" type="checkbox" ${s.subBlackFill ? "checked" : ""} />
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Remember Playback Position</div><div class="setting-sub">Resume movies and sets where you left off.</div></div>
+          <input id="set-remember" type="checkbox" ${s.rememberPosition ? "checked" : ""} />
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Hide Mature Titles (R / TV-MA / 18+)</div><div class="setting-sub">Filters adult-rated titles from Home, Search, and Lists.</div></div>
+          <input id="set-hide-mature" type="checkbox" ${s.hideMature ? "checked" : ""} />
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Do Not Track Mature Titles</div><div class="setting-sub">Skip watch history and SIMKL sync for mature titles.</div></div>
+          <input id="set-dnt-mature" type="checkbox" ${s.doNotTrackMature ? "checked" : ""} />
         </div>
       </div>
 
       <div class="card-panel">
-        <h3 class="panel-title">Keyboard Shortcuts</h3>
-        <div class="setting-sub" style="line-height:1.7">
-          <b>Space / K</b> Play/Pause · <b>Left / Right (J / L)</b> Seek ±10s · <b>Up / Down</b> Volume · <b>M</b> Mute · <b>F</b> Fullscreen · <b>Esc</b> Minimize / Exit Fullscreen · <b>Ctrl+K</b> Search · <b>Ctrl+B</b> Expand Right Sidebar
+        <h3 class="panel-title">Offline Downloads &amp; Storage</h3>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">${dlDone.length} Offline ${dlDone.length === 1 ? "Video" : "Videos"} Saved</div>
+            <div class="setting-sub">${fmtBytes(dlBytes) || "0 MB"} stored in private offline vault.</div>
+          </div>
+          <button id="btn-open-dls" class="btn-ghost btn-sm">Manage Downloads</button>
         </div>
       </div>
 
       <div class="card-panel">
-        <h3 class="panel-title">App Updates</h3>
+        <h3 class="panel-title">Diagnostics &amp; App Updates</h3>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Service Health Diagnostics</div>
+            <div id="diag-status" class="setting-sub">Test Cinemeta, Ani.zip, Torrentio, OpenSubtitles, IntroDB, and SIMKL.</div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button id="btn-run-diag" class="btn-ghost btn-sm">Run Diagnostics</button>
+            <button id="btn-copy-diag" class="btn-ghost btn-sm hidden">Copy Log Dump</button>
+          </div>
+        </div>
+        <div id="diag-results" class="modal-list hidden"></div>
+        <div class="acc-drop-div"></div>
         <div class="setting-row">
           <div>
             <div class="setting-label">Nanami Movies Desktop v${esc(state.appVersion)}</div>
-            <div id="update-status-text" class="setting-sub">Powered by native libmpv + librqbit. SHA-256 verified updates.</div>
+            <div id="update-status-text" class="setting-sub">Native libmpv + librqbit engine. SHA-256 verified updates.</div>
           </div>
           <button id="btn-check-update" class="btn-ghost btn-sm">Check for Updates</button>
+        </div>
+        <div class="setting-sub" style="line-height:1.65;padding-top:4px">
+          <b>Shortcuts:</b> Space/K Play · J/L/Arrows Seek · Up/Down Volume · M Mute · F Fullscreen · N/P Next/Prev · S Sources · C Subs · [/] Speed · 0-9 Seek % · Alt+Left Back · Ctrl+K Search · Ctrl+B Sidebar
         </div>
       </div>
     </div>
   `;
 
-  container.querySelector("#set-quality").addEventListener("change", (e) => {
-    state.settings.preferredQuality = e.target.value;
-    saveStore("settings", state.settings);
+  container.querySelector("#btn-simkl-add").addEventListener("click", startSimklPinAuth);
+  container.querySelector("#btn-simkl-sync")?.addEventListener("click", () => syncSimklLibrary(true));
+  container.querySelectorAll("[data-set-acc]").forEach((b) => b.addEventListener("click", async () => {
+    state.activeSimklId = b.dataset.setAcc;
+    await saveStore("activeSimklId", state.activeSimklId);
+    updateRailUI();
+    renderSettings(container);
+    syncSimklLibrary(true);
+  }));
+  container.querySelector("[data-set-guest]")?.addEventListener("click", async () => {
+    state.activeSimklId = null;
+    await saveStore("activeSimklId", null);
+    updateRailUI();
+    renderSettings(container);
   });
-  container.querySelector("#set-autoplay").addEventListener("change", (e) => {
-    state.settings.autoplay = e.target.checked;
-    saveStore("settings", state.settings);
-  });
-  container.querySelector("#set-autoskip").addEventListener("change", (e) => {
-    state.settings.autoSkipIntro = e.target.checked;
-    saveStore("settings", state.settings);
-  });
+  container.querySelectorAll("[data-rem-acc]").forEach((b) => b.addEventListener("click", async () => {
+    const id = b.dataset.remAcc;
+    state.simklAccounts = state.simklAccounts.filter((a) => a.id !== id);
+    if (state.activeSimklId === id) state.activeSimklId = state.simklAccounts[0]?.id || null;
+    await saveStore("simklAccounts", state.simklAccounts);
+    await saveStore("activeSimklId", state.activeSimklId);
+    updateRailUI();
+    renderSettings(container);
+    toast("Removed SIMKL account.");
+  }));
+
+  container.querySelectorAll("[data-qual]").forEach((b) => b.addEventListener("click", () => {
+    state.settings.preferredQuality = b.dataset.qual; saveStore("settings", state.settings); renderSettings(container);
+  }));
+  container.querySelectorAll("[data-spd]").forEach((b) => b.addEventListener("click", () => {
+    state.settings.defaultSpeed = parseFloat(b.dataset.spd); saveStore("settings", state.settings); renderSettings(container);
+  }));
+  container.querySelectorAll("[data-subsz]").forEach((b) => b.addEventListener("click", () => {
+    state.settings.subScale = parseFloat(b.dataset.subsz); saveStore("settings", state.settings);
+    invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
+    renderSettings(container);
+  }));
   container.querySelector("#set-subbg").addEventListener("change", (e) => {
-    state.settings.subBlackFill = e.target.checked;
-    saveStore("settings", state.settings);
+    state.settings.subBlackFill = e.target.checked; saveStore("settings", state.settings);
     invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
   });
+  container.querySelector("#set-autoplay").addEventListener("change", (e) => { state.settings.autoplay = e.target.checked; saveStore("settings", state.settings); });
+  container.querySelector("#set-autoskip").addEventListener("change", (e) => { state.settings.autoSkipIntro = e.target.checked; saveStore("settings", state.settings); });
+  container.querySelector("#set-persist-prog").addEventListener("change", (e) => { state.settings.persistentProgress = e.target.checked; saveStore("settings", state.settings); });
+  container.querySelector("#set-report").addEventListener("change", (e) => { state.settings.reportProgress = e.target.checked; saveStore("settings", state.settings); });
+  container.querySelector("#set-remember").addEventListener("change", (e) => { state.settings.rememberPosition = e.target.checked; saveStore("settings", state.settings); });
+  container.querySelector("#set-hide-mature").addEventListener("change", (e) => { state.settings.hideMature = e.target.checked; saveStore("settings", state.settings); });
+  container.querySelector("#set-dnt-mature").addEventListener("change", (e) => { state.settings.doNotTrackMature = e.target.checked; saveStore("settings", state.settings); });
+  container.querySelector("#set-comp-slider").addEventListener("input", (e) => {
+    state.settings.completionPct = parseInt(e.target.value, 10);
+    container.querySelector("#set-comp-val").textContent = `${state.settings.completionPct}%`;
+    saveStore("settings", state.settings);
+  });
+  container.querySelectorAll("[data-comp]").forEach((b) => b.addEventListener("click", () => {
+    state.settings.completionPct = parseInt(b.dataset.comp, 10);
+    saveStore("settings", state.settings);
+    renderSettings(container);
+  }));
+  container.querySelector("#btn-open-dls").addEventListener("click", () => { state.tab = "downloads"; state.detailStack = []; renderCurrentView(); });
 
-  const connBtn = container.querySelector("#btn-simkl-connect");
-  if (connBtn) connBtn.addEventListener("click", startSimklPinAuth);
-  const discBtn = container.querySelector("#btn-simkl-disconnect");
-  if (discBtn) {
-    discBtn.addEventListener("click", async () => {
-      state.simkl = { token: null, username: null };
-      await saveStore("simkl", state.simkl);
-      updateRailUI();
-      renderSettings(container);
-      toast("Disconnected SIMKL account.");
-    });
-  }
+  let lastDiagText = "";
+  container.querySelector("#btn-run-diag").addEventListener("click", async () => {
+    const st = container.querySelector("#diag-status");
+    const listEl = container.querySelector("#diag-results");
+    const copyBtn = container.querySelector("#btn-copy-diag");
+    listEl.classList.remove("hidden");
+    listEl.innerHTML = `<div class="diag-row">Running service checks…</div>`;
+    const results = await runMovieDiagnostics((i, total, msg) => { st.textContent = `[${i}/${total}] ${msg}`; });
+    listEl.innerHTML = results.map((r) => `
+      <div class="diag-row">
+        <span>${esc(r.name)}</span>
+        <span style="color:${r.ok ? "var(--green)" : "#ff8086"};font-weight:700">${r.ok ? `OK (${r.ms}ms)` : esc(r.detail)}</span>
+      </div>
+    `).join("");
+    lastDiagText = [
+      `Nanami Movies Desktop v${state.appVersion} Diagnostics (${new Date().toISOString()})`,
+      `SIMKL: ${activeSimkl() ? "Connected (redacted)" : "Guest"}`,
+      `Offline Vault: ${dlDone.length} items (${fmtBytes(dlBytes) || "0 MB"})`,
+      ...results.map((r) => `- ${r.name}: ${r.ok ? `OK (${r.ms}ms)` : `FAIL (${r.detail})`}`),
+    ].join("\n");
+    copyBtn.classList.remove("hidden");
+  });
+  container.querySelector("#btn-copy-diag").addEventListener("click", () => {
+    if (!lastDiagText) return;
+    navigator.clipboard?.writeText(lastDiagText).then(() => toast("Copied diagnostic log dump!"));
+  });
 
   container.querySelector("#btn-check-update").addEventListener("click", async () => {
     const lbl = container.querySelector("#update-status-text");
@@ -966,7 +1869,7 @@ function renderSettings(container) {
         lbl.innerHTML = `Update available: <b>v${esc(res.latestVersion)}</b>!`;
         openModal({
           title: `Update to v${res.latestVersion}?`,
-          html: `<p style="margin:0;color:var(--muted);font-size:13.5px">Verified SHA-256 installer (${fmtBytes(res.exeSize)}). The app will update and relaunch cleanly.</p>`,
+          html: `<p style="margin:0;color:var(--muted);font-size:13.5px">Verified SHA-256 installer (${fmtBytes(res.exeSize)}).</p>`,
           actions: [
             { label: "Later", cls: "btn-ghost", onClick: closeModal },
             {
@@ -974,12 +1877,8 @@ function renderSettings(container) {
               cls: "btn-primary",
               onClick: async () => {
                 closeModal();
-                toast("Downloading & verifying installer…");
-                try {
-                  await invoke("install_app_update", { expectedSha256: res.sha256 });
-                } catch (err) {
-                  toast(`Update failed: ${err}`);
-                }
+                toast("Downloading & verifying update…");
+                await invoke("install_app_update", { expectedSha256: res.sha256 }).catch((e) => toast(`Update failed: ${e}`));
               },
             },
           ],
@@ -1001,7 +1900,7 @@ async function startSimklPinAuth() {
       title: "Connect SIMKL Account",
       html: `
         <p style="margin:0;color:var(--muted);font-size:13.5px">Open <b>${esc(pin.verification_url)}</b> and enter this code:</p>
-        <div style="font-size:28px;font-weight:900;letter-spacing:4px;text-align:center;padding:14px;background:#181a24;border-radius:10px;border:1px solid var(--accent)">${esc(pin.user_code)}</div>
+        <div style="font-size:28px;font-weight:900;letter-spacing:4px;text-align:center;padding:14px;background:#181822;border-radius:8px;border:1px solid var(--accent)">${esc(pin.user_code)}</div>
         <div id="simkl-pin-status" style="font-size:12px;color:var(--muted);text-align:center">Waiting for authorization…</div>
       `,
       actions: [
@@ -1018,12 +1917,18 @@ async function startSimklPinAuth() {
       const poll = await simklPollPin(pin.user_code).catch(() => null);
       if (poll && poll.result === "OK" && poll.access_token) {
         const prof = await simklProfile(poll.access_token).catch(() => null);
-        state.simkl = { token: poll.access_token, username: prof?.user?.name || "SIMKL" };
-        await saveStore("simkl", state.simkl);
+        const username = prof?.user?.name || "SIMKL";
+        const id = String(prof?.account?.id || username);
+        const entry = { id, token: poll.access_token, username };
+        state.simklAccounts = [...state.simklAccounts.filter((a) => a.id !== id), entry];
+        state.activeSimklId = id;
+        await saveStore("simklAccounts", state.simklAccounts);
+        await saveStore("activeSimklId", id);
         closeModal();
         updateRailUI();
+        toast(`Connected to SIMKL as @${username}!`);
+        await syncSimklLibrary(false);
         renderCurrentView();
-        toast(`Connected to SIMKL as ${state.simkl.username}!`);
         return;
       }
     }
@@ -1036,35 +1941,42 @@ async function startSimklPinAuth() {
 // Library & Downloads Helpers
 // ============================================================================
 function toggleSaveTitle(title, status = "plantowatch") {
+  if (state.settings.doNotTrackMature && isMatureTitle(title)) return;
+  const acc = activeSimkl();
   if (state.saved[title.refKey]) {
     delete state.saved[title.refKey];
     toast(`Removed ${title.title} from My List`);
+    if (acc) simklRemoveFromList(acc.token, title.imdbId, title.kind === "SERIES").catch(() => {});
   } else {
     state.saved[title.refKey] = { title, status, updatedAt: Date.now() };
     toast(`Added ${title.title} to My List`);
-    if (state.simkl.token) simklAddWatchlist(state.simkl.token, title.imdbId, title.kind === "SERIES", status).catch(() => {});
+    if (acc) simklAddWatchlist(acc.token, title.imdbId, title.kind === "SERIES", status).catch(() => {});
   }
   saveStore("saved", state.saved);
 }
 
 function openStatusPickerModal(title, onDone) {
   const cur = state.saved[title.refKey]?.status || null;
+  const statusChoices = LIST_TABS.filter((t) => t.id !== "downloads");
   openModal({
     title: `My List · ${title.title}`,
-    html: `<div class="modal-list">${LIST_TABS.map((t) => `
+    html: `<div class="modal-list">${statusChoices.map((t) => `
       <button class="modal-option ${cur === t.id ? "selected" : ""}" data-status="${t.id}">
         <span>${t.label}</span><span>${cur === t.id ? "✓" : ""}</span>
       </button>`).join("")}
-      ${cur ? `<button class="modal-option" data-status="__remove__" style="color:#ff6b72"><span>Remove from My List</span><span>✕</span></button>` : ""}
+      ${cur ? `<button class="modal-option" data-status="__remove__" style="color:#ff8086"><span>Remove from My List</span><span>✕</span></button>` : ""}
     </div>`,
     onMount(root) {
       root.querySelectorAll(".modal-option").forEach((btn) => {
         btn.addEventListener("click", () => {
           const st = btn.dataset.status;
-          if (st === "__remove__") delete state.saved[title.refKey];
-          else {
+          const acc = activeSimkl();
+          if (st === "__remove__") {
+            delete state.saved[title.refKey];
+            if (acc) simklRemoveFromList(acc.token, title.imdbId, title.kind === "SERIES").catch(() => {});
+          } else {
             state.saved[title.refKey] = { title, status: st, updatedAt: Date.now() };
-            if (state.simkl.token) simklAddWatchlist(state.simkl.token, title.imdbId, title.kind === "SERIES", st).catch(() => {});
+            if (acc) simklAddWatchlist(acc.token, title.imdbId, title.kind === "SERIES", st).catch(() => {});
           }
           saveStore("saved", state.saved);
           closeModal();
@@ -1076,30 +1988,29 @@ function openStatusPickerModal(title, onDone) {
 }
 
 async function toggleEpisodeWatched(title, ep, watched) {
+  if (state.settings.doNotTrackMature && isMatureTitle(title)) return;
   const pk = progressKey(title.refKey, ep.season, ep.episode);
+  const acc = activeSimkl();
   if (watched) {
     state.progress[pk] = {
-      refKey: title.refKey,
-      kind: title.kind,
-      imdbId: title.imdbId,
-      season: ep.season,
-      episode: ep.episode,
-      position: 1,
-      duration: 1,
-      completed: true,
-      updatedAt: Date.now(),
-      title: title.title,
-      poster: title.poster,
+      refKey: title.refKey, kind: title.kind, imdbId: title.imdbId,
+      season: ep.season, episode: ep.episode,
+      position: 1, duration: 1, completed: true, updatedAt: Date.now(),
+      title: title.title, poster: title.poster, backdrop: title.backdrop, genres: title.genres || [],
+      mature: isMatureTitle(title),
     };
-    if (state.simkl.token) simklMarkWatched(state.simkl.token, title.imdbId, true, ep.season, ep.episode).catch(() => {});
+    if (acc) simklMarkWatched(acc.token, title.imdbId, true, ep.season, ep.episode).catch(() => {});
   } else {
     delete state.progress[pk];
+    if (acc) simklRemoveWatched(acc.token, title.imdbId, true, ep.season, ep.episode).catch(() => {});
   }
   await saveStore("progress", state.progress);
 }
 
 async function queueEpisodeDownload(title, ep, silent = false) {
   try {
+    state.vaultMeta[title.imdbId] = title;
+    saveStore("vaultMeta", state.vaultMeta);
     const sources = await findSources(title, ep, state.settings.preferredQuality);
     if (!sources.length) { if (!silent) toast("No downloadable sources found."); return; }
     const best = sources[0];
@@ -1136,7 +2047,10 @@ async function queueEpisodeDownload(title, ep, silent = false) {
       fileIdx: best.fileIdx ?? null,
       filenameHint: best.behaviorHints?.filename || null,
     });
-    if (!silent) toast(`Downloading ${ep ? `S${ep.season}:E${ep.episode}` : title.title}`);
+    if (!silent) {
+      const setNum = ep ? getSetNumberForAnchor(title.imdbId, ep.season, ep.episode, seasonEps) : null;
+      toast(`Downloading ${ep ? (setNum != null ? `Set ${setNum}` : `S${ep.season}:E${ep.episode}`) : title.title}`);
+    }
     refreshDownloads();
   } catch (e) {
     if (!silent) toast(`Download failed: ${e}`);
@@ -1144,46 +2058,77 @@ async function queueEpisodeDownload(title, ep, silent = false) {
 }
 
 // ============================================================================
-// Playback Engine (Native libmpv + librqbit + 2-in-1 Live Switching)
+// Playback Engine (Native libmpv + librqbit + Auto-Fallback + Source Memory + 4s Advisory)
 // ============================================================================
+function pickPreferredSourceIndex(title, sources) {
+  const mem = state.sourceMemory[title.imdbId];
+  if (!mem || !sources.length) return 0;
+  if (mem.infoHash) {
+    const byPack = sources.findIndex((s) => s.infoHash && s.infoHash.toLowerCase() === mem.infoHash);
+    if (byPack >= 0) return byPack;
+  }
+  if (mem.quality) {
+    const byQ = sources.findIndex((s) => streamQuality(s) === mem.quality);
+    if (byQ >= 0) return byQ;
+  }
+  return 0;
+}
+
+function showOpeningAdvisory(title) {
+  const p = state.player;
+  if (p.advisoryTimer) clearTimeout(p.advisoryTimer);
+  const adv = deriveMovieAdvisory(title);
+  const strip = $("watch-advisory-strip");
+  strip.innerHTML = `<span class="advisory-badge ${adv.level === "mature" ? "mature" : ""}">RATED ${esc(adv.badge)}</span><span>${esc(adv.summary)}</span>`;
+  strip.classList.remove("hidden");
+  syncMpvRect(true);
+  p.advisoryTimer = setTimeout(() => {
+    strip.classList.add("hidden");
+    syncMpvRect(true);
+  }, 4200);
+}
+
 async function startPlayback(title, episode = null) {
   const p = state.player;
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
+  if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
+  $("watch-advisory-strip").classList.add("hidden");
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
 
-  // Hydrate full series details if missing episodes
   if (title.kind === "SERIES" && (!title.episodes || !title.episodes.length)) {
-    title = await fetchDetails(title.kind, title.imdbId).catch(() => title);
+    title = await fetchDetails(title.kind, title.imdbId).catch(() => state.vaultMeta[title.imdbId] || title);
   }
 
   p.active = true;
   p.minimized = false;
   p.title = title;
   p.episode = episode;
+  p.drawerSeason = episode?.season ?? null;
   p.sources = [];
   p.selectedSource = null;
   p.sourceIdx = 0;
+  p.attemptedIndices = new Set();
   p.torrentId = null;
   p.coverage = null;
   p.segments = [];
   p.extSubs = [];
-  p.dismissedPartPrompt = false;
+  p.activeExtSubUrl = null;
   p.errorText = null;
   p.loadingText = "Finding fastest video source…";
   p.loadingSub = "";
-  p.lastSavedPartIdx = -1;
-  p.mpv = { ...p.mpv, ready: false, position: 0, duration: 0, buffered: 0, eof: false, paused: false };
+  p.prebufferPct = 0;
+  p.mpv = { ...p.mpv, ready: false, position: 0, duration: 0, buffered: 0, eof: false, paused: false, speed: state.settings.defaultSpeed || 1.0 };
+  $("btn-player-speed").textContent = `${p.mpv.speed}×`;
+  $("btn-player-fit").textContent = (state.settings.videoFit || "fit")[0].toUpperCase() + (state.settings.videoFit || "fit").slice(1);
 
   updateWatchOverlayUI();
   renderWatchDrawer();
 
-  // Check offline vault first!
   const dlKey = episode ? `${title.imdbId}_s${episode.season}_e${episode.episode}` : `${title.imdbId}_movie`;
   const offline = await invoke("vault_get_completed", {
-    key: dlKey,
-    seriesId: title.imdbId,
+    key: dlKey, seriesId: title.imdbId,
     season: episode ? episode.season : null,
     episode: episode ? episode.episode : null,
   }).catch(() => null);
@@ -1199,8 +2144,10 @@ async function startPlayback(title, episode = null) {
         p.coverage = getCachedCoverageForAnchor(title.imdbId, episode.season, episode.episode);
       }
     }
+    $("btn-player-sources").textContent = "Downloaded";
     p.loadingText = "Opening saved offline file…";
     updateWatchOverlayUI();
+    renderWatchDrawer();
     await loadIntoMpv(offline.filePath);
     return;
   }
@@ -1227,22 +2174,32 @@ async function startPlayback(title, episode = null) {
       updateWatchOverlayUI();
       return;
     }
-    await openSourceAtIndex(0);
+    const startIdx = pickPreferredSourceIndex(title, sources);
+    await openSourceAtIndex(startIdx);
   } catch (e) {
     p.errorText = e.message || "Could not reach video sources.";
     updateWatchOverlayUI();
   }
 }
 
-async function openSourceAtIndex(idx) {
+async function openSourceAtIndex(idx, userPicked = false) {
   const p = state.player;
   const src = p.sources[idx];
   if (!src) return;
   p.sourceIdx = idx;
   p.selectedSource = src;
+  p.attemptedIndices.add(idx);
   p.errorText = null;
-  p.dismissedPartPrompt = false;
+  p.prebufferPct = 5;
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
+
+  if (userPicked && p.title) {
+    state.sourceMemory[p.title.imdbId] = {
+      infoHash: src.infoHash ? src.infoHash.toLowerCase() : null,
+      quality: streamQuality(src) || null,
+    };
+    saveStore("sourceMemory", state.sourceMemory);
+  }
 
   const seasonEps = p.episode ? (p.title.episodes || []).filter((e) => e.season === p.episode.season) : [];
   let cov = p.episode ? detectMultiEpisodeCoverage(src, p.episode, seasonEps) : null;
@@ -1270,7 +2227,7 @@ async function openSourceAtIndex(idx) {
     } else {
       const magnet = streamMagnet(src);
       if (!magnet) throw new Error("Invalid torrent source.");
-      p.loadingText = "Resolving peers & metadata…";
+      p.loadingText = "Connecting to video stream…";
       p.loadingSub = `Source ${idx + 1} of ${p.sources.length}`;
       updateWatchOverlayUI();
       const info = await invoke("torrent_start_stream", {
@@ -1282,20 +2239,34 @@ async function openSourceAtIndex(idx) {
       });
       if (p.selectedSource !== src || !p.active) return;
       p.torrentId = info.torrentId;
-      p.loadingText = "Buffering stream in libmpv…";
+      p.loadingText = "Buffering stream…";
       p.loadingSub = info.fileName;
       updateWatchOverlayUI();
       p.statsInterval = setInterval(async () => {
         if (!p.active || p.torrentId == null) return;
         const st = await invoke("torrent_stream_stats", { torrentId: p.torrentId }).catch(() => null);
         if (st && !p.mpv.ready) {
+          p.prebufferPct = Math.min(99, Math.round(st.percent || 0));
           p.loadingSub = `${st.percent.toFixed(1)}% • ${st.downloadSpeedMbps.toFixed(1)} Mbps • ${st.peers} peers`;
           $("video-status-sub").textContent = p.loadingSub;
+          $("video-prebuffer-wrap").classList.remove("hidden");
+          $("video-prebuffer-fill").style.width = `${p.prebufferPct}%`;
         }
       }, 1000);
       await loadIntoMpv(info.streamUrl);
     }
   } catch (e) {
+    // Auto-fallback up to 4 sources!
+    if (p.attemptedIndices.size < 4) {
+      const nextIdx = p.sources.findIndex((_, i) => !p.attemptedIndices.has(i));
+      if (nextIdx >= 0) {
+        p.loadingText = "Trying next source…";
+        p.loadingSub = "";
+        updateWatchOverlayUI();
+        setTimeout(() => { if (p.active) openSourceAtIndex(nextIdx); }, 650);
+        return;
+      }
+    }
     p.errorText = String(e);
     updateWatchOverlayUI();
   }
@@ -1304,8 +2275,8 @@ async function openSourceAtIndex(idx) {
 async function loadIntoMpv(urlOrPath) {
   const p = state.player;
   const resumeSec = getResumeSeconds(p.title.refKey, p.episode);
-
   await invoke("mpv_load", { url: urlOrPath, startSeconds: resumeSec });
+  await invoke("mpv_set_speed", { speed: state.settings.defaultSpeed || 1.0 }).catch(() => {});
   await invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
   await invoke("mpv_set_video_fit", { mode: state.settings.videoFit }).catch(() => {});
   await syncMpvRect(true);
@@ -1315,6 +2286,8 @@ async function closePlayer() {
   const p = state.player;
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
+  if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
+  if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
   p.active = false;
   p.minimized = false;
   if (p.fullscreen) {
@@ -1336,12 +2309,35 @@ function minimizePlayer(mini) {
   requestAnimationFrame(() => syncMpvRect(true));
 }
 
+function pulseFullscreenDeck() {
+  const p = state.player;
+  const overlay = $("watch-overlay");
+  overlay.classList.remove("deck-autohidden");
+  $("fullscreen-thin-progress").classList.add("hidden");
+  if (p.fsHideTimer) clearTimeout(p.fsHideTimer);
+  if (p.fullscreen && !p.mpv.paused) {
+    p.fsHideTimer = setTimeout(() => {
+      if (state.player.fullscreen && !state.player.mpv.paused) {
+        overlay.classList.add("deck-autohidden");
+        if (state.settings.persistentProgress) $("fullscreen-thin-progress").classList.remove("hidden");
+        syncMpvRect(true);
+      }
+    }, 3500);
+  }
+  syncMpvRect(true);
+}
+
 async function toggleFullscreen(force) {
   const p = state.player;
   const next = typeof force === "boolean" ? force : !p.fullscreen;
   p.fullscreen = next;
   await invoke("window_set_fullscreen", { fullscreen: next }).catch(() => {});
   updateWatchOverlayUI();
+  if (next) pulseFullscreenDeck();
+  else {
+    $("watch-overlay").classList.remove("deck-autohidden");
+    $("fullscreen-thin-progress").classList.add("hidden");
+  }
   setTimeout(() => syncMpvRect(true), 80);
 }
 
@@ -1361,29 +2357,28 @@ function handleMpvStateUpdate(snap) {
     p.loadingText = "";
     p.errorText = null;
     updateWatchOverlayUI();
+    showOpeningAdvisory(p.title);
     syncMpvRect(true);
   }
 
-  // Update seekbar & timestamps
   $("time-current").textContent = fmtTime(snap.position);
-  $("time-duration").textContent = fmtTime(snap.duration);
+  $("time-duration").textContent = p.showRemaining && snap.duration > 0
+    ? `-${fmtTime(Math.max(0, snap.duration - snap.position))}`
+    : fmtTime(snap.duration);
   const pct = snap.duration > 0 ? Math.min(100, (snap.position / snap.duration) * 100) : 0;
   const bufPct = snap.duration > 0 ? Math.min(100, (snap.buffered / snap.duration) * 100) : 0;
   $("seekbar-progress").style.width = `${pct}%`;
   $("seekbar-buffered").style.width = `${bufPct}%`;
   $("seekbar-thumb").style.left = `${pct}%`;
   $("mini-progress-bar").style.width = `${pct}%`;
+  $("fullscreen-thin-fill").style.width = `${pct}%`;
 
-  const playSvg = snap.paused
-    ? `<path d="M8 5v14l11-7z"/>`
-    : `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
+  const playSvg = snap.paused ? `<path d="M8 5v14l11-7z"/>` : `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
   $("ic-play-pause").innerHTML = playSvg;
   $("mini-play-icon").innerHTML = playSvg;
 
-  // Contextual banners: Up Next / Skip Intro (zero mid-video part timing!)
   updateContextBanner();
 
-  // Auto-skip intro if enabled
   if (state.settings.autoSkipIntro && !snap.paused && p.segments.length) {
     const intro = p.segments.find((s) => s.type === "intro" && snap.position >= s.start && snap.position < s.end - 1);
     if (intro && !intro._skipped) {
@@ -1392,12 +2387,10 @@ function handleMpvStateUpdate(snap) {
     }
   }
 
-  // Save watch progress & per-part SIMKL completion
   if (snap.ready && snap.duration > 5 && snap.position > 1) {
     recordPlaybackProgress(snap.position, snap.duration);
   }
 
-  // Autoplay next episode at EOF (skipping covered 2-in-1 pairs & jumping cleanly across standalone specials!)
   if (snap.eof && state.settings.autoplay && p.nextCountdown == null) {
     const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
     const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
@@ -1421,70 +2414,60 @@ function handleMpvStateUpdate(snap) {
 
 let lastProgressPersistAt = 0;
 function recordPlaybackProgress(posSec, durSec) {
-  const now = Date.now();
   const p = state.player;
+  if (state.settings.doNotTrackMature && isMatureTitle(p.title)) return;
+  if (!state.settings.reportProgress && !state.settings.rememberPosition) return;
+  const now = Date.now();
   const completed = posSec >= durSec * (state.settings.completionPct / 100);
   if (!completed && now - lastProgressPersistAt < 4000) return;
   lastProgressPersistAt = now;
 
+  const acc = activeSimkl();
   const pk = progressKey(p.title.refKey, p.episode?.season, p.episode?.episode);
   const coveredList = p.coverage && p.coverage.isRemapped && p.episode ? p.coverage.episodes : [];
+  const metaExtra = {
+    title: p.title.title,
+    poster: p.title.poster,
+    backdrop: p.title.backdrop,
+    genres: p.title.genres || [],
+    mature: isMatureTitle(p.title),
+  };
 
   if (!coveredList.length) {
     const prev = state.progress[pk];
     const wasCompleted = !!prev?.completed;
     state.progress[pk] = {
-      refKey: p.title.refKey,
-      kind: p.title.kind,
-      imdbId: p.title.imdbId,
-      season: p.episode?.season ?? null,
-      episode: p.episode?.episode ?? null,
-      position: posSec,
-      duration: durSec,
-      completed: wasCompleted || completed,
-      updatedAt: now,
-      title: p.title.title,
-      poster: p.title.poster,
+      refKey: p.title.refKey, kind: p.title.kind, imdbId: p.title.imdbId,
+      season: p.episode?.season ?? null, episode: p.episode?.episode ?? null,
+      position: posSec, duration: durSec,
+      completed: state.settings.reportProgress ? (wasCompleted || completed) : wasCompleted,
+      updatedAt: now, ...metaExtra,
     };
-    if (completed && !wasCompleted && state.simkl.token) {
-      simklMarkWatched(state.simkl.token, p.title.imdbId, p.title.kind === "SERIES", p.episode?.season, p.episode?.episode).catch(() => {});
+    if (state.settings.reportProgress && completed && !wasCompleted && acc) {
+      simklMarkWatched(acc.token, p.title.imdbId, p.title.kind === "SERIES", p.episode?.season, p.episode?.episode).catch(() => {});
     }
   } else if (!completed) {
-    // Store remapped set resume in dedicated slot key so it NEVER collides with Cinemeta episode watched status!
-    const sk = slotResumeKey(p.title.refKey, p.episode.season, p.episode.episode);
-    state.progress[sk] = {
-      refKey: p.title.refKey,
-      kind: p.title.kind,
-      imdbId: p.title.imdbId,
-      season: p.episode.season,
-      episode: p.episode.episode,
-      position: posSec,
-      duration: durSec,
-      completed: false,
-      updatedAt: now,
-      title: p.title.title,
-      poster: p.title.poster,
-    };
-    if (state.progress[pk] && !state.progress[pk].completed) delete state.progress[pk];
+    if (state.settings.rememberPosition) {
+      const sk = slotResumeKey(p.title.refKey, p.episode.season, p.episode.episode);
+      state.progress[sk] = {
+        refKey: p.title.refKey, kind: p.title.kind, imdbId: p.title.imdbId,
+        season: p.episode.season, episode: p.episode.episode,
+        position: posSec, duration: durSec, completed: false, updatedAt: now, ...metaExtra,
+      };
+      if (state.progress[pk] && !state.progress[pk].completed) delete state.progress[pk];
+    }
   } else {
-    // Mark ALL real Cinemeta episodes inside this set watched ONLY on full completion (~90%)!
-    for (const epNum of coveredList) {
-      const k2 = progressKey(p.title.refKey, p.episode.season, epNum);
-      if (!state.progress[k2]?.completed) {
-        state.progress[k2] = {
-          refKey: p.title.refKey,
-          kind: p.title.kind,
-          imdbId: p.title.imdbId,
-          season: p.episode.season,
-          episode: epNum,
-          position: 1,
-          duration: 1,
-          completed: true,
-          updatedAt: now,
-          title: p.title.title,
-          poster: p.title.poster,
-        };
-        if (state.simkl.token) simklMarkWatched(state.simkl.token, p.title.imdbId, true, p.episode.season, epNum).catch(() => {});
+    if (state.settings.reportProgress) {
+      for (const epNum of coveredList) {
+        const k2 = progressKey(p.title.refKey, p.episode.season, epNum);
+        if (!state.progress[k2]?.completed) {
+          state.progress[k2] = {
+            refKey: p.title.refKey, kind: p.title.kind, imdbId: p.title.imdbId,
+            season: p.episode.season, episode: epNum,
+            position: 1, duration: 1, completed: true, updatedAt: now, ...metaExtra,
+          };
+          if (acc) simklMarkWatched(acc.token, p.title.imdbId, true, p.episode.season, epNum).catch(() => {});
+        }
       }
     }
     delete state.progress[slotResumeKey(p.title.refKey, p.episode.season, p.episode.episode)];
@@ -1495,17 +2478,12 @@ function recordPlaybackProgress(posSec, durSec) {
 
 function updateWatchOverlayUI() {
   const p = state.player;
-  const overlay = $("watch-overlay");
-  const mini = $("miniplayer");
-  const shell = $("app");
-  const rail = $("right-rail");
-
-  overlay.classList.toggle("hidden", !p.active || p.minimized);
-  overlay.classList.toggle("fullscreen-mode", p.fullscreen);
-  rail.classList.toggle("hidden", p.active && p.fullscreen && !p.minimized);
+  $("watch-overlay").classList.toggle("hidden", !p.active || p.minimized);
+  $("watch-overlay").classList.toggle("fullscreen-mode", p.fullscreen);
+  $("left-rail").classList.toggle("hidden", p.active && p.fullscreen && !p.minimized);
   $("topbar").classList.toggle("hidden", p.active && !p.minimized);
-  mini.classList.toggle("hidden", !p.active || !p.minimized);
-  shell.classList.toggle("has-miniplayer", p.active && p.minimized);
+  $("miniplayer").classList.toggle("hidden", !p.active || !p.minimized);
+  $("app").classList.toggle("has-miniplayer", p.active && p.minimized);
   $("watch-drawer").classList.toggle("collapsed", !p.drawerOpen || p.fullscreen);
 
   const statusLayer = $("video-status-layer");
@@ -1515,6 +2493,7 @@ function updateWatchOverlayUI() {
     $("video-status-text").textContent = p.errorText || p.loadingText || "Buffering…";
     $("video-status-sub").textContent = p.errorText ? "Try another source or retry." : (p.loadingSub || "");
     statusLayer.querySelector(".spinner").classList.toggle("hidden", !!p.errorText);
+    $("video-prebuffer-wrap").classList.toggle("hidden", !!p.errorText || p.prebufferPct <= 0);
     $("video-error-actions").classList.toggle("hidden", !p.errorText);
   }
 
@@ -1526,7 +2505,7 @@ function updateWatchOverlayUI() {
   $("btn-player-prev").classList.toggle("hidden", !prevEp);
 
   updateWatchTitlesAndParts();
-  requestAnimationFrame(() => syncMpvRect());
+  requestAnimationFrame(() => syncMpvRect(true));
 }
 
 function updateWatchTitlesAndParts() {
@@ -1563,9 +2542,7 @@ function updateContextBanner() {
     const nextSet = getSetNumberForAnchor(p.title.imdbId, nextEp.season, nextEp.episode, seasonEps);
     const nextText = nextCov && nextCov.isRemapped
       ? formatCoverageTitle(nextCov, nextSet)
-      : nextSet != null
-        ? `Set ${nextSet} · ${nextEp.title}`
-        : `S${nextEp.season}:E${nextEp.episode} · ${nextEp.title}`;
+      : nextSet != null ? `Set ${nextSet} · ${nextEp.title}` : `S${nextEp.season}:E${nextEp.episode} · ${nextEp.title}`;
     banner.classList.remove("hidden");
     banner.innerHTML = `
       <div><b>Next: ${esc(nextText)}</b> starting in ${p.nextCountdown}s</div>
@@ -1589,7 +2566,6 @@ function updateContextBanner() {
     banner.querySelector("#ctx-skip-seg").addEventListener("click", () => invoke("mpv_seek", { seconds: activeSeg.end }).catch(() => {}));
     return;
   }
-
   banner.classList.add("hidden");
 }
 
@@ -1599,12 +2575,10 @@ function renderSeekbarSegments() {
   host.innerHTML = "";
   if (!p.mpv.duration || !p.segments.length) return;
   for (const s of p.segments) {
-    const left = (s.start / p.mpv.duration) * 100;
-    const width = Math.max(0.5, ((s.end - s.start) / p.mpv.duration) * 100);
     const d = document.createElement("div");
     d.className = "seekbar-seg-mark";
-    d.style.left = `${left}%`;
-    d.style.width = `${width}%`;
+    d.style.left = `${(s.start / p.mpv.duration) * 100}%`;
+    d.style.width = `${Math.max(0.5, ((s.end - s.start) / p.mpv.duration) * 100)}%`;
     host.appendChild(d);
   }
 }
@@ -1615,22 +2589,54 @@ function renderWatchDrawer() {
   if (!p.title) { host.innerHTML = ""; return; }
   host.innerHTML = "";
 
+  const isSaved = !!state.saved[p.title.refKey];
+  const metaLine = [
+    p.title.rating ? `★ ${p.title.rating.toFixed(1)}` : null,
+    p.title.year,
+    p.title.runtime,
+    p.title.certification,
+  ].filter(Boolean).join(" · ");
+
   const header = document.createElement("div");
   header.innerHTML = `
-    <div style="font-size:15px;font-weight:800;margin-bottom:4px">${esc(p.title.title)}</div>
+    <div style="font-size:15.5px;font-weight:800;margin-bottom:4px">${esc(p.title.title)}</div>
+    ${metaLine ? `<div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">${esc(metaLine)}</div>` : ""}
+    <div style="display:flex;gap:6px;margin-bottom:8px">
+      <button id="drawer-mylist-btn" class="btn-ghost btn-sm" style="flex:1">${isSaved ? "✓ My List" : "+ My List"}</button>
+      <button id="drawer-details-btn" class="btn-ghost btn-sm" style="flex:1">Details</button>
+    </div>
     <div style="font-size:12px;color:var(--muted);line-height:1.45">${esc(p.title.overview || "")}</div>
   `;
+  header.querySelector("#drawer-mylist-btn").addEventListener("click", () => { toggleSaveTitle(p.title); renderWatchDrawer(); });
+  header.querySelector("#drawer-details-btn").addEventListener("click", () => { minimizePlayer(true); openTitleDetail(p.title); });
   host.appendChild(header);
 
-  if (p.title.kind === "SERIES" && p.title.episodes.length) {
-    const season = p.episode?.season ?? 1;
+  if (p.title.kind === "SERIES" && p.title.episodes?.length) {
+    const allSeasons = [...new Set(p.title.episodes.filter((e) => e.available).map((e) => e.season))].sort((a, b) => a - b);
+    const season = p.drawerSeason ?? p.episode?.season ?? allSeasons.find((s) => s > 0) ?? allSeasons[0] ?? 1;
+    p.drawerSeason = season;
+
+    if (allSeasons.length > 1) {
+      const sp = document.createElement("div");
+      sp.style.cssText = "display:flex;gap:6px;overflow-x:auto;padding-bottom:4px";
+      for (const s of allSeasons) {
+        const b = document.createElement("button");
+        b.className = `chip ${s === season ? "active" : ""}`;
+        b.style.padding = "4px 10px";
+        b.textContent = s === 0 ? "Specials" : `S${s}`;
+        b.addEventListener("click", () => { p.drawerSeason = s; renderWatchDrawer(); });
+        sp.appendChild(b);
+      }
+      host.appendChild(sp);
+    }
+
     const eps = p.title.episodes.filter((e) => e.season === season && e.available);
     const cached = getCachedSeasonCoverages(p.title.imdbId, season) || new Map();
     const groups = buildEpisodeCardGroups(eps, cached);
-
     const inSetSeason = groups.some((g) => g.isCombined);
+
     const heading = document.createElement("div");
-    heading.style.cssText = "font-size:13px;font-weight:800;color:var(--accent);margin-top:6px";
+    heading.style.cssText = "font-size:13px;font-weight:800;color:var(--accent);margin-top:4px";
     heading.textContent = `Season ${season} (${groups.length} ${inSetSeason ? "Sets" : "Episodes"})`;
     host.appendChild(heading);
 
@@ -1679,16 +2685,14 @@ function renderWatchDrawer() {
           </div>
         `;
       }
-      row.addEventListener("click", () => {
-        if (!isNow) startPlayback(p.title, group.playEpisode);
-      });
+      row.addEventListener("click", () => { if (!isNow) startPlayback(p.title, group.playEpisode); });
       host.appendChild(row);
     });
   }
 }
 
 // ============================================================================
-// Modal System (Sources, Audio, Subtitles, Speed, Fit)
+// Modals (Sources, Audio, Subtitles + Style, Playback Options)
 // ============================================================================
 function openModal({ title, html, actions = [], onMount = null }) {
   const root = $("modal-root");
@@ -1700,9 +2704,7 @@ function openModal({ title, html, actions = [], onMount = null }) {
       ${actions.length ? `<div class="modal-actions">${actions.map((a, i) => `<button class="${a.cls || "btn-ghost"}" data-act="${i}">${esc(a.label)}</button>`).join("")}</div>` : ""}
     </div>
   `;
-  actions.forEach((a, i) => {
-    root.querySelector(`[data-act="${i}"]`)?.addEventListener("click", a.onClick);
-  });
+  actions.forEach((a, i) => root.querySelector(`[data-act="${i}"]`)?.addEventListener("click", a.onClick));
   root.onclick = (e) => { if (e.target === root) closeModal(); };
   if (onMount) onMount(root);
   syncMpvRect(true);
@@ -1719,22 +2721,42 @@ function openSourcesModal() {
   const seasonEps = p.episode ? (p.title.episodes || []).filter((e) => e.season === p.episode.season) : [];
   openModal({
     title: "Video Sources",
-    html: `<div class="modal-list">${p.sources.length ? p.sources.slice(0, 14).map((s, i) => {
-      const q = streamQuality(s);
-      const label = q ? `Source ${i + 1} • ${q}` : `Source ${i + 1}`;
-      const detail = streamDetailSummary(s, i, p.episode, seasonEps);
-      return `<button class="modal-option ${i === p.sourceIdx ? "selected" : ""}" data-idx="${i}">
-        <div><div style="font-weight:700">${esc(label)}</div><div style="font-size:11.5px;color:var(--muted)">${esc(detail)}</div></div>
-        <span>${i === p.sourceIdx ? "✓" : ""}</span>
-      </button>`;
-    }).join("") : `<div style="color:var(--muted);font-size:13px">No sources loaded yet.</div>`}</div>`,
-    actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
+    html: `<div class="modal-list">
+      ${p.offlinePath ? `<button class="modal-option ${!p.selectedSource ? "selected" : ""}" id="src-use-offline"><div><div style="font-weight:700">Saved on Device</div><div style="font-size:11.5px;color:var(--green)">Offline file</div></div><span>${!p.selectedSource ? "✓" : ""}</span></button>` : ""}
+      ${p.sources.length ? p.sources.slice(0, 14).map((s, i) => {
+        const q = streamQuality(s);
+        const label = q ? `Source ${i + 1} • ${q}` : `Source ${i + 1}`;
+        const detail = streamDetailSummary(s, i, p.episode, seasonEps);
+        return `<button class="modal-option ${i === p.sourceIdx && p.selectedSource ? "selected" : ""}" data-idx="${i}">
+          <div><div style="font-weight:700">${esc(label)}</div><div style="font-size:11.5px;color:var(--muted)">${esc(detail)}</div></div>
+          <span>${i === p.sourceIdx && p.selectedSource ? "✓" : ""}</span>
+        </button>`;
+      }).join("") : `<div style="color:var(--muted);font-size:13px">No online sources loaded yet.</div>`}
+    </div>`,
+    actions: [
+      {
+        label: "Refresh Sources",
+        cls: "btn-ghost",
+        onClick: async () => {
+          closeModal();
+          if (!p.title) return;
+          toast("Refreshing sources…");
+          p.sources = await findSources(p.title, p.episode, state.settings.preferredQuality).catch(() => p.sources);
+          openSourcesModal();
+        },
+      },
+      { label: "Close", cls: "btn-ghost", onClick: closeModal },
+    ],
     onMount(root) {
+      root.querySelector("#src-use-offline")?.addEventListener("click", () => {
+        closeModal();
+        if (p.offlinePath) { p.selectedSource = null; loadIntoMpv(p.offlinePath); }
+      });
       root.querySelectorAll("[data-idx]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const i = parseInt(btn.dataset.idx, 10);
           closeModal();
-          openSourceAtIndex(i);
+          openSourceAtIndex(i, true);
         });
       });
     },
@@ -1747,7 +2769,7 @@ function openAudioModal() {
     title: "Audio Tracks",
     html: `<div class="modal-list">${tracks.length ? tracks.map((t) => `
       <button class="modal-option ${t.selected ? "selected" : ""}" data-aid="${t.id}">
-        <span>${esc([t.title, t.lang?.toUpperCase(), t.codec].filter(Boolean).join(" · ") || `Track ${t.id}`)}</span>
+        <span>${esc([t.title, languageName(t.lang), t.codec].filter(Boolean).join(" · ") || `Track ${t.id}`)}</span>
         <span>${t.selected ? "✓" : ""}</span>
       </button>`).join("") : `<div style="color:var(--muted);font-size:13px">Audio tracks appear once playback starts.</div>`}</div>`,
     actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
@@ -1765,27 +2787,75 @@ function openSubsModal() {
   const embedded = p.mpv.subTracks || [];
   const ext = p.extSubs || [];
   openModal({
-    title: "Subtitles",
-    html: `<div class="modal-list">
-      <button class="modal-option ${embedded.every((t) => !t.selected) ? "selected" : ""}" data-sid="0"><span>Off</span><span>${embedded.every((t) => !t.selected) ? "✓" : ""}</span></button>
-      ${embedded.map((t) => `<button class="modal-option ${t.selected ? "selected" : ""}" data-sid="${t.id}">
-        <span>${esc([t.title, t.lang?.toUpperCase(), t.external ? "External" : "Embedded"].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
-        <span>${t.selected ? "✓" : ""}</span>
-      </button>`).join("")}
-      ${ext.length ? `<div style="font-size:11.5px;color:var(--accent);font-weight:700;margin-top:8px">OpenSubtitles Online</div>` : ""}
-      ${ext.slice(0, 12).map((s, i) => `<button class="modal-option" data-ext="${i}"><span>${esc((s.lang || "und").toUpperCase())} Subtitle #${i + 1}</span><span>+</span></button>`).join("")}
-    </div>`,
+    title: "Subtitles & Appearance",
+    html: `
+      <div class="setting-row" style="margin-bottom:10px">
+        <span style="font-size:12.5px;font-weight:700">Size</span>
+        <div class="seg-group">${SUB_SIZES.map((sz) => `<button class="seg-btn ${Math.abs((state.settings.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-psubsz="${sz.scale}">${sz.label}</button>`).join("")}</div>
+      </div>
+      <div class="setting-row" style="margin-bottom:12px">
+        <span style="font-size:12.5px;font-weight:700">Black Fill Behind Subtitles</span>
+        <input id="p-subbg" type="checkbox" ${state.settings.subBlackFill ? "checked" : ""} />
+      </div>
+      <div class="modal-list">
+        <button class="modal-option ${embedded.every((t) => !t.selected) && !p.activeExtSubUrl ? "selected" : ""}" data-sid="0"><span>Off</span><span>${embedded.every((t) => !t.selected) && !p.activeExtSubUrl ? "✓" : ""}</span></button>
+        ${embedded.map((t) => `<button class="modal-option ${t.selected ? "selected" : ""}" data-sid="${t.id}">
+          <span>${esc([t.title, languageName(t.lang), t.external ? "External" : "Embedded"].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
+          <span>${t.selected ? "✓" : ""}</span>
+        </button>`).join("")}
+        ${ext.length ? `<div style="font-size:11.5px;color:var(--accent);font-weight:800;margin-top:8px">OpenSubtitles Online</div>` : ""}
+        ${ext.slice(0, 14).map((s, i) => `<button class="modal-option ${p.activeExtSubUrl === s.url ? "selected" : ""}" data-ext="${i}">
+          <span>${esc(languageName(s.lang))} (Cloud #${i + 1})</span>
+          <span>${p.activeExtSubUrl === s.url ? "✓" : "+"}</span>
+        </button>`).join("")}
+      </div>
+    `,
     actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
     onMount(root) {
+      root.querySelectorAll("[data-psubsz]").forEach((b) => b.addEventListener("click", () => {
+        state.settings.subScale = parseFloat(b.dataset.psubsz);
+        saveStore("settings", state.settings);
+        invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
+        openSubsModal();
+      }));
+      root.querySelector("#p-subbg").addEventListener("change", (e) => {
+        state.settings.subBlackFill = e.target.checked;
+        saveStore("settings", state.settings);
+        invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
+      });
       root.querySelectorAll("[data-sid]").forEach((b) => b.addEventListener("click", () => {
+        p.activeExtSubUrl = null;
         invoke("mpv_set_sub_track", { id: parseInt(b.dataset.sid, 10) }).catch(() => {});
         closeModal();
       }));
       root.querySelectorAll("[data-ext]").forEach((b) => b.addEventListener("click", () => {
         const sub = ext[parseInt(b.dataset.ext, 10)];
-        if (sub?.url) invoke("mpv_add_external_sub", { url: sub.url }).catch(() => {});
+        if (sub?.url) {
+          p.activeExtSubUrl = sub.url;
+          invoke("mpv_add_external_sub", { url: sub.url }).catch(() => {});
+        }
         closeModal();
       }));
+    },
+  });
+}
+
+function openPlaybackOptionsModal() {
+  const s = state.settings;
+  openModal({
+    title: "Playback Options",
+    html: `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="setting-row"><span class="setting-label">Autoplay Next Episode</span><input id="po-auto" type="checkbox" ${s.autoplay ? "checked" : ""} /></div>
+        <div class="setting-row"><span class="setting-label">Auto-Skip Intros</span><input id="po-skip" type="checkbox" ${s.autoSkipIntro ? "checked" : ""} /></div>
+        <div class="setting-row"><span class="setting-label">Persistent Fullscreen Progress Bar</span><input id="po-prog" type="checkbox" ${s.persistentProgress ? "checked" : ""} /></div>
+      </div>
+    `,
+    actions: [{ label: "Done", cls: "btn-primary", onClick: closeModal }],
+    onMount(root) {
+      root.querySelector("#po-auto").addEventListener("change", (e) => { s.autoplay = e.target.checked; saveStore("settings", s); });
+      root.querySelector("#po-skip").addEventListener("change", (e) => { s.autoSkipIntro = e.target.checked; saveStore("settings", s); });
+      root.querySelector("#po-prog").addEventListener("change", (e) => { s.persistentProgress = e.target.checked; saveStore("settings", s); });
     },
   });
 }
@@ -1808,6 +2878,13 @@ function renderCurrentView() {
   else if (state.tab === "settings") renderSettings(container);
 }
 
+function navigateBack() {
+  if (state.detailStack.length > 0) {
+    state.detailStack.pop();
+    renderCurrentView();
+  }
+}
+
 async function init() {
   const [savedStore, version] = await Promise.all([
     invoke("store_get_all").catch(() => ({})),
@@ -1815,14 +2892,25 @@ async function init() {
   ]);
   state.appVersion = version;
   if (savedStore.saved) state.saved = savedStore.saved;
+  if (savedStore.ratings) state.ratings = savedStore.ratings;
   if (savedStore.progress) state.progress = savedStore.progress;
+  if (savedStore.vaultMeta) state.vaultMeta = savedStore.vaultMeta;
+  if (savedStore.sourceMemory) state.sourceMemory = savedStore.sourceMemory;
   if (savedStore.settings) state.settings = { ...state.settings, ...savedStore.settings };
-  if (savedStore.simkl) state.simkl = savedStore.simkl;
+  if (Array.isArray(savedStore.simklAccounts)) state.simklAccounts = savedStore.simklAccounts;
+  else if (savedStore.simkl?.token) {
+    // Migrate legacy single-account SIMKL cleanly!
+    const leg = { id: savedStore.simkl.username || "simkl", token: savedStore.simkl.token, username: savedStore.simkl.username || "SIMKL" };
+    state.simklAccounts = [leg];
+    state.activeSimklId = leg.id;
+  }
+  if (savedStore.activeSimklId !== undefined) state.activeSimklId = savedStore.activeSimklId;
 
   await refreshDownloads();
   setInterval(refreshDownloads, 4000);
+  if (activeSimkl()) syncSimklLibrary(false);
 
-  // Right-side navigation rail
+  // Left navigation rail
   $("btn-rail-toggle").addEventListener("click", () => {
     state.settings.railExpanded = !state.settings.railExpanded;
     saveStore("settings", state.settings);
@@ -1838,21 +2926,24 @@ async function init() {
     });
   });
 
-  $("btn-back").addEventListener("click", () => {
-    if (state.detailStack.length > 0) {
-      state.detailStack.pop();
+  $("btn-back").addEventListener("click", navigateBack);
+  $("brand-lockup").addEventListener("click", () => { state.tab = "home"; state.detailStack = []; renderCurrentView(); });
+  $("btn-refresh-view").addEventListener("click", () => {
+    if (state.tab === "home" && state.detailStack.length === 0) {
+      state.homeCache.delete(state.homeFilter);
+      renderHome($("view-container"), true);
+      toast("Refreshed catalog");
+    } else if (activeSimkl() && state.tab === "list") {
+      syncSimklLibrary(true);
+    } else {
       renderCurrentView();
     }
   });
-  $("brand-lockup").addEventListener("click", () => {
-    state.tab = "home";
-    state.detailStack = [];
-    renderCurrentView();
-  });
-  $("btn-account-chip").addEventListener("click", () => {
-    state.tab = "settings";
-    state.detailStack = [];
-    renderCurrentView();
+  $("btn-account-chip").addEventListener("click", (e) => { e.stopPropagation(); toggleAccountDropdown(); });
+  document.addEventListener("click", (e) => {
+    if (!$("account-dropdown").classList.contains("hidden") && !e.target.closest(".account-menu-wrap")) {
+      toggleAccountDropdown(false);
+    }
   });
 
   // Global search bar
@@ -1891,32 +2982,34 @@ async function init() {
   $("btn-player-play").addEventListener("click", () => invoke("mpv_toggle_pause").catch(() => {}));
   $("btn-player-rw").addEventListener("click", () => invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}));
   $("btn-player-ff").addEventListener("click", () => invoke("mpv_seek_relative", { deltaSeconds: 10 }).catch(() => {}));
-  $("btn-player-next").addEventListener("click", () => {
+  const jumpAdjacent = (dir) => {
     const p = state.player;
     const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
     const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
-    const n = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
-    if (n) startPlayback(p.title, n);
-  });
-  $("btn-player-prev").addEventListener("click", () => {
-    const p = state.player;
-    const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
-    const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
-    const pr = resolvePrevEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
-    if (pr) startPlayback(p.title, pr);
-  });
+    const target = dir > 0
+      ? resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups)
+      : resolvePrevEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
+    if (target) startPlayback(p.title, target);
+  };
+  $("btn-player-next").addEventListener("click", () => jumpAdjacent(1));
+  $("btn-player-prev").addEventListener("click", () => jumpAdjacent(-1));
   $("btn-player-mute").addEventListener("click", () => invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}));
   $("volume-slider").addEventListener("input", (e) => invoke("mpv_set_volume", { volume: Number(e.target.value) }).catch(() => {}));
   $("btn-player-sources").addEventListener("click", openSourcesModal);
   $("btn-player-audio").addEventListener("click", openAudioModal);
   $("btn-player-subs").addEventListener("click", openSubsModal);
+  $("btn-player-opts").addEventListener("click", openPlaybackOptionsModal);
   const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
-  $("btn-player-speed").addEventListener("click", () => {
+  const stepSpeed = (delta) => {
     const cur = state.player.mpv.speed || 1.0;
-    const next = speeds[(speeds.findIndex((s) => Math.abs(s - cur) < 0.05) + 1) % speeds.length];
+    const idx = Math.max(0, speeds.findIndex((s) => Math.abs(s - cur) < 0.05));
+    const next = speeds[(idx + delta + speeds.length) % speeds.length];
+    state.settings.defaultSpeed = next;
+    saveStore("settings", state.settings);
     $("btn-player-speed").textContent = `${next}×`;
     invoke("mpv_set_speed", { speed: next }).catch(() => {});
-  });
+  };
+  $("btn-player-speed").addEventListener("click", () => stepSpeed(1));
   const fits = ["fit", "crop", "stretch"];
   $("btn-player-fit").addEventListener("click", () => {
     const next = fits[(fits.indexOf(state.settings.videoFit) + 1) % fits.length];
@@ -1933,15 +3026,32 @@ async function init() {
   $("btn-player-fullscreen").addEventListener("click", () => toggleFullscreen());
   $("btn-video-retry").addEventListener("click", () => openSourceAtIndex(state.player.sourceIdx));
   $("btn-video-pick-source").addEventListener("click", openSourcesModal);
+  $("time-duration").addEventListener("click", () => {
+    state.player.showRemaining = !state.player.showRemaining;
+    const s = state.player.mpv;
+    $("time-duration").textContent = state.player.showRemaining && s.duration > 0
+      ? `-${fmtTime(Math.max(0, s.duration - s.position))}`
+      : fmtTime(s.duration);
+  });
 
-  // Seekbar interaction
+  // Seekbar interaction + hover time preview bubble
   const track = $("seekbar-track");
+  const preview = $("seekbar-preview");
   const seekFromEvent = (e) => {
     if (!state.player.mpv.duration) return;
     const r = track.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     invoke("mpv_seek", { seconds: frac * state.player.mpv.duration }).catch(() => {});
   };
+  track.addEventListener("mousemove", (e) => {
+    if (!state.player.mpv.duration) return;
+    const r = track.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    preview.textContent = fmtTime(frac * state.player.mpv.duration);
+    preview.style.left = `${frac * 100}%`;
+    preview.classList.remove("hidden");
+  });
+  track.addEventListener("mouseleave", () => preview.classList.add("hidden"));
   track.addEventListener("mousedown", (e) => {
     seekFromEvent(e);
     const onMove = (ev) => seekFromEvent(ev);
@@ -1950,71 +3060,64 @@ async function init() {
     window.addEventListener("mouseup", onUp);
   });
 
-  // Miniplayer
+  $("watch-overlay").addEventListener("mousemove", () => { if (state.player.fullscreen) pulseFullscreenDeck(); });
+
   $("mini-expand-area").addEventListener("click", () => minimizePlayer(false));
   $("mini-play-btn").addEventListener("click", () => invoke("mpv_toggle_pause").catch(() => {}));
   $("mini-close-btn").addEventListener("click", closePlayer);
 
-  // Tauri native mpv events
   await listen("mpv:state", (ev) => handleMpvStateUpdate(ev.payload));
   await listen("mpv:video-click", () => {
     if (state.player.minimized) minimizePlayer(false);
-    else invoke("mpv_toggle_pause").catch(() => {});
+    else {
+      invoke("mpv_toggle_pause").catch(() => {});
+      if (state.player.fullscreen) pulseFullscreenDeck();
+    }
   });
-  await listen("mpv:video-dblclick", () => {
-    if (!state.player.minimized) toggleFullscreen();
-  });
+  await listen("mpv:video-dblclick", () => { if (!state.player.minimized) toggleFullscreen(); });
   await listen("mpv:video-wheel", (ev) => {
-    const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + Number(ev.payload || 0)));
+    const delta = Number(ev.payload || 0);
+    const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + delta));
     $("volume-slider").value = String(Math.round(next));
     invoke("mpv_set_volume", { volume: next }).catch(() => {});
   });
 
-  // Resize observers for pixel-perfect libmpv HWND alignment
   const ro = new ResizeObserver(() => syncMpvRect());
   ro.observe($("video-slot"));
   ro.observe($("mini-video-slot"));
   window.addEventListener("resize", () => syncMpvRect(true));
 
-  // Desktop keyboard shortcuts
   window.addEventListener("keydown", (e) => {
     const inInput = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-      e.preventDefault();
-      searchInput.focus();
-      searchInput.select();
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
-      e.preventDefault();
-      $("btn-rail-toggle").click();
-      return;
-    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); searchInput.focus(); searchInput.select(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); $("btn-rail-toggle").click(); return; }
+    if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); navigateBack(); return; }
     if (inInput) return;
-
     if (e.key === "Escape") {
       if (!$("modal-root").classList.contains("hidden")) closeModal();
       else if (state.player.active && state.player.fullscreen) toggleFullscreen(false);
       else if (state.player.active && !state.player.minimized) minimizePlayer(true);
-      else if (state.detailStack.length) { state.detailStack.pop(); renderCurrentView(); }
+      else navigateBack();
       return;
     }
     if (!state.player.active || state.player.minimized) return;
-    if (e.key === " " || e.key.toLowerCase() === "k") { e.preventDefault(); invoke("mpv_toggle_pause").catch(() => {}); }
-    else if (e.key === "ArrowLeft" || e.key.toLowerCase() === "j") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}); }
-    else if (e.key === "ArrowRight" || e.key.toLowerCase() === "l") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: 10 }).catch(() => {}); }
-    else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const v = Math.min(150, (state.player.mpv.volume || 100) + 5);
-      $("volume-slider").value = String(Math.round(v));
-      invoke("mpv_set_volume", { volume: v }).catch(() => {});
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const v = Math.max(0, (state.player.mpv.volume || 100) - 5);
-      $("volume-slider").value = String(Math.round(v));
-      invoke("mpv_set_volume", { volume: v }).catch(() => {});
-    } else if (e.key.toLowerCase() === "m") { invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}); }
-    else if (e.key.toLowerCase() === "f") { toggleFullscreen(); }
+    const k = e.key.toLowerCase();
+    if (e.key === " " || k === "k") { e.preventDefault(); invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); }
+    else if (e.key === "ArrowLeft" || k === "j") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}); }
+    else if (e.key === "ArrowRight" || k === "l") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: 10 }).catch(() => {}); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); const v = Math.min(150, (state.player.mpv.volume || 100) + 5); $("volume-slider").value = String(Math.round(v)); invoke("mpv_set_volume", { volume: v }).catch(() => {}); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); const v = Math.max(0, (state.player.mpv.volume || 100) - 5); $("volume-slider").value = String(Math.round(v)); invoke("mpv_set_volume", { volume: v }).catch(() => {}); }
+    else if (k === "m") { invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}); }
+    else if (k === "f") { toggleFullscreen(); }
+    else if (k === "n") { jumpAdjacent(1); }
+    else if (k === "p") { jumpAdjacent(-1); }
+    else if (k === "s") { openSourcesModal(); }
+    else if (k === "c") { openSubsModal(); }
+    else if (e.key === "]") { stepSpeed(1); }
+    else if (e.key === "[") { stepSpeed(-1); }
+    else if (e.key >= "0" && e.key <= "9" && state.player.mpv.duration > 0) {
+      invoke("mpv_seek", { seconds: (parseInt(e.key, 10) / 10) * state.player.mpv.duration }).catch(() => {});
+    }
   });
 
   renderCurrentView();

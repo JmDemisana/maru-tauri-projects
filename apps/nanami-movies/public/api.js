@@ -4,6 +4,7 @@ const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
 
 export const CINEMETA = "https://v3-cinemeta.strem.io";
 export const TORRENTIO = "https://torrentio.strem.fun";
+export const ANIZIP = "https://api.ani.zip/mappings";
 export const OPENSUBS = ["https://opensubtitles-v3.strem.io", "https://opensubtitles.strem.io"];
 export const INTRODB = "https://api.introdb.app/segments";
 export const SIMKL_CLIENT_ID = "ac2e17ef7382fa9f3113b74345d22eadb36de496d3f2b5b52ebd1d030abce6fe";
@@ -16,6 +17,82 @@ const DEFAULT_TRACKERS = [
 ];
 
 const metaCache = new Map();
+const animeIdCache = new Map();
+
+function decodeHtml(str) {
+  return String(str || "")
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .trim();
+}
+
+function upgradeMetahubUrl(url, size) {
+  if (!url) return null;
+  return String(url).replace(/(images\.metahub\.space\/(?:poster|background)\/)(?:small|medium)\//i, `$1${size}/`);
+}
+
+export function isMatureTitle(title) {
+  if (!title) return false;
+  if (title.explicitlyAdult) return true;
+  const cert = String(title.certification || "").trim().toUpperCase();
+  return ["R", "NC-17", "TV-MA", "X", "18+", "ADULT"].includes(cert);
+}
+
+export function deriveMovieAdvisory(title) {
+  const cert = String(title?.certification || "").trim().toUpperCase();
+  const genres = (title?.genres || []).map((g) => g.toLowerCase());
+  const warnings = [];
+  if (genres.some((g) => g.includes("horror"))) warnings.push("Horror");
+  if (genres.some((g) => g.includes("action") || g.includes("war") || g.includes("crime"))) warnings.push("Violence");
+  if (genres.some((g) => g.includes("thriller") || g.includes("mystery"))) warnings.push("Intense Themes");
+  if (genres.some((g) => g.includes("drama") || g.includes("romance"))) warnings.push("Mature Themes");
+  if (isMatureTitle(title)) {
+    return { badge: cert || "18+", level: "mature", summary: warnings.length ? warnings.slice(0, 3).join(", ") : "Mature Audiences Only" };
+  }
+  if (["TV-14", "PG-13", "16+", "15", "14+"].includes(cert)) {
+    return { badge: cert, level: "teen", summary: warnings.length ? warnings.slice(0, 3).join(", ") : "Parents Strongly Cautioned" };
+  }
+  if (["PG", "TV-PG"].includes(cert)) {
+    return { badge: cert, level: "pg", summary: warnings.length ? warnings.slice(0, 2).join(", ") : "Parental Guidance Suggested" };
+  }
+  if (["G", "TV-G", "TV-Y", "TV-Y7"].includes(cert)) {
+    return { badge: cert, level: "all", summary: "Suitable for General Audiences" };
+  }
+  return { badge: genres.some((g) => g.includes("horror") || g.includes("thriller")) ? "16+" : "13+", level: "teen", summary: warnings.slice(0, 3).join(", ") || "Viewer Discretion Advised" };
+}
+
+export function languageName(code) {
+  const map = {
+    eng: "English", en: "English", jpn: "Japanese", ja: "Japanese",
+    spa: "Spanish", es: "Spanish", fra: "French", fre: "French", fr: "French",
+    deu: "German", ger: "German", de: "German", ita: "Italian", it: "Italian",
+    por: "Portuguese", pt: "Portuguese", pob: "Portuguese (BR)",
+    kor: "Korean", ko: "Korean", zho: "Chinese", chi: "Chinese", zh: "Chinese",
+    fil: "Filipino", tgl: "Tagalog", tl: "Tagalog", rus: "Russian", ru: "Russian",
+    ara: "Arabic", ar: "Arabic", hin: "Hindi", hi: "Hindi", ind: "Indonesian", id: "Indonesian",
+    tha: "Thai", th: "Thai", vie: "Vietnamese", vi: "Vietnamese",
+    nld: "Dutch", dut: "Dutch", pol: "Polish", tur: "Turkish", ukr: "Ukrainian",
+  };
+  const key = String(code || "").trim().toLowerCase().split(/[-_]/)[0];
+  return map[key] || (code ? String(code).toUpperCase() : "Unknown");
+}
+
+export async function isAnimeImdbId(imdbId) {
+  if (!imdbId) return false;
+  if (animeIdCache.has(imdbId)) return animeIdCache.get(imdbId);
+  try {
+    const doc = await proxyJson(`${ANIZIP}?imdb_id=${encodeURIComponent(imdbId)}`, { timeoutMs: 4500 });
+    const isAni = Boolean(doc?.mappings?.anilist_id || doc?.mappings?.mal_id);
+    animeIdCache.set(imdbId, isAni);
+    return isAni;
+  } catch {
+    return false;
+  }
+}
 
 export async function proxyJson(url, options = {}) {
   const res = await invoke("http_fetch", {
@@ -37,35 +114,53 @@ function normalizeTitle(kind, raw, includeEpisodes = false) {
   const episodes = includeEpisodes && Array.isArray(raw.videos)
     ? raw.videos
         .filter((v) => typeof v.season === "number" && typeof v.episode === "number" && v.episode > 0)
-        .map((v) => ({
-          id: v.id || `${raw.id}:${v.season}:${v.episode}`,
-          title: v.name || v.title || `Episode ${v.episode}`,
-          season: v.season,
-          episode: v.episode,
-          thumbnail: v.thumbnail || null,
-          overview: v.overview || v.description || "",
-          releasedAt: v.released || null,
-          available: !v.released || new Date(v.released).getTime() <= Date.now(),
-        }))
+        .map((v) => {
+          const epRating = parseFloat(v.imdbRating || v.rating);
+          return {
+            id: v.id || `${raw.id}:${v.season}:${v.episode}`,
+            title: decodeHtml(v.name || v.title || `Episode ${v.episode}`),
+            season: v.season,
+            episode: v.episode,
+            thumbnail: v.thumbnail || null,
+            overview: decodeHtml(v.overview || v.description || ""),
+            releasedAt: v.released || null,
+            rating: Number.isFinite(epRating) && epRating > 0 ? epRating : null,
+            available: !v.released || new Date(v.released).getTime() <= Date.now(),
+          };
+        })
         .sort((a, b) => (a.season - b.season) || (a.episode - b.episode))
     : [];
+
+  const trailers = Array.isArray(raw.trailers) ? raw.trailers : [];
+  const trailerStreams = Array.isArray(raw.trailerStreams) ? raw.trailerStreams : [];
+  const trailerId = trailers.find((t) => t?.source)?.source || trailerStreams.find((t) => t?.ytId)?.ytId || null;
+  const writers = Array.isArray(raw.writer) ? raw.writer : (Array.isArray(raw.writers) ? raw.writers : []);
+  const country = String(raw.country || "").trim();
+  const genres = Array.isArray(raw.genres) ? raw.genres : (Array.isArray(raw.genre) ? raw.genre : []);
+  const cert = raw.certification || null;
+  const explicitlyAdult = Boolean(raw.adult) || /^(NC-17|X|18\+|ADULT)$/i.test(String(cert || ""));
 
   return {
     kind,
     imdbId: raw.id,
     refKey: `${kind}:${raw.id}`,
-    title: raw.name || raw.id,
-    poster: raw.poster || null,
-    backdrop: raw.background || null,
+    title: decodeHtml(raw.name || raw.id),
+    poster: upgradeMetahubUrl(raw.poster, "medium"),
+    backdrop: upgradeMetahubUrl(raw.background, "large"),
     logo: raw.logo || null,
     year: raw.releaseInfo ? String(raw.releaseInfo).slice(0, 9) : (raw.year ? String(raw.year) : ""),
     runtime: raw.runtime || "",
-    overview: raw.description || "",
-    genres: Array.isArray(raw.genres) ? raw.genres : (Array.isArray(raw.genre) ? raw.genre : []),
+    overview: decodeHtml(raw.description || ""),
+    genres,
     cast: Array.isArray(raw.cast) ? raw.cast : [],
     directors: Array.isArray(raw.director) ? raw.director : [],
+    writers,
+    country,
+    trailerId,
+    releasedAt: raw.released || null,
+    explicitlyAdult,
     rating: Number.isFinite(ratingVal) && ratingVal > 0 ? ratingVal : null,
-    certification: raw.certification || null,
+    certification: cert,
     status: raw.status || null,
     episodes,
   };
@@ -734,15 +829,17 @@ export function streamDetailSummary(s, index, episode, seasonEpisodes) {
   if (index === 0) tags.push("Recommended");
   const cov = detectMultiEpisodeCoverage(s, episode, seasonEpisodes);
   if (cov && cov.isMultiEpisode) tags.push(cov.badgeLabel);
-  if (s.url && s.url.startsWith("https://")) tags.push("Direct");
+  if (s.url && s.url.startsWith("https://")) tags.push("Direct stream");
   const mb = streamSizeMb(s);
   if (mb) tags.push(mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
   const seeds = streamSeeds(s);
   if (seeds != null) tags.push(`${seeds} peers`);
   const raw = `${s.name || ""} ${s.title || ""}`;
-  if (/\batmos\b/i.test(raw)) tags.push("Atmos");
-  else if (/\b(?:ddp?5\.?1|5\.1|eac3|ac3|dts)\b/i.test(raw)) tags.push("5.1");
-  if (/\bhdr10\+?\b|\bhdr\b/i.test(raw)) tags.push("HDR");
+  if (/\batmos\b/i.test(raw)) tags.push("Dolby Atmos");
+  else if (/\b(?:ddp?5\.?1|5\.1|eac3|ac3|dts)\b/i.test(raw)) tags.push("Surround 5.1");
+  if (/\b(?:dovi|dolby[ .]?vision|\bdv\b)\b/i.test(raw)) tags.push("Dolby Vision");
+  else if (/\bhdr10\+?\b|\bhdr\b/i.test(raw)) tags.push("HDR");
+  if (/\b(?:multi[- .]?audio|dual[- .]?audio)\b/i.test(raw)) tags.push("Multi-Audio");
   return tags.join(" • ") || "Video source";
 }
 
@@ -864,4 +961,129 @@ export async function simklAddWatchlist(token, imdbId, isSeries, status = "plant
     },
     body: JSON.stringify(body),
   });
+}
+
+export async function simklRemoveFromList(token, imdbId, isSeries) {
+  const body = isSeries
+    ? { shows: [{ ids: { imdb: imdbId } }] }
+    : { movies: [{ ids: { imdb: imdbId } }] };
+  return proxyJson("https://api.simkl.com/sync/history/remove", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "simkl-api-key": SIMKL_CLIENT_ID,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function simklRemoveWatched(token, imdbId, isSeries, season, episode) {
+  const body = isSeries
+    ? { shows: [{ ids: { imdb: imdbId }, seasons: [{ number: season, episodes: [{ number: episode }] }] }] }
+    : { movies: [{ ids: { imdb: imdbId } }] };
+  return proxyJson("https://api.simkl.com/sync/history/remove", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "simkl-api-key": SIMKL_CLIENT_ID,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function simklRateTitle(token, imdbId, isSeries, rating) {
+  const endpoint = rating > 0 ? "https://api.simkl.com/sync/ratings" : "https://api.simkl.com/sync/ratings/remove";
+  const item = rating > 0 ? { rating, ids: { imdb: imdbId } } : { ids: { imdb: imdbId } };
+  const body = isSeries ? { shows: [item] } : { movies: [item] };
+  return proxyJson(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "simkl-api-key": SIMKL_CLIENT_ID,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function simklFetchLibrarySnapshot(token) {
+  const data = await proxyJson("https://api.simkl.com/sync/all-items/?extended=full", {
+    headers: { Authorization: `Bearer ${token}`, "simkl-api-key": SIMKL_CLIENT_ID },
+    timeoutMs: 25000,
+  });
+  const saved = {};
+  const ratings = {};
+  const completed = [];
+  const ingest = (items, kind) => {
+    for (const row of items || []) {
+      const meta = kind === "SERIES" ? row.show : row.movie;
+      const imdbId = meta?.ids?.imdb;
+      if (!imdbId || !/^tt\d+$/.test(imdbId)) continue;
+      const refKey = `${kind}:${imdbId}`;
+      const poster = meta.poster ? `https://simkl.in/posters/${meta.poster}_m.jpg` : null;
+      const titleObj = {
+        kind,
+        imdbId,
+        refKey,
+        title: meta.title || imdbId,
+        poster,
+        backdrop: null,
+        year: meta.year ? String(meta.year) : "",
+        genres: [],
+        rating: null,
+      };
+      if (row.status) {
+        saved[refKey] = {
+          title: titleObj,
+          status: row.status === "watching" || row.status === "plantowatch" || row.status === "completed" || row.status === "hold" || row.status === "dropped" ? row.status : "plantowatch",
+          updatedAt: row.last_watched_at ? new Date(row.last_watched_at).getTime() : Date.now(),
+        };
+      }
+      if (row.user_rating && row.user_rating >= 1 && row.user_rating <= 10) {
+        ratings[refKey] = row.user_rating;
+      }
+      if (kind === "MOVIE" && row.status === "completed") {
+        completed.push({ refKey, kind, imdbId, season: null, episode: null, title: titleObj.title, poster });
+      }
+      if (kind === "SERIES" && Array.isArray(row.seasons)) {
+        for (const s of row.seasons) {
+          for (const e of s.episodes || []) {
+            if (typeof s.number === "number" && typeof e.number === "number") {
+              completed.push({ refKey, kind, imdbId, season: s.number, episode: e.number, title: titleObj.title, poster });
+            }
+          }
+        }
+      }
+    }
+  };
+  ingest(data.movies, "MOVIE");
+  ingest(data.shows, "SERIES");
+  return { saved, ratings, completed };
+}
+
+export async function runMovieDiagnostics(onStep) {
+  const checks = [
+    ["Cinemeta Catalog", () => proxyJson(`${CINEMETA}/catalog/movie/top.json`, { timeoutMs: 8000 })],
+    ["Ani.zip Anime Filter", () => proxyJson(`${ANIZIP}?imdb_id=tt0944947`, { timeoutMs: 8000 })],
+    ["Torrentio Streams", () => proxyJson(`${TORRENTIO}/stream/movie/tt0133093.json`, { timeoutMs: 10000 })],
+    ["OpenSubtitles", () => proxyJson(`${OPENSUBS[0]}/subtitles/movie/tt0133093.json`, { timeoutMs: 8000 })],
+    ["IntroDB Segments", () => proxyJson(`${INTRODB}?imdb_id=tt0944947&season=1&episode=1`, { timeoutMs: 7000 })],
+    ["SIMKL API", () => proxyJson(`https://api.simkl.com/movies/trending/?client_id=${SIMKL_CLIENT_ID}`, { timeoutMs: 8000 })],
+  ];
+  const results = [];
+  for (let i = 0; i < checks.length; i++) {
+    const [name, fn] = checks[i];
+    const t0 = performance.now();
+    onStep?.(i, checks.length, `Testing ${name}…`);
+    try {
+      await fn();
+      results.push({ name, ok: true, ms: Math.round(performance.now() - t0), detail: "OK" });
+    } catch (e) {
+      results.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: String(e.message || e) });
+    }
+  }
+  onStep?.(checks.length, checks.length, "Diagnostics complete");
+  return results;
 }
