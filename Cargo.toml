@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/maru-core",
+    "crates/nanami-media",
     "apps/nanami-ai-desktop/src-tauri",
     "apps/files-companion/src-tauri",
     "apps/monika-piano/src-tauri",
@@ -13,7 +14,9 @@ members = [
     "apps/maru-characters/src-tauri",
     "apps/maru-scanner/src-tauri",
     "apps/nami-desk/src-tauri",
+    "apps/cloudmoon/src-tauri",
     "apps/betterfacebook/src-tauri",
+    "apps/nanami-movies/src-tauri",
 ]
 
 [workspace.dependencies]

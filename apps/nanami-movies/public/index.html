@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nanami Movies</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Main Content Stage (Left/Center) -->
+    <main id="main-stage" class="main-stage">
+      <!-- Top Bar (Contextual Search + Brand + Status) -->
+      <header id="topbar" class="topbar">
+        <div class="topbar-left">
+          <button id="btn-back" class="icon-btn hidden" title="Back (Alt+Left)">
+            <svg viewBox="0 0 24 24"><path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+          </button>
+          <div id="brand-lockup" class="brand-lockup">
+            <span class="brand-accent">nanami</span><span class="brand-plain">movies</span>
+          </div>
+          <span id="page-title" class="page-title hidden"></span>
+        </div>
+        <div class="topbar-center">
+          <div class="global-search-box">
+            <svg class="search-ic" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+            <input id="global-search-input" type="text" placeholder="Search movies &amp; TV shows… (Ctrl+K)" autocomplete="off" />
+            <button id="global-search-clear" class="clear-btn hidden" title="Clear">&times;</button>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button id="btn-account-chip" class="account-chip" title="SIMKL Account">
+            <span class="dot"></span>
+            <span id="account-chip-label">Guest</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable View Container -->
+      <div id="view-container" class="view-container"></div>
+
+      <!-- Widescreen Theater Watch Overlay (Left Stage + Right Collapsible Episodes Drawer) -->
+      <section id="watch-overlay" class="watch-overlay hidden">
+        <div class="watch-main-col">
+          <!-- Native libmpv HWND aligns cleanly to this exact box -->
+          <div id="video-slot" class="video-slot">
+            <div id="video-status-layer" class="video-status-layer hidden">
+              <div class="spinner"></div>
+              <div id="video-status-text" class="video-status-text">Finding fastest video source…</div>
+              <div id="video-status-sub" class="video-status-sub"></div>
+              <div id="video-error-actions" class="video-error-actions hidden">
+                <button id="btn-video-retry" class="btn-primary">Try Again</button>
+                <button id="btn-video-pick-source" class="btn-ghost">Switch Source</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Spacious Below-Video Desktop Transport Deck (Zero overlay clutter on the video!) -->
+          <div id="player-deck" class="player-deck">
+            <!-- Contextual Banner: Up Next / Skip Segment / Jump to Part 2 -->
+            <div id="player-context-banner" class="player-context-banner hidden"></div>
+
+            <!-- Interactive Seekbar -->
+            <div class="seekbar-row">
+              <span id="time-current" class="time-label">0:00</span>
+              <div id="seekbar-track" class="seekbar-track">
+                <div id="seekbar-buffered" class="seekbar-buffered"></div>
+                <div id="seekbar-segments" class="seekbar-segments"></div>
+                <div id="seekbar-progress" class="seekbar-progress"></div>
+                <div id="seekbar-thumb" class="seekbar-thumb"></div>
+              </div>
+              <span id="time-duration" class="time-label">0:00</span>
+            </div>
+
+            <!-- Transport Controls -->
+            <div class="transport-row">
+              <div class="transport-left">
+                <button id="btn-player-minimize" class="deck-btn" title="Minimize to miniplayer (Esc)">
+                  <svg viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>
+                </button>
+                <button id="btn-player-prev" class="deck-btn hidden" title="Previous episode">
+                  <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+                </button>
+                <button id="btn-player-rw" class="deck-btn" title="Back 10s (J / Left)">
+                  <svg viewBox="0 0 24 24"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6 8.5 6V6l-8.5 6z"/></svg>
+                </button>
+                <button id="btn-player-play" class="deck-btn primary" title="Play / Pause (Space)">
+                  <svg id="ic-play-pause" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                </button>
+                <button id="btn-player-ff" class="deck-btn" title="Forward 10s (L / Right)">
+                  <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
+                </button>
+                <button id="btn-player-next" class="deck-btn hidden" title="Next episode">
+                  <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                </button>
+
+                <!-- Volume Control -->
+                <div class="volume-group">
+                  <button id="btn-player-mute" class="deck-btn" title="Mute (M)">
+                    <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
+                  </button>
+                  <input id="volume-slider" type="range" min="0" max="150" value="100" class="volume-slider" title="Volume (Up/Down)" />
+                </div>
+              </div>
+
+              <div class="transport-right">
+                <button id="btn-player-sources" class="deck-pill" title="Video Sources">Sources</button>
+                <button id="btn-player-audio" class="deck-pill" title="Audio Tracks">Audio</button>
+                <button id="btn-player-subs" class="deck-pill" title="Subtitles">Subs</button>
+                <button id="btn-player-speed" class="deck-pill" title="Playback Speed">1×</button>
+                <button id="btn-player-fit" class="deck-pill" title="Video Fit">Fit</button>
+                <button id="btn-player-drawer" class="deck-btn" title="Toggle Episodes Panel">
+                  <svg viewBox="0 0 24 24"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>
+                </button>
+                <button id="btn-player-fullscreen" class="deck-btn" title="Fullscreen (F)">
+                  <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+                </button>
+                <button id="btn-player-close" class="deck-btn" title="Close Player">
+                  <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Calm Playing Info Strip + 2-in-1 Part Pills -->
+            <div class="watch-meta-strip">
+              <div class="watch-meta-titles">
+                <div id="watch-title" class="watch-title"></div>
+                <div id="watch-subtitle" class="watch-subtitle"></div>
+              </div>
+              <div id="watch-parts-row" class="watch-parts-row hidden"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right-Side Collapsible Info & Episodes Drawer -->
+        <aside id="watch-drawer" class="watch-drawer">
+          <div id="watch-drawer-content" class="watch-drawer-content"></div>
+        </aside>
+      </section>
+
+      <!-- Bottom-Left Floating Miniplayer (Never blocks Right Nav Rail!) -->
+      <div id="miniplayer" class="miniplayer hidden">
+        <div id="mini-video-slot" class="mini-video-slot"></div>
+        <div class="mini-info" id="mini-expand-area">
+          <div id="mini-title" class="mini-title"></div>
+          <div id="mini-subtitle" class="mini-subtitle"></div>
+          <div class="mini-progress-track"><div id="mini-progress-bar" class="mini-progress-bar"></div></div>
+        </div>
+        <div class="mini-actions">
+          <button id="mini-play-btn" class="icon-btn" title="Play/Pause">
+            <svg id="mini-play-icon" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+          </button>
+          <button id="mini-close-btn" class="icon-btn" title="Close">
+            <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Desktop-First RIGHT-SIDE Navigation Rail (Icons on the Right! Ctrl+B expands) -->
+    <nav id="right-rail" class="right-rail collapsed" aria-label="Main Navigation">
+      <div class="rail-top">
+        <button id="btn-rail-toggle" class="rail-btn" title="Expand / Collapse Sidebar (Ctrl+B)">
+          <svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg>
+          <span class="rail-label">Menu</span>
+        </button>
+      </div>
+      <div class="rail-items">
+        <button class="rail-btn active" data-tab="home" title="Home">
+          <svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
+          <span class="rail-label">Home</span>
+        </button>
+        <button class="rail-btn" data-tab="list" title="My List &amp; Downloads">
+          <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z"/></svg>
+          <span class="rail-label">My List</span>
+          <span id="rail-dl-badge" class="rail-badge hidden">0</span>
+        </button>
+        <button class="rail-btn" data-tab="downloads" title="Downloads">
+          <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
+          <span class="rail-label">Downloads</span>
+        </button>
+        <button class="rail-btn" data-tab="search" title="Search (Ctrl+K)">
+          <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+          <span class="rail-label">Search</span>
+        </button>
+      </div>
+      <div class="rail-bottom">
+        <button class="rail-btn" data-tab="settings" title="Settings &amp; SIMKL">
+          <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+          <span class="rail-label">Settings</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- Modals & Context Menus -->
+  <div id="modal-root" class="modal-root hidden"></div>
+  <div id="toast-root" class="toast-root"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

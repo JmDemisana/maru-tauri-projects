@@ -1,0 +1,767 @@
+use libloading::{Library, Symbol};
+use serde::{Deserialize, Serialize};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+const MPV_FORMAT_INT64: c_int = 4;
+
+type MpvCreateFn = unsafe extern "C" fn() -> *mut c_void;
+type MpvInitializeFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+type MpvSetOptionFn =
+    unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *const c_void) -> c_int;
+type MpvSetOptionStringFn =
+    unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+type MpvCommandFn = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c_int;
+type MpvSetPropertyStringFn =
+    unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
+type MpvGetPropertyStringFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
+type MpvFreeFn = unsafe extern "C" fn(*mut c_void);
+type MpvTerminateDestroyFn = unsafe extern "C" fn(*mut c_void);
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvTrackInfo {
+    pub id: i64,
+    pub track_type: String,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub codec: Option<String>,
+    pub selected: bool,
+    pub external: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MpvStateSnapshot {
+    pub ready: bool,
+    pub loaded: bool,
+    pub position: f64,
+    pub duration: f64,
+    pub buffered: f64,
+    pub paused: bool,
+    pub buffering: bool,
+    pub eof: bool,
+    pub volume: f64,
+    pub muted: bool,
+    pub speed: f64,
+    pub audio_tracks: Vec<MpvTrackInfo>,
+    pub sub_tracks: Vec<MpvTrackInfo>,
+    pub video_width: i64,
+    pub video_height: i64,
+    pub available: bool,
+    pub error: Option<String>,
+}
+
+struct MpvSymbols {
+    _lib: Library,
+    create: MpvCreateFn,
+    initialize: MpvInitializeFn,
+    set_option: MpvSetOptionFn,
+    set_option_string: MpvSetOptionStringFn,
+    command: MpvCommandFn,
+    set_property_string: MpvSetPropertyStringFn,
+    get_property_string: MpvGetPropertyStringFn,
+    free: MpvFreeFn,
+    terminate_destroy: MpvTerminateDestroyFn,
+}
+
+// libmpv C symbols are process-global function pointers inside a loaded DLL.
+unsafe impl Send for MpvSymbols {}
+unsafe impl Sync for MpvSymbols {}
+
+struct MpvRuntime {
+    syms: Arc<MpvSymbols>,
+    handle: *mut c_void,
+    child_hwnd: isize,
+    has_media: bool,
+}
+
+// libmpv explicitly documents its mpv_handle API as thread-safe; we also guard it behind a Mutex.
+unsafe impl Send for MpvRuntime {}
+
+impl MpvRuntime {
+    fn set_opt_str(&self, key: &str, val: &str) {
+        if let (Ok(k), Ok(v)) = (CString::new(key), CString::new(val)) {
+            unsafe {
+                (self.syms.set_option_string)(self.handle, k.as_ptr(), v.as_ptr());
+            }
+        }
+    }
+
+    fn set_prop_str(&self, key: &str, val: &str) -> Result<(), String> {
+        let k = CString::new(key).map_err(|_| "Invalid property name")?;
+        let v = CString::new(val).map_err(|_| "Invalid property value")?;
+        let code = unsafe { (self.syms.set_property_string)(self.handle, k.as_ptr(), v.as_ptr()) };
+        if code < 0 {
+            Err(format!("mpv set_property({key}) failed with code {code}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn get_prop_str(&self, key: &str) -> Option<String> {
+        let k = CString::new(key).ok()?;
+        unsafe {
+            let ptr = (self.syms.get_property_string)(self.handle, k.as_ptr());
+            if ptr.is_null() {
+                return None;
+            }
+            let out = CStr::from_ptr(ptr).to_string_lossy().into_owned();
+            (self.syms.free)(ptr as *mut c_void);
+            Some(out)
+        }
+    }
+
+    fn run_command(&self, args: &[&str]) -> Result<(), String> {
+        let c_args: Vec<CString> = args
+            .iter()
+            .map(|a| CString::new(*a).map_err(|_| "Invalid mpv command arg".to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ptrs: Vec<*const c_char> = c_args.iter().map(|s| s.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        let code = unsafe { (self.syms.command)(self.handle, ptrs.as_ptr()) };
+        if code < 0 {
+            Err(format!("mpv command({:?}) failed with code {code}", args.first()))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Drop for MpvRuntime {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                (self.syms.terminate_destroy)(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+        #[cfg(target_os = "windows")]
+        if self.child_hwnd != 0 {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(
+                    windows::Win32::Foundation::HWND(self.child_hwnd as *mut c_void),
+                );
+            }
+        }
+    }
+}
+
+static MPV_EVENT_APP: OnceLock<AppHandle> = OnceLock::new();
+static MPV_CHILD_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn mpv_child_wndproc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::Graphics::Gdi::{FillRect, GetStockObject, BLACK_BRUSH, HBRUSH};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, GetClientRect, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+        WM_MOUSEWHEEL,
+    };
+
+    match msg {
+        WM_ERASEBKGND => {
+            let mut rc = std::mem::zeroed();
+            if GetClientRect(hwnd, &mut rc).is_ok() {
+                let brush = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+                let _ = FillRect(
+                    windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut c_void),
+                    &rc,
+                    brush,
+                );
+            }
+            LRESULT(1)
+        }
+        WM_LBUTTONUP => {
+            if let Some(app) = MPV_EVENT_APP.get() {
+                let _ = app.emit("mpv:video-click", ());
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            if let Some(app) = MPV_EVENT_APP.get() {
+                let _ = app.emit("mpv:video-dblclick", ());
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            let step = if delta > 0 { 5 } else { -5 };
+            if let Some(app) = MPV_EVENT_APP.get() {
+                let _ = app.emit("mpv:video-wheel", step);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn create_child_host_hwnd(parent_raw: isize) -> Result<isize, String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HINSTANCE, HWND};
+    use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, RegisterClassW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, WINDOW_EX_STYLE,
+        WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    };
+
+    unsafe {
+        let hmodule = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
+        let hinstance = HINSTANCE(hmodule.0);
+        let class_name: Vec<u16> = "NanamiMpvVideoHost\0".encode_utf16().collect();
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
+            lpfnWndProc: Some(mpv_child_wndproc),
+            hInstance: hinstance,
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: PCWSTR::from_raw(class_name.as_ptr()),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            PCWSTR::from_raw(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            0,
+            0,
+            1,
+            1,
+            Some(HWND(parent_raw as *mut c_void)),
+            None,
+            Some(hinstance),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
+
+        let raw = hwnd.0 as isize;
+        MPV_CHILD_HWND_GLOBAL.store(raw, Ordering::SeqCst);
+        Ok(raw)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn create_child_host_hwnd(_parent_raw: isize) -> Result<isize, String> {
+    Err("Native embedded libmpv child HWND is only implemented for Windows.".into())
+}
+
+fn find_libmpv_candidates(app: &AppHandle) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        paths.push(res_dir.join("lib").join("libmpv-2.dll"));
+        paths.push(res_dir.join("libmpv-2.dll"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join("lib").join("libmpv-2.dll"));
+            paths.push(dir.join("libmpv-2.dll"));
+        }
+    }
+    paths.push(PathBuf::from("libmpv-2.dll"));
+    paths
+}
+
+fn load_mpv_symbols(app: &AppHandle) -> Result<Arc<MpvSymbols>, String> {
+    let candidates = find_libmpv_candidates(app);
+    let mut last_err = String::from("libmpv-2.dll not found");
+    for path in candidates {
+        match unsafe { Library::new(&path) } {
+            Ok(lib) => unsafe {
+                let create: Symbol<MpvCreateFn> = lib.get(b"mpv_create\0").map_err(|e| e.to_string())?;
+                let initialize: Symbol<MpvInitializeFn> = lib.get(b"mpv_initialize\0").map_err(|e| e.to_string())?;
+                let set_option: Symbol<MpvSetOptionFn> = lib.get(b"mpv_set_option\0").map_err(|e| e.to_string())?;
+                let set_option_string: Symbol<MpvSetOptionStringFn> = lib.get(b"mpv_set_option_string\0").map_err(|e| e.to_string())?;
+                let command: Symbol<MpvCommandFn> = lib.get(b"mpv_command\0").map_err(|e| e.to_string())?;
+                let set_property_string: Symbol<MpvSetPropertyStringFn> = lib.get(b"mpv_set_property_string\0").map_err(|e| e.to_string())?;
+                let get_property_string: Symbol<MpvGetPropertyStringFn> = lib.get(b"mpv_get_property_string\0").map_err(|e| e.to_string())?;
+                let free: Symbol<MpvFreeFn> = lib.get(b"mpv_free\0").map_err(|e| e.to_string())?;
+                let terminate_destroy: Symbol<MpvTerminateDestroyFn> = lib.get(b"mpv_terminate_destroy\0").map_err(|e| e.to_string())?;
+
+                let syms = MpvSymbols {
+                    create: *create,
+                    initialize: *initialize,
+                    set_option: *set_option,
+                    set_option_string: *set_option_string,
+                    command: *command,
+                    set_property_string: *set_property_string,
+                    get_property_string: *get_property_string,
+                    free: *free,
+                    terminate_destroy: *terminate_destroy,
+                    _lib: lib,
+                };
+                return Ok(Arc::new(syms));
+            },
+            Err(e) => {
+                last_err = format!("{}: {e}", path.display());
+            }
+        }
+    }
+    Err(format!("Could not load libmpv-2.dll ({last_err})"))
+}
+
+pub struct NativeMpvPlayer {
+    runtime: Arc<Mutex<Option<MpvRuntime>>>,
+    polling: Arc<AtomicBool>,
+    init_error: Arc<Mutex<Option<String>>>,
+}
+
+impl Default for NativeMpvPlayer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NativeMpvPlayer {
+    pub fn new() -> Self {
+        Self {
+            runtime: Arc::new(Mutex::new(None)),
+            polling: Arc::new(AtomicBool::new(false)),
+            init_error: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn ensure_initialized(&self, app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+        {
+            let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+            if guard.is_some() {
+                return Ok(());
+            }
+        }
+        let _ = MPV_EVENT_APP.set(app.clone());
+
+        let syms = match load_mpv_symbols(app) {
+            Ok(s) => s,
+            Err(e) => {
+                if let Ok(mut err_guard) = self.init_error.lock() {
+                    *err_guard = Some(e.clone());
+                }
+                return Err(e);
+            }
+        };
+
+        #[cfg(target_os = "windows")]
+        let parent_raw = window
+            .hwnd()
+            .map_err(|e| format!("Could not get main window HWND: {e}"))?
+            .0 as isize;
+        #[cfg(not(target_os = "windows"))]
+        let parent_raw: isize = 0;
+
+        let (tx, rx) = std::sync::mpsc::channel::<Result<isize, String>>();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(create_child_host_hwnd(parent_raw));
+        })
+        .map_err(|e| format!("Failed to dispatch HWND creation: {e}"))?;
+
+        let child_hwnd = rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "Timed out creating native video host window.".to_string())??;
+
+        let handle = unsafe { (syms.create)() };
+        if handle.is_null() {
+            return Err("mpv_create returned null.".into());
+        }
+
+        let rt = MpvRuntime {
+            syms: syms.clone(),
+            handle,
+            child_hwnd,
+            has_media: false,
+        };
+
+        let wid_val = child_hwnd as i64;
+        if let Ok(k) = CString::new("wid") {
+            unsafe {
+                (rt.syms.set_option)(
+                    rt.handle,
+                    k.as_ptr(),
+                    MPV_FORMAT_INT64,
+                    &wid_val as *const i64 as *const c_void,
+                );
+            }
+        }
+        rt.set_opt_str("vo", "gpu");
+        rt.set_opt_str("gpu-api", "d3d11");
+        rt.set_opt_str("hwdec", "auto-safe");
+        rt.set_opt_str("keep-open", "yes");
+        rt.set_opt_str("idle", "yes");
+        rt.set_opt_str("osc", "no");
+        rt.set_opt_str("osd-level", "0");
+        rt.set_opt_str("input-default-bindings", "no");
+        rt.set_opt_str("input-vo-keyboard", "no");
+        rt.set_opt_str("sub-auto", "fuzzy");
+        rt.set_opt_str("slang", "en,eng,english");
+        rt.set_opt_str("alang", "en,eng,english,ja,jpn");
+        rt.set_opt_str("cache", "yes");
+        rt.set_opt_str("demuxer-max-bytes", "150MiB");
+        rt.set_opt_str("demuxer-max-back-bytes", "50MiB");
+        rt.set_opt_str("force-seekable", "yes");
+        rt.set_opt_str("sub-back-color", "#BE000000");
+        rt.set_opt_str("sub-border-size", "2");
+        rt.set_opt_str("sub-shadow-offset", "1");
+        rt.set_opt_str("volume", "100");
+
+        let init_code = unsafe { (rt.syms.initialize)(rt.handle) };
+        if init_code < 0 {
+            return Err(format!("mpv_initialize failed with error code {init_code}"));
+        }
+
+        {
+            let mut guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+            *guard = Some(rt);
+        }
+        if let Ok(mut err_guard) = self.init_error.lock() {
+            *err_guard = None;
+        }
+
+        self.start_poller(app.clone());
+        Ok(())
+    }
+
+    fn start_poller(&self, app: AppHandle) {
+        if self.polling.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let polling = self.polling.clone();
+        std::thread::spawn(move || {
+            while polling.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(250));
+                let snap = {
+                    let guard = match runtime.lock() {
+                        Ok(g) => g,
+                        Err(_) => continue,
+                    };
+                    let Some(rt) = guard.as_ref() else {
+                        continue;
+                    };
+                    if !rt.has_media {
+                        continue;
+                    }
+                    read_snapshot_locked(rt)
+                };
+                let _ = app.emit("mpv:state", snap);
+            }
+        });
+    }
+
+    pub fn set_rect(&self, app: &AppHandle, rect: MpvRect) -> Result<(), String> {
+        let hwnd_raw = {
+            let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+            guard.as_ref().map(|r| r.child_hwnd).unwrap_or(0)
+        };
+        if hwnd_raw == 0 {
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = app.run_on_main_thread(move || unsafe {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    MoveWindow, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SW_HIDE,
+                    SW_SHOW,
+                };
+                let hwnd = HWND(hwnd_raw as *mut c_void);
+                if rect.visible && rect.width > 0 && rect.height > 0 {
+                    let _ = MoveWindow(hwnd, rect.x, rect.y, rect.width, rect.height, true);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOP),
+                        rect.x,
+                        rect.y,
+                        rect.width,
+                        rect.height,
+                        SWP_NOACTIVATE,
+                    );
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    pub fn load_media(
+        &self,
+        app: &AppHandle,
+        window: &WebviewWindow,
+        url_or_path: &str,
+        start_seconds: f64,
+    ) -> Result<(), String> {
+        self.ensure_initialized(app, window)?;
+        let mut guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_mut().ok_or("MPV not initialized")?;
+        if start_seconds > 3.0 {
+            let _ = rt.set_prop_str("start", &format!("{start_seconds:.1}"));
+        } else {
+            let _ = rt.set_prop_str("start", "0");
+        }
+        rt.run_command(&["loadfile", url_or_path, "replace"])?;
+        let _ = rt.set_prop_str("pause", "no");
+        rt.has_media = true;
+        Ok(())
+    }
+
+    pub fn stop(&self, app: &AppHandle) -> Result<(), String> {
+        let mut guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        if let Some(rt) = guard.as_mut() {
+            let _ = rt.run_command(&["stop"]);
+            rt.has_media = false;
+        }
+        drop(guard);
+        let _ = self.set_rect(
+            app,
+            MpvRect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+                visible: false,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn set_pause(&self, paused: bool) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        rt.set_prop_str("pause", if paused { "yes" } else { "no" })
+    }
+
+    pub fn toggle_pause(&self) -> Result<bool, String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        let currently_paused = rt.get_prop_str("pause").as_deref() == Some("yes");
+        let next = !currently_paused;
+        rt.set_prop_str("pause", if next { "yes" } else { "no" })?;
+        Ok(next)
+    }
+
+    pub fn seek_absolute(&self, seconds: f64) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        let clamped = seconds.max(0.0);
+        rt.run_command(&["seek", &format!("{clamped:.2}"), "absolute"])
+    }
+
+    pub fn seek_relative(&self, delta_seconds: f64) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        rt.run_command(&["seek", &format!("{delta_seconds:.2}"), "relative"])
+    }
+
+    pub fn set_volume(&self, volume: f64) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        rt.set_prop_str("volume", &format!("{:.0}", volume.clamp(0.0, 150.0)))
+    }
+
+    pub fn set_mute(&self, muted: bool) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        rt.set_prop_str("mute", if muted { "yes" } else { "no" })
+    }
+
+    pub fn set_speed(&self, speed: f64) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        rt.set_prop_str("speed", &format!("{:.2}", speed.clamp(0.25, 4.0)))
+    }
+
+    pub fn set_audio_track(&self, id: i64) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        if id <= 0 {
+            rt.set_prop_str("aid", "no")
+        } else {
+            rt.set_prop_str("aid", &id.to_string())
+        }
+    }
+
+    pub fn set_sub_track(&self, id: i64) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        if id <= 0 {
+            rt.set_prop_str("sid", "no")
+        } else {
+            rt.set_prop_str("sid", &id.to_string())
+        }
+    }
+
+    pub fn add_external_sub(&self, url: &str) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        rt.run_command(&["sub-add", url, "select"])
+    }
+
+    pub fn set_sub_style(&self, scale: f64, black_fill: bool) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        let _ = rt.set_prop_str("sub-scale", &format!("{:.2}", scale.clamp(0.5, 2.5)));
+        rt.set_prop_str(
+            "sub-back-color",
+            if black_fill { "#BE000000" } else { "#00000000" },
+        )
+    }
+
+    pub fn set_video_fit(&self, mode: &str) -> Result<(), String> {
+        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_ref().ok_or("MPV not initialized")?;
+        match mode {
+            "crop" => {
+                let _ = rt.set_prop_str("keepaspect", "yes");
+                rt.set_prop_str("panscan", "1.0")
+            }
+            "stretch" => {
+                let _ = rt.set_prop_str("panscan", "0.0");
+                rt.set_prop_str("keepaspect", "no")
+            }
+            _ => {
+                let _ = rt.set_prop_str("keepaspect", "yes");
+                rt.set_prop_str("panscan", "0.0")
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> MpvStateSnapshot {
+        let guard = match self.runtime.lock() {
+            Ok(g) => g,
+            Err(_) => return MpvStateSnapshot::default(),
+        };
+        if let Some(rt) = guard.as_ref() {
+            read_snapshot_locked(rt)
+        } else {
+            let err = self.init_error.lock().ok().and_then(|e| e.clone());
+            MpvStateSnapshot {
+                available: err.is_none(),
+                error: err,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+fn read_snapshot_locked(rt: &MpvRuntime) -> MpvStateSnapshot {
+    let position = rt
+        .get_prop_str("time-pos")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .max(0.0);
+    let duration = rt
+        .get_prop_str("duration")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .max(0.0);
+    let cache_dur = rt
+        .get_prop_str("demuxer-cache-duration")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .max(0.0);
+    let buffered = if duration > 0.0 {
+        (position + cache_dur).min(duration)
+    } else {
+        position + cache_dur
+    };
+    let paused = rt.get_prop_str("pause").as_deref() == Some("yes");
+    let buffering = rt.get_prop_str("paused-for-cache").as_deref() == Some("yes")
+        || rt.get_prop_str("core-idle").as_deref() == Some("yes") && !paused && duration == 0.0;
+    let eof = rt.get_prop_str("eof-reached").as_deref() == Some("yes");
+    let volume = rt
+        .get_prop_str("volume")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(100.0);
+    let muted = rt.get_prop_str("mute").as_deref() == Some("yes");
+    let speed = rt
+        .get_prop_str("speed")
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(1.0);
+    let video_width = rt
+        .get_prop_str("width")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+    let video_height = rt
+        .get_prop_str("height")
+        .and_then(|s| s.parse::<i64>().ok())
+        .unwrap_or(0);
+
+    let (audio_tracks, sub_tracks) = parse_track_list(rt.get_prop_str("track-list").as_deref());
+
+    MpvStateSnapshot {
+        ready: duration > 0.0 || video_width > 0,
+        loaded: rt.has_media,
+        position,
+        duration,
+        buffered,
+        paused,
+        buffering,
+        eof,
+        volume,
+        muted,
+        speed,
+        audio_tracks,
+        sub_tracks,
+        video_width,
+        video_height,
+        available: true,
+        error: None,
+    }
+}
+
+fn parse_track_list(raw: Option<&str>) -> (Vec<MpvTrackInfo>, Vec<MpvTrackInfo>) {
+    let mut audio = Vec::new();
+    let mut subs = Vec::new();
+    let Some(json_str) = raw else {
+        return (audio, subs);
+    };
+    let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(json_str) else {
+        return (audio, subs);
+    };
+    for item in arr {
+        let track_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if track_type != "audio" && track_type != "sub" {
+            continue;
+        }
+        let id = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
+        if id <= 0 {
+            continue;
+        }
+        let info = MpvTrackInfo {
+            id,
+            track_type: track_type.to_string(),
+            title: item.get("title").and_then(|v| v.as_str()).map(String::from),
+            lang: item.get("lang").and_then(|v| v.as_str()).map(String::from),
+            codec: item.get("codec").and_then(|v| v.as_str()).map(String::from),
+            selected: item.get("selected").and_then(|v| v.as_bool()).unwrap_or(false),
+            external: item.get("external").and_then(|v| v.as_bool()).unwrap_or(false),
+        };
+        if track_type == "audio" {
+            audio.push(info);
+        } else {
+            subs.push(info);
+        }
+    }
+    (audio, subs)
+}

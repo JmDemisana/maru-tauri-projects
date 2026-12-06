@@ -1,0 +1,145 @@
+name: Nanami Movies Desktop Rotator
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/nanami-movies/**"
+      - "crates/nanami-media/**"
+      - ".github/workflows/nanami-movies-rotator.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nanami-movies-desktop-rotator
+  cancel-in-progress: false
+
+jobs:
+  windows-rotator:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the rolling tag
+        shell: bash
+        run: |
+          if git show-ref --verify --quiet refs/tags/nanami-movies-desktop-rotator &&
+             ! git merge-base --is-ancestor refs/tags/nanami-movies-desktop-rotator HEAD; then
+            echo "::error::This run is older than the published Rotator. Run the workflow from main."
+            exit 1
+          fi
+
+      - name: Resolve Rotator version
+        shell: pwsh
+        run: |
+          $pkg = Get-Content "apps/nanami-movies/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $baseVer = $pkg.version
+          $rotatorVer = "$baseVer-rotator.$env:GITHUB_RUN_NUMBER"
+          "NM_BASE_VERSION=$baseVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "NM_ROTATOR_VERSION=$rotatorVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Building Nanami Movies Desktop Rotator $rotatorVer"
+
+      - name: Download libmpv-2.dll (Windows x64)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $release = gh release view -R shinchiro/mpv-winbuild-cmake --json assets | ConvertFrom-Json
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-[0-9].*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "Could not locate mpv-dev-x86_64 .7z asset from shinchiro/mpv-winbuild-cmake" }
+          Write-Output "Downloading $($asset.name)..."
+          $tmpDir = Join-Path $env:RUNNER_TEMP "libmpv-dl"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $archive = Join-Path $tmpDir $asset.name
+          Invoke-WebRequest -Uri $asset.url -OutFile $archive
+          7z e $archive "libmpv-2.dll" "-o$tmpDir" -y | Out-Null
+          $dll = Join-Path $tmpDir "libmpv-2.dll"
+          if (-not (Test-Path $dll)) { throw "libmpv-2.dll missing from archive" }
+          $destDir = "apps/nanami-movies/src-tauri/lib"
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          Copy-Item $dll (Join-Path $destDir "libmpv-2.dll") -Force
+          Get-Item (Join-Path $destDir "libmpv-2.dll") | Select-Object Name, Length
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build output
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Build Nanami Movies Desktop Windows installer
+        working-directory: apps/nanami-movies
+        run: npm exec --yes --package '@tauri-apps/cli@2.12.6' -- tauri build
+
+      - name: Stage Rotator assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $exe = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          $msi = Get-ChildItem "target/release/bundle/msi" -Filter "*.msi" | Select-Object -First 1
+          if (-not $exe) { throw "Missing NSIS setup EXE" }
+          Copy-Item $exe.FullName "out/NanamiMovies-rotator-x64-setup.exe"
+          $hashLines = @()
+          $exeHash = (Get-FileHash "out/NanamiMovies-rotator-x64-setup.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hashLines += "$exeHash  NanamiMovies-rotator-x64-setup.exe"
+          $msiSize = 0
+          $msiHash = ""
+          if ($msi) {
+            Copy-Item $msi.FullName "out/NanamiMovies-rotator-x64.msi"
+            $msiSize = (Get-Item "out/NanamiMovies-rotator-x64.msi").Length
+            $msiHash = (Get-FileHash "out/NanamiMovies-rotator-x64.msi" -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hashLines += "$msiHash  NanamiMovies-rotator-x64.msi"
+          }
+          $hashLines | Set-Content -Path "out/SHA256SUMS.txt" -Encoding utf8
+          $meta = [ordered]@{
+            version = $env:NM_ROTATOR_VERSION
+            baseVersion = $env:NM_BASE_VERSION
+            runNumber = [int]$env:GITHUB_RUN_NUMBER
+            commit = $env:GITHUB_SHA
+            sha256 = $exeHash
+            exeSize = (Get-Item "out/NanamiMovies-rotator-x64-setup.exe").Length
+            msiSha256 = $msiHash
+            msiSize = $msiSize
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path "out/update.json" -Encoding utf8
+
+      - name: Upload Rotator artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nanami-movies-desktop-rotator-${{ env.NM_ROTATOR_VERSION }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Publish rolling Rotator prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nanami-movies-desktop-rotator
+          target_commitish: ${{ github.sha }}
+          name: Nanami Movies Desktop Rotator (${{ env.NM_ROTATOR_VERSION }})
+          draft: false
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            out/NanamiMovies-rotator-x64-setup.exe
+            out/NanamiMovies-rotator-x64.msi
+            out/SHA256SUMS.txt
+            out/update.json
+          body: |
+            Rolling development build for **Nanami Movies Desktop** (`${{ env.NM_ROTATOR_VERSION }}`).
+
+            [GitHub Actions run ${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) built commit `${{ github.sha }}`.
+
+      - name: Point rolling tag at published commit
+        shell: bash
+        run: git push origin "+HEAD:refs/tags/nanami-movies-desktop-rotator"

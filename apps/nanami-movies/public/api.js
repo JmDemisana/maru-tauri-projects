@@ -1,0 +1,525 @@
+// Nanami Movies Desktop: Cinemeta, Torrentio, OpenSubtitles, IntroDB, SIMKL PKCE, and 2-in-1 Multi-Episode Engine
+
+const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
+
+export const CINEMETA = "https://v3-cinemeta.strem.io";
+export const TORRENTIO = "https://torrentio.strem.fun";
+export const OPENSUBS = ["https://opensubtitles-v3.strem.io", "https://opensubtitles.strem.io"];
+export const INTRODB = "https://api.introdb.app/segments";
+export const SIMKL_CLIENT_ID = "ac2e17ef7382fa9f3113b74345d22eadb36de496d3f2b5b52ebd1d030abce6fe";
+
+const DEFAULT_TRACKERS = [
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://open.stealth.si:80/announce",
+  "udp://exodus.desync.com:6969/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+];
+
+const metaCache = new Map();
+
+export async function proxyJson(url, options = {}) {
+  const res = await invoke("http_fetch", {
+    req: {
+      url,
+      method: options.method || "GET",
+      headers: options.headers || {},
+      body: options.body || null,
+      timeoutMs: options.timeoutMs || 18000,
+    },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  return JSON.parse(res.body);
+}
+
+function normalizeTitle(kind, raw, includeEpisodes = false) {
+  if (!raw || !raw.id || !/^tt\d+$/.test(raw.id)) return null;
+  const ratingVal = parseFloat(raw.imdbRating);
+  const episodes = includeEpisodes && Array.isArray(raw.videos)
+    ? raw.videos
+        .filter((v) => typeof v.season === "number" && typeof v.episode === "number" && v.episode > 0)
+        .map((v) => ({
+          id: v.id || `${raw.id}:${v.season}:${v.episode}`,
+          title: v.name || v.title || `Episode ${v.episode}`,
+          season: v.season,
+          episode: v.episode,
+          thumbnail: v.thumbnail || null,
+          overview: v.overview || v.description || "",
+          releasedAt: v.released || null,
+          available: !v.released || new Date(v.released).getTime() <= Date.now(),
+        }))
+        .sort((a, b) => (a.season - b.season) || (a.episode - b.episode))
+    : [];
+
+  return {
+    kind,
+    imdbId: raw.id,
+    refKey: `${kind}:${raw.id}`,
+    title: raw.name || raw.id,
+    poster: raw.poster || null,
+    backdrop: raw.background || null,
+    logo: raw.logo || null,
+    year: raw.releaseInfo ? String(raw.releaseInfo).slice(0, 9) : (raw.year ? String(raw.year) : ""),
+    runtime: raw.runtime || "",
+    overview: raw.description || "",
+    genres: Array.isArray(raw.genres) ? raw.genres : (Array.isArray(raw.genre) ? raw.genre : []),
+    cast: Array.isArray(raw.cast) ? raw.cast : [],
+    directors: Array.isArray(raw.director) ? raw.director : [],
+    rating: Number.isFinite(ratingVal) && ratingVal > 0 ? ratingVal : null,
+    certification: raw.certification || null,
+    status: raw.status || null,
+    episodes,
+  };
+}
+
+export async function fetchCatalog(kind, feed = "top", genre = null, skip = 0) {
+  const addonType = kind === "SERIES" ? "series" : "movie";
+  const extras = [];
+  if (genre) extras.push(`genre=${encodeURIComponent(genre)}`);
+  if (skip > 0) extras.push(`skip=${skip}`);
+  const path = extras.length
+    ? `${CINEMETA}/catalog/${addonType}/${feed}/${extras.join("&")}.json`
+    : `${CINEMETA}/catalog/${addonType}/${feed}.json`;
+  const data = await proxyJson(path);
+  return (data.metas || [])
+    .map((m) => normalizeTitle(kind, m, false))
+    .filter(Boolean);
+}
+
+export async function fetchDetails(kind, imdbId) {
+  const cacheKey = `${kind}:${imdbId}`;
+  if (metaCache.has(cacheKey)) return metaCache.get(cacheKey);
+  const addonType = kind === "SERIES" ? "series" : "movie";
+  const data = await proxyJson(`${CINEMETA}/meta/${addonType}/${imdbId}.json`);
+  const parsed = normalizeTitle(kind, data.meta, true);
+  if (parsed) metaCache.set(cacheKey, parsed);
+  return parsed;
+}
+
+export async function searchCatalog(query) {
+  const term = query.trim();
+  if (!term) return [];
+  const [movies, series] = await Promise.all([
+    proxyJson(`${CINEMETA}/catalog/movie/top/search=${encodeURIComponent(term)}.json`).catch(() => ({ metas: [] })),
+    proxyJson(`${CINEMETA}/catalog/series/top/search=${encodeURIComponent(term)}.json`).catch(() => ({ metas: [] })),
+  ]);
+  const out = [];
+  for (const m of (movies.metas || []).slice(0, 24)) {
+    const t = normalizeTitle("MOVIE", m, false);
+    if (t) out.push(t);
+  }
+  for (const s of (series.metas || []).slice(0, 24)) {
+    const t = normalizeTitle("SERIES", s, false);
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+// ============================================================================
+// Multi-Episode 2-in-1 / 3-in-1 Detection Engine (1:1 Parity with Android!)
+// ============================================================================
+const VIDEO_EXT_RE = /\.(mkv|mp4|webm|m4v|avi|ts|mov)$/i;
+const META_LINE_RE = /^[👤💾⚙️🇬🇧🇷🇺🇺🇦🇪🇸🇫🇷🇩🇪🇮🇹🇯🇵🇨🇳🇰🇷🇵🇹🇵🇱🇹🇷]/;
+const EXTRA_FOLDER_RE = /(?:^|[/\\])(?:featurettes?|extras?|bonus|specials?|deleted[ ._-]?scenes?|shorts?|samples?|trailers?)(?:[/\\]|$)/i;
+const SAMPLE_FILE_RE = /(?:^|[ ._\-/\\])sample(?:[ ._-]|\.(?:mkv|mp4|avi|webm)$)/i;
+const SEASON_EP_RANGE_RE = /(?:^|[^a-z0-9])s0*(\d{1,3})[ ._-]*e0*(\d{1,3})\s*(?:[-–+&]|to)\s*(?:e0*)?(\d{1,3})(?!\d)/i;
+const SEASON_EP_CHAINED_RE = /(?:^|[^a-z0-9])s0*(\d{1,3})((?:[ ._-]*e0*\d{1,3}){2,4})(?!\d)/i;
+const SINGLE_EP_TOK_RE = /e0*(\d{1,3})/gi;
+const CROSS_EP_RANGE_RE = /(?:^|[^a-z0-9])0*(\d{1,3})x0*(\d{1,3})\s*(?:[-–+&]|x)\s*(?:0*(\d{1,3})x)?0*(\d{1,3})(?!\d)/i;
+const SEG_LETTERS_RE = /(?:^|[^a-z0-9])s0*(\d{1,3})[ ._-]*e0*(\d{1,3})([a-d]{2,4})(?![a-z0-9])/i;
+const RELEASE_CUTOFF_RE = /(?:\s*\(\s*(?:2160p|1080p|720p|480p|360p|4k|web|hdtv|bluray|bdrip|dvdrip|dsnp|amzn|nf|hulu|x264|x265|hevc|av1).*|\s*\[.*|\b(?:2160p|1080p|720p|480p|360p|4k|web[- .]?dl|webrip|hdtv|bluray|bdrip|dvdrip|dsnp|amzn|x264|x265|h[ .]?264|h[ .]?265|hevc|aac\s*2\.?0|ddp\s*5\.?1|eac3|ac3|10bit|opus|rus|eng)\b.*)/i;
+const SEG_SPLIT_RE = /\s*(?:&|\+|\/|\s-\s|\s–\s)\s*/;
+
+export function normalizeEpKey(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+export function extractStreamFullPath(stream) {
+  if (stream?.behaviorHints?.filename) return stream.behaviorHints.filename.trim();
+  const lines = String(stream?.title || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !META_LINE_RE.test(l));
+  return lines.find((l) => VIDEO_EXT_RE.test(l)) || lines[1] || lines[0] || "";
+}
+
+export function extractStreamFilename(stream) {
+  const full = extractStreamFullPath(stream);
+  return full ? full.split(/[/\\]/).pop().trim() : "";
+}
+
+export function isBonusExtraStream(stream, episode) {
+  if (!episode || episode.season <= 0) return false;
+  const full = extractStreamFullPath(stream);
+  if (!full) return false;
+  if (EXTRA_FOLDER_RE.test(full)) return true;
+  const base = full.split(/[/\\]/).pop();
+  return SAMPLE_FILE_RE.test(base);
+}
+
+function extractSegmentLabel(fileName, afterIndex) {
+  if (afterIndex >= fileName.length) return null;
+  let tail = fileName
+    .slice(afterIndex)
+    .replace(VIDEO_EXT_RE, "")
+    .replace(RELEASE_CUTOFF_RE, "")
+    .trim()
+    .replace(/^[-–_.\s]+|[-–_.\s]+$/g, "");
+  if (!tail) return null;
+  if (!tail.includes(" ") && tail.includes(".")) tail = tail.replace(/\./g, " ");
+  tail = tail.replace(/\s{2,}/g, " ").trim();
+  return tail.length >= 3 && /[a-z]/i.test(tail) ? tail : null;
+}
+
+function matchSeasonEpisodeByTitle(segText, sameSeason, used) {
+  const normSeg = normalizeEpKey(segText);
+  if (normSeg.length < 3) return null;
+  const cands = sameSeason.filter((e) => !used.has(e.episode));
+  const exact = cands.find((e) => normalizeEpKey(e.title) === normSeg);
+  if (exact) return exact;
+  if (normSeg.length >= 5) {
+    return cands.find((e) => {
+      const nt = normalizeEpKey(e.title);
+      return nt.length >= 5 && (nt.includes(normSeg) || normSeg.includes(nt));
+    }) || null;
+  }
+  return null;
+}
+
+function buildParts(fileEps, segmentLabel, sameSeason) {
+  const byNum = new Map(sameSeason.map((e) => [e.episode, e]));
+  const pieces = segmentLabel ? segmentLabel.split(SEG_SPLIT_RE).map((s) => s.trim()).filter(Boolean) : [];
+  return fileEps.map((epNum, idx) => {
+    const meta = byNum.get(epNum);
+    const metaTitle = meta && meta.title && meta.title.toLowerCase() !== `episode ${epNum}` ? meta.title : null;
+    const title = metaTitle || (pieces.length === fileEps.length ? pieces[idx] : null);
+    return { partNumber: idx + 1, episodeNumber: epNum, title };
+  });
+}
+
+function wrapCoverage(season, fileEpisodes, parts, segmentLabel) {
+  return {
+    season,
+    fileEpisodes,
+    parts,
+    segmentLabel,
+    isMultiEpisode: parts.length >= 2,
+    episodes: [...new Set(parts.map((p) => p.episodeNumber))],
+    firstEpisode: Math.min(...fileEpisodes),
+    lastEpisode: Math.max(...fileEpisodes),
+    rangeLabel: `S${season}:E${Math.min(...fileEpisodes)}-E${Math.max(...fileEpisodes)}`,
+    badgeLabel: `${parts.length}-in-1 · S${season}:E${Math.min(...fileEpisodes)}-E${Math.max(...fileEpisodes)}`,
+    partIndexOf(epNum) {
+      const i = parts.findIndex((p) => p.episodeNumber === epNum);
+      if (i >= 0) return i;
+      const j = fileEpisodes.indexOf(epNum);
+      return j >= 0 ? j : null;
+    },
+    activePartIndex(posSec, durSec) {
+      if (parts.length <= 1 || durSec <= 0) return 0;
+      return Math.max(0, Math.min(parts.length - 1, Math.floor((Math.max(0, posSec) / durSec) * parts.length)));
+    },
+    activePart(posSec, durSec) {
+      return parts[this.activePartIndex(posSec, durSec)] || parts[0];
+    },
+    liveNowLabel(posSec, durSec) {
+      const part = this.activePart(posSec, durSec);
+      if (part && part.title) return `${parts.length}-in-1 · Part ${part.partNumber}: ${part.title}`;
+      if (part) return `${parts.length}-in-1 · Part ${part.partNumber} (S${season}:E${part.episodeNumber})`;
+      return this.badgeLabel;
+    },
+    completedEpisodesAt(posSec, durSec, pct = 90) {
+      if (parts.length < 2 || durSec <= 0 || posSec <= 0) return [];
+      const ratio = Math.max(10, Math.min(100, pct)) / 100;
+      const partLen = durSec / parts.length;
+      const done = [];
+      parts.forEach((p, idx) => {
+        const perPartEnd = partLen * idx + partLen * ratio;
+        const req = idx === parts.length - 1 ? Math.min(perPartEnd, durSec * ratio) : perPartEnd;
+        if (posSec >= req) done.push(p.episodeNumber);
+      });
+      return [...new Set(done)];
+    },
+  };
+}
+
+export function detectMultiEpisodeCoverage(stream, episode, seasonEpisodes = []) {
+  if (!stream || !episode || episode.season <= 0) return null;
+  const cleanFile = extractStreamFilename(stream);
+  if (!cleanFile) return null;
+  const sameSeason = seasonEpisodes.filter((e) => e.season === episode.season).sort((a, b) => a.episode - b.episode);
+
+  let m = SEASON_EP_RANGE_RE.exec(cleanFile);
+  if (m) {
+    const s = parseInt(m[1], 10), a = parseInt(m[2], 10), b = parseInt(m[3], 10);
+    if (s === episode.season && b > a && b - a <= 3 && episode.episode >= a && episode.episode <= b) {
+      const fileEps = Array.from({ length: b - a + 1 }, (_, i) => a + i);
+      const label = extractSegmentLabel(cleanFile, m.index + m[0].length);
+      return wrapCoverage(s, fileEps, buildParts(fileEps, label, sameSeason), label);
+    }
+  }
+
+  m = SEASON_EP_CHAINED_RE.exec(cleanFile);
+  if (m) {
+    const s = parseInt(m[1], 10);
+    const nums = [...new Set([...m[2].matchAll(SINGLE_EP_TOK_RE)].map((x) => parseInt(x[1], 10)))].sort((x, y) => x - y);
+    if (s === episode.season && nums.length >= 2 && nums.length <= 4) {
+      const a = nums[0], b = nums[nums.length - 1];
+      if (b > a && b - a <= 3 && episode.episode >= a && episode.episode <= b) {
+        const fileEps = Array.from({ length: b - a + 1 }, (_, i) => a + i);
+        const label = extractSegmentLabel(cleanFile, m.index + m[0].length);
+        return wrapCoverage(s, fileEps, buildParts(fileEps, label, sameSeason), label);
+      }
+    }
+  }
+
+  m = CROSS_EP_RANGE_RE.exec(cleanFile);
+  if (m) {
+    const s = parseInt(m[1], 10), a = parseInt(m[2], 10), s2 = m[3] ? parseInt(m[3], 10) : s, b = parseInt(m[4], 10);
+    if (s === episode.season && s2 === s && b > a && b - a <= 3 && episode.episode >= a && episode.episode <= b) {
+      const fileEps = Array.from({ length: b - a + 1 }, (_, i) => a + i);
+      const label = extractSegmentLabel(cleanFile, m.index + m[0].length);
+      return wrapCoverage(s, fileEps, buildParts(fileEps, label, sameSeason), label);
+    }
+  }
+
+  if (sameSeason.length >= 2) {
+    const normFile = normalizeEpKey(cleanFile.replace(VIDEO_EXT_RE, ""));
+    if (normFile.length >= 8) {
+      const hits = [];
+      for (const ep of sameSeason) {
+        const nt = normalizeEpKey(ep.title);
+        if (nt.length < 5 || nt.startsWith("episode ")) continue;
+        const pos = normFile.indexOf(nt);
+        if (pos >= 0) hits.push({ ep, pos, len: nt.length });
+      }
+      hits.sort((a, b) => a.pos - b.pos);
+      const filtered = hits.filter((h) => !hits.some((o) => o.ep.episode !== h.ep.episode && o.pos <= h.pos && o.pos + o.len >= h.pos + h.len)).map((h) => h.ep);
+      if (filtered.length >= 2 && filtered.length <= 4 && filtered.some((e) => e.episode === episode.episode)) {
+        const sortedNums = filtered.map((e) => e.episode).sort((a, b) => a - b);
+        const fileEps = sortedNums[sortedNums.length - 1] - sortedNums[0] <= 3
+          ? Array.from({ length: sortedNums[sortedNums.length - 1] - sortedNums[0] + 1 }, (_, i) => sortedNums[0] + i)
+          : Array.from({ length: filtered.length }, (_, i) => episode.episode + i);
+        const parts = filtered.map((ep, idx) => ({ partNumber: idx + 1, episodeNumber: ep.episode, title: ep.title }));
+        return wrapCoverage(episode.season, fileEps, parts, filtered.map((e) => e.title).join(" & "));
+      }
+    }
+  }
+
+  m = SEG_LETTERS_RE.exec(cleanFile);
+  if (m) {
+    const s = parseInt(m[1], 10), base = parseInt(m[2], 10), letters = m[3].toLowerCase();
+    if (s === episode.season && base === 1 && episode.episode === 1 && letters === "abcd".slice(0, letters.length)) {
+      const fileEps = Array.from({ length: letters.length }, (_, i) => 1 + i);
+      const label = extractSegmentLabel(cleanFile, m.index + m[0].length);
+      return wrapCoverage(s, fileEps, buildParts(fileEps, label, sameSeason), label);
+    }
+  }
+  return null;
+}
+
+export function resolveNextEpisode(episodes, current, coverage) {
+  if (!current) return null;
+  const avail = episodes.filter((e) => e.available && (e.season > 0 || current.season === 0));
+  const idx = avail.findIndex((e) => e.id === current.id);
+  if (idx < 0) return null;
+  if (!coverage || !coverage.isMultiEpisode || coverage.season !== current.season) return avail[idx + 1] || null;
+  const fset = new Set(coverage.fileEpisodes);
+  return avail.slice(idx + 1).find((c) => c.season !== current.season || (c.episode > coverage.lastEpisode && !fset.has(c.episode))) || null;
+}
+
+export function resolvePrevEpisode(episodes, current, coverage) {
+  if (!current) return null;
+  const avail = episodes.filter((e) => e.available && (e.season > 0 || current.season === 0));
+  const idx = avail.findIndex((e) => e.id === current.id);
+  if (idx <= 0) return null;
+  if (!coverage || !coverage.isMultiEpisode || coverage.season !== current.season) return avail[idx - 1] || null;
+  const fset = new Set(coverage.fileEpisodes);
+  const before = avail.slice(0, idx);
+  for (let i = before.length - 1; i >= 0; i--) {
+    const c = before[i];
+    if (c.season !== current.season || (c.episode < coverage.firstEpisode && !fset.has(c.episode))) return c;
+  }
+  return null;
+}
+
+export function partStartSec(durSec, partIndex, totalParts) {
+  if (durSec <= 0 || totalParts <= 1 || partIndex <= 0) return 0;
+  return (durSec * Math.min(partIndex, totalParts - 1)) / totalParts;
+}
+
+// ============================================================================
+// Torrentio Sources, Ranking, Magnet, Subtitles & IntroDB
+// ============================================================================
+export function streamQuality(s) {
+  const m = /\b(2160p|1080p|720p|480p|360p|4K)\b/i.exec(`${s.name || ""} ${s.title || ""}`);
+  if (!m) return null;
+  const q = m[1].toLowerCase();
+  return q === "2160p" || q === "4k" ? "4K" : q;
+}
+
+export function streamSeeds(s) {
+  const m = /(?:👤\s*|\bseeders?\s*[:=]?\s*)(\d[\d,]*)/i.exec(s.title || "");
+  return m ? parseInt(m[1].replace(/,/g, ""), 10) : null;
+}
+
+export function streamSizeMb(s) {
+  const m = /(?:💾\s*)?(\d+(?:\.\d+)?)\s*(GB|GiB|MB|MiB)/i.exec(`${s.title || ""} ${s.name || ""}`);
+  if (!m) return null;
+  const n = parseFloat(m[1]);
+  return m[2].toUpperCase().startsWith("G") ? n * 1024 : n;
+}
+
+export function streamMagnet(s) {
+  if (!s.infoHash || !/^[a-f0-9]{40}$/i.test(s.infoHash)) return null;
+  const extraTr = (s.sources || []).filter((t) => /^(?:udp|https?):\/\//i.test(t));
+  const trackers = [...new Set([...extraTr, ...DEFAULT_TRACKERS])];
+  return `magnet:?xt=urn:btih:${s.infoHash.toLowerCase()}${trackers.map((t) => `&tr=${encodeURIComponent(t)}`).join("")}`;
+}
+
+export function streamDedupKey(s) {
+  if (s.infoHash && /^[a-f0-9]{40}$/i.test(s.infoHash)) {
+    return `bt:${s.infoHash.toLowerCase()}:${s.fileIdx ?? -1}`;
+  }
+  return s.url ? `url:${s.url}` : null;
+}
+
+export function streamDetailSummary(s, index, episode, seasonEpisodes) {
+  const tags = [];
+  if (index === 0) tags.push("Recommended");
+  const cov = detectMultiEpisodeCoverage(s, episode, seasonEpisodes);
+  if (cov && cov.isMultiEpisode) tags.push(cov.badgeLabel);
+  if (s.url && s.url.startsWith("https://")) tags.push("Direct");
+  const mb = streamSizeMb(s);
+  if (mb) tags.push(mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+  const seeds = streamSeeds(s);
+  if (seeds != null) tags.push(`${seeds} peers`);
+  const raw = `${s.name || ""} ${s.title || ""}`;
+  if (/\batmos\b/i.test(raw)) tags.push("Atmos");
+  else if (/\b(?:ddp?5\.?1|5\.1|eac3|ac3|dts)\b/i.test(raw)) tags.push("5.1");
+  if (/\bhdr10\+?\b|\bhdr\b/i.test(raw)) tags.push("HDR");
+  return tags.join(" • ") || "Video source";
+}
+
+export async function findSources(title, episode, preferredQuality = "1080p") {
+  const addonType = title.kind === "SERIES" ? "series" : "movie";
+  const id = episode ? `${title.imdbId}:${episode.season}:${episode.episode}` : title.imdbId;
+  const data = await proxyJson(`${TORRENTIO}/stream/${addonType}/${id}.json`);
+  const raw = (data.streams || []).filter((s) => (s.url && s.url.startsWith("https://")) || streamMagnet(s));
+  const seen = new Set();
+  const dedup = [];
+  for (const s of raw) {
+    const k = `${s.url || ""}|${s.infoHash || ""}|${s.fileIdx ?? -1}`;
+    if (!seen.has(k)) { seen.add(k); dedup.push(s); }
+  }
+  const pref = /2160p|4k/i.test(preferredQuality) ? "4K" : preferredQuality.toLowerCase();
+  const maxMb = episode ? 4200 : 12500;
+  return dedup
+    .map((s) => {
+      const seeds = streamSeeds(s);
+      const direct = Boolean(s.url && s.url.startsWith("https://"));
+      const q = streamQuality(s);
+      const matchPref = q && q.toLowerCase() === pref.toLowerCase();
+      const hd = q === "1080p" || q === "720p";
+      const mb = streamSizeMb(s);
+      const remux = /\b(?:remux|bdremux)\b/i.test(`${s.name || ""} ${s.title || ""}`) || (mb && mb > maxMb && pref !== "4K");
+      const bonus = isBonusExtraStream(s, episode);
+      let grp = 8;
+      if (bonus) grp = 9;
+      else if (direct && matchPref) grp = 0;
+      else if (direct) grp = 1;
+      else if (seeds > 0 && matchPref && !remux) grp = 2;
+      else if (seeds > 0 && hd && !remux) grp = 3;
+      else if (seeds > 0 && matchPref) grp = 4;
+      else if (seeds > 0 && hd) grp = 5;
+      else if (seeds > 0) grp = 6;
+      else if (seeds == null) grp = 7;
+      return { s, grp, seeds: seeds || 0 };
+    })
+    .sort((a, b) => a.grp - b.grp || b.seeds - a.seeds)
+    .map((x) => x.s);
+}
+
+export async function findSubtitles(title, episode) {
+  const addonType = title.kind === "SERIES" ? "series" : "movie";
+  const id = episode ? `${title.imdbId}:${episode.season}:${episode.episode}` : title.imdbId;
+  for (const base of OPENSUBS) {
+    try {
+      const data = await proxyJson(`${base}/subtitles/${addonType}/${id}.json`, { timeoutMs: 8000 });
+      const subs = (data.subtitles || []).filter((s) => s.url && s.url.startsWith("https://"));
+      if (subs.length) return subs.slice(0, 20);
+    } catch {}
+  }
+  return [];
+}
+
+export async function findIntroSegments(title, episode) {
+  if (title.kind === "SERIES" && (!episode || episode.season < 1)) return [];
+  const params = new URLSearchParams({ imdb_id: title.imdbId });
+  if (!episode) params.set("is_movie", "true");
+  else { params.set("season", String(episode.season)); params.set("episode", String(episode.episode)); }
+  try {
+    const doc = await proxyJson(`${INTRODB}?${params.toString()}`, { timeoutMs: 6000 });
+    const out = [];
+    for (const [field, action] of [["intro", "Skip Intro"], ["recap", "Skip Recap"], ["outro", "Skip Credits"]]) {
+      const m = doc[field];
+      if (!m || m.confidence < 0.8) continue;
+      const start = (m.start_ms || 0) / 1000;
+      const end = (m.end_ms || 0) / 1000;
+      if (end - start >= 2) out.push({ type: field, action, start, end });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+// ============================================================================
+// SIMKL Sync Helpers (Device PIN Auth + History/Watchlist Sync)
+// ============================================================================
+export async function simklStartPin() {
+  return proxyJson(`https://api.simkl.com/oauth/pin?client_id=${SIMKL_CLIENT_ID}`);
+}
+
+export async function simklPollPin(userCode) {
+  return proxyJson(`https://api.simkl.com/oauth/pin/${encodeURIComponent(userCode)}?client_id=${SIMKL_CLIENT_ID}`);
+}
+
+export async function simklProfile(token) {
+  return proxyJson("https://api.simkl.com/users/settings", {
+    headers: { Authorization: `Bearer ${token}`, "simkl-api-key": SIMKL_CLIENT_ID },
+  });
+}
+
+export async function simklMarkWatched(token, imdbId, isSeries, season, episode) {
+  const body = isSeries
+    ? { shows: [{ ids: { imdb: imdbId }, seasons: [{ number: season, episodes: [{ number: episode }] }] }] }
+    : { movies: [{ ids: { imdb: imdbId } }] };
+  return proxyJson("https://api.simkl.com/sync/history", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "simkl-api-key": SIMKL_CLIENT_ID,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function simklAddWatchlist(token, imdbId, isSeries, status = "plantowatch") {
+  const body = isSeries
+    ? { shows: [{ to: status, ids: { imdb: imdbId } }] }
+    : { movies: [{ to: status, ids: { imdb: imdbId } }] };
+  return proxyJson("https://api.simkl.com/sync/add-to-list", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "simkl-api-key": SIMKL_CLIENT_ID,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
