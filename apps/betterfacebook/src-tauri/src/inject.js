@@ -816,48 +816,15 @@
     closeContextMenu();
     if (!items.length) return;
 
-    const isLight = (document.documentElement?.className || '').includes('__fb-light-mode') && !isAuthScreen();
     const menu = document.createElement('div');
     menu.id = 'bf-ctx-menu';
-    menu.style.cssText = [
-      'position:fixed',
-      'z-index:2147483647',
-      `background:${isLight ? '#ffffff' : '#242526'}`,
-      `color:${isLight ? '#050505' : '#e4e6eb'}`,
-      `border:1px solid ${isLight ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.1)'}`,
-      'border-radius:10px',
-      'padding:5px',
-      'min-width:176px',
-      'box-shadow:0 8px 24px rgba(0,0,0,0.38)',
-      "font-family:'Segoe UI Historic','Segoe UI',Helvetica,Arial,sans-serif",
-      'font-size:14px',
-      'user-select:none',
-    ].join(';');
+    menu.setAttribute('role', 'menu');
 
     items.forEach((item) => {
       const btn = document.createElement('button');
       btn.type = 'button';
+      btn.setAttribute('role', 'menuitem');
       btn.textContent = item.label;
-      btn.style.cssText = [
-        'display:flex',
-        'align-items:center',
-        'width:100%',
-        'border:none',
-        'background:transparent',
-        'color:inherit',
-        'font:inherit',
-        'font-weight:500',
-        'padding:8px 11px',
-        'border-radius:7px',
-        'cursor:pointer',
-        'text-align:left',
-      ].join(';');
-      btn.onmouseenter = () => {
-        btn.style.background = isLight ? '#f0f2f5' : 'rgba(255,255,255,0.08)';
-      };
-      btn.onmouseleave = () => {
-        btn.style.background = 'transparent';
-      };
       btn.onclick = (ev) => {
         ev.stopPropagation();
         const fn = item.action;
@@ -1247,30 +1214,7 @@
       btn.title = 'Close (Esc)';
       btn.setAttribute('aria-label', 'Close');
       btn.innerHTML =
-        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#e4e6eb" stroke-width="2.3" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
-      btn.style.cssText = [
-        'position:fixed',
-        'top:14px',
-        'left:16px',
-        'z-index:2147483646',
-        'width:40px',
-        'height:40px',
-        'border-radius:50%',
-        'border:1px solid rgba(255,255,255,0.14)',
-        'background:rgba(24,25,26,0.86)',
-        'display:inline-flex',
-        'align-items:center',
-        'justify-content:center',
-        'cursor:pointer',
-        'box-shadow:0 4px 14px rgba(0,0,0,0.45)',
-        'transition:background 0.14s,transform 0.12s',
-      ].join(';');
-      btn.onmouseenter = () => {
-        btn.style.background = '#3a3b3c';
-      };
-      btn.onmouseleave = () => {
-        btn.style.background = 'rgba(24,25,26,0.86)';
-      };
+        '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
       btn.onclick = (e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -1455,15 +1399,24 @@
       #bf-composer-status {
         position: fixed;
         z-index: 2147483647;
-        inset: auto 16px 20px auto;
-        max-width: min(360px, calc(100% - 32px));
-        padding: 12px 16px;
-        border-radius: 8px;
-        background: #252728;
-        color: #f5f6f7;
-        font: 14px 'Segoe UI', sans-serif;
-        box-shadow: 0 2px 12px #0006;
+        bottom: 18px;
+        right: 18px;
+        max-width: min(360px, calc(100vw - 36px));
+        padding: 11px 14px;
+        border-radius: 10px;
+        background: #242526;
+        color: #e4e6eb;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        font: 500 14px 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
+        line-height: 1.35;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
         animation: bf-toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      html.__fb-light-mode #bf-composer-status {
+        background: #ffffff;
+        color: #050505;
+        border-color: rgba(0, 0, 0, 0.1);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
       }
       @keyframes bf-toast-in {
         from { opacity: 0; transform: translateY(10px) scale(0.97); }
@@ -1474,8 +1427,83 @@
         to { opacity: 1; }
       }
       #bf-ctx-menu {
+        position: fixed;
+        z-index: 2147483647;
+        background: #242526;
+        color: #e4e6eb;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 10px;
+        padding: 4px;
+        min-width: 180px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+        font-family: 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
+        font-size: 14px;
+        user-select: none;
         animation: bf-menu-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
         transform-origin: top left;
+      }
+      html.__fb-light-mode #bf-ctx-menu {
+        background: #ffffff;
+        color: #050505;
+        border-color: rgba(0, 0, 0, 0.1);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+      }
+      #bf-ctx-menu button {
+        display: flex;
+        align-items: center;
+        width: 100%;
+        border: none;
+        background: transparent;
+        color: inherit;
+        font-family: inherit;
+        font-size: 14px;
+        font-weight: 500;
+        padding: 8px 11px;
+        border-radius: 6px;
+        cursor: pointer;
+        text-align: left;
+        transition: background 140ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      #bf-ctx-menu button:hover {
+        background: rgba(255, 255, 255, 0.08);
+      }
+      html.__fb-light-mode #bf-ctx-menu button:hover {
+        background: #f2f2f2;
+      }
+      #bf-ctx-menu button:active {
+        transform: scale(0.985);
+      }
+      #bf-ctx-menu button:focus-visible {
+        outline: 2px solid #0866ff;
+        outline-offset: -2px;
+      }
+      #bf-viewer-close {
+        position: fixed;
+        top: 14px;
+        left: 16px;
+        z-index: 2147483646;
+        width: 40px;
+        height: 40px;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(24, 25, 26, 0.86);
+        color: #e4e6eb;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+        transition: background 140ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      #bf-viewer-close:hover {
+        background: #3a3b3c;
+      }
+      #bf-viewer-close:active {
+        transform: scale(0.94);
+      }
+      #bf-viewer-close:focus-visible {
+        outline: 2px solid #0866ff;
+        outline-offset: 2px;
       }
       @keyframes bf-menu-in {
         from { opacity: 0; transform: scale(0.96); }
@@ -1520,7 +1548,7 @@
         border-left: 1px solid rgba(255, 255, 255, 0.08) !important;
       }
       html[data-bf-messenger="1"].__fb-light-mode [data-bf-edge-divider="1"] {
-        border-left-color: rgba(0, 0, 0, 0.1) !important;
+        border-left-color: #e4e6eb !important;
       }
 
       /* Keep Messenger image/video preview lightboxes clear of the top Download & action buttons */
@@ -1579,45 +1607,85 @@
         z-index: 2147483644;
         display: flex;
         align-items: center;
-        gap: 10px;
-        max-width: calc(100vw - 32px);
-        padding: 9px 12px;
+        gap: 8px;
+        max-width: calc(100vw - 36px);
+        padding: 10px 12px;
         border-radius: 10px;
         background: #242526;
         color: #e4e6eb;
-        border: 1px solid rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.1);
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
-        font: 500 13px 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
+        font-family: 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
+        font-size: 13px;
+        font-weight: 500;
+        animation: bf-toast-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
       }
       html.__fb-light-mode #bf-e2ee-helper {
         background: #ffffff;
         color: #050505;
-        border-color: rgba(0, 0, 0, 0.12);
+        border-color: rgba(0, 0, 0, 0.1);
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
       }
       #bf-e2ee-helper button.bf-e2ee-repair {
         border: none;
-        border-radius: 7px;
-        padding: 6px 11px;
+        border-radius: 8px;
+        height: 30px;
+        padding: 0 12px;
         background: #0866ff;
         color: #ffffff;
-        font: 600 12.5px inherit;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 600;
         cursor: pointer;
         white-space: nowrap;
+        transition: background 140ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
       }
-      #bf-e2ee-helper button.bf-e2ee-repair:hover { filter: brightness(1.08); }
-      #bf-e2ee-helper button.bf-e2ee-repair:disabled { opacity: 0.65; cursor: progress; }
+      #bf-e2ee-helper button.bf-e2ee-repair:hover { background: #1b74ff; }
+      html.__fb-light-mode #bf-e2ee-helper button.bf-e2ee-repair:hover { background: #075ce5; }
+      #bf-e2ee-helper button.bf-e2ee-repair.bf-e2ee-secondary {
+        background: #3a3b3c;
+        color: #e4e6eb;
+      }
+      #bf-e2ee-helper button.bf-e2ee-repair.bf-e2ee-secondary:hover { background: #4e4f50; }
+      html.__fb-light-mode #bf-e2ee-helper button.bf-e2ee-repair.bf-e2ee-secondary {
+        background: #e4e6eb;
+        color: #050505;
+      }
+      html.__fb-light-mode #bf-e2ee-helper button.bf-e2ee-repair.bf-e2ee-secondary:hover { background: #d8dadf; }
+      #bf-e2ee-helper button.bf-e2ee-repair.bf-e2ee-secondary.armed,
+      html.__fb-light-mode #bf-e2ee-helper button.bf-e2ee-repair.bf-e2ee-secondary.armed {
+        background: #f02849;
+        color: #ffffff;
+      }
+      #bf-e2ee-helper button.bf-e2ee-repair:active { transform: scale(0.96); }
+      #bf-e2ee-helper button.bf-e2ee-repair:disabled { opacity: 0.6; cursor: progress; transform: none; }
+      #bf-e2ee-helper button.bf-e2ee-repair:focus-visible,
+      #bf-e2ee-helper button.bf-e2ee-dismiss:focus-visible {
+        outline: 2px solid #0866ff;
+        outline-offset: 2px;
+      }
       #bf-e2ee-helper button.bf-e2ee-dismiss {
         border: none;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
         background: transparent;
         color: inherit;
-        opacity: 0.7;
-        font-size: 14px;
-        line-height: 1;
-        padding: 4px;
+        opacity: 0.72;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         cursor: pointer;
+        flex-shrink: 0;
+        transition: background 140ms ease, opacity 140ms ease;
       }
-      #bf-e2ee-helper button.bf-e2ee-dismiss:hover { opacity: 1; }
+      #bf-e2ee-helper button.bf-e2ee-dismiss:hover {
+        opacity: 1;
+        background: rgba(255, 255, 255, 0.08);
+      }
+      html.__fb-light-mode #bf-e2ee-helper button.bf-e2ee-dismiss:hover {
+        background: #f2f2f2;
+      }
 
       /* ── Multi-Column Masonry Feed (2 & 3 Columns) on Home ── */
       html[data-bf-home="1"][data-bf-cols="2"] [role="main"],
@@ -1656,7 +1724,11 @@
       @media (prefers-reduced-motion: reduce) {
         #bf-composer-status,
         #bf-ctx-menu,
+        #bf-ctx-menu button,
+        #bf-viewer-close,
         #bf-e2ee-helper,
+        #bf-e2ee-helper button,
+        #bf-auth-switch,
         html[data-bf-home="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] > * {
           animation: none !important;
           transition: none !important;
@@ -1748,18 +1820,40 @@
         z-index: 2147483645;
         box-sizing: border-box;
         max-width: calc(100vw - 40px);
-        min-height: 36px;
+        height: 36px;
         padding: 0 15px;
         border-radius: 999px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
+        border: 1px solid rgba(255, 255, 255, 0.12);
         background: #242526;
         color: #e4e6eb;
-        font: 600 13.5px 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
+        font-family: 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
+        font-size: 14px;
+        font-weight: 600;
         cursor: pointer;
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        transition: background 140ms ease, transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      #bf-auth-switch:hover {
+        background: #3a3b3c;
+      }
+      html.__fb-light-mode #bf-auth-switch {
+        background: #ffffff;
+        color: #050505;
+        border-color: rgba(0, 0, 0, 0.12);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+      }
+      html.__fb-light-mode #bf-auth-switch:hover {
+        background: #f2f2f2;
+      }
+      #bf-auth-switch:active {
+        transform: scale(0.97);
+      }
+      #bf-auth-switch:focus-visible {
+        outline: 2px solid #0866ff;
+        outline-offset: 2px;
       }
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -1875,24 +1969,26 @@
       let repairArmTimer = 0;
       const repairBtn = document.createElement('button');
       repairBtn.type = 'button';
-      repairBtn.className = 'bf-e2ee-repair';
-      repairBtn.style.background = 'rgba(255, 255, 255, 0.14)';
+      repairBtn.className = 'bf-e2ee-repair bf-e2ee-secondary';
       repairBtn.textContent = 'Repair Messenger';
       repairBtn.onclick = () => {
-        // Soft repair never deletes the E2EE device key, but a second tap avoids accidental
+        // Soft repair never deletes the E2EE device key, but a second click avoids accidental
         // restarts while Messenger is still decrypting.
         if (!repairArmed) {
           repairArmed = true;
-          repairBtn.textContent = 'Tap again to confirm';
+          repairBtn.classList.add('armed');
+          repairBtn.textContent = 'Confirm Repair';
           clearTimeout(repairArmTimer);
           repairArmTimer = setTimeout(() => {
             repairArmed = false;
+            repairBtn.classList.remove('armed');
             repairBtn.textContent = 'Repair Messenger';
           }, 5000);
           return;
         }
         clearTimeout(repairArmTimer);
         repairArmed = false;
+        repairBtn.classList.remove('armed');
         repairBtn.disabled = true;
         repairBtn.textContent = 'Repairing…';
         invoke('repair_messenger_e2ee')?.catch(() => {
@@ -1906,7 +2002,8 @@
       dismissBtn.className = 'bf-e2ee-dismiss';
       dismissBtn.title = 'Dismiss';
       dismissBtn.setAttribute('aria-label', 'Dismiss');
-      dismissBtn.textContent = '✕';
+      dismissBtn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>';
       dismissBtn.onclick = () => {
         e2eeHelperDismissedPath = curPath;
         removeE2eeHelper();

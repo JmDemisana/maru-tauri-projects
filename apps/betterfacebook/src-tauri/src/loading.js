@@ -14,14 +14,14 @@
       place-items: center;
       background: #18191a;
       color: #e4e6eb;
-      font: 600 17px 'Segoe UI', Arial, sans-serif;
+      font: 600 17px 'Segoe UI Historic', 'Segoe UI', Helvetica, Arial, sans-serif;
       transition: opacity 160ms ease-out;
     }
     @media (prefers-color-scheme: light) {
-      #bf-startup-cover { background: #f0f2f5; color: #1c1e21; }
+      #bf-startup-cover { background: #f0f2f5; color: #050505; }
     }
     html.__fb-dark-mode #bf-startup-cover { background: #18191a; color: #e4e6eb; }
-    html.__fb-light-mode #bf-startup-cover { background: #f0f2f5; color: #1c1e21; }
+    html.__fb-light-mode #bf-startup-cover { background: #f0f2f5; color: #050505; }
     @media (prefers-reduced-motion: no-preference) {
       #bf-startup-cover span { animation: bf-startup-pulse 1.1s ease-in-out infinite alternate; }
       @keyframes bf-startup-pulse { from { opacity: 0.55; } to { opacity: 1; } }

@@ -1794,6 +1794,7 @@ pub fn run() {
             std::fs::create_dir_all(&shell_data_dir)?;
             let shell_builder = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
                 .data_directory(shell_data_dir)
+                .background_color(Color(24, 25, 26, 255))
                 .initialization_script(format!(
                     "window.__BF_INITIAL_SETTINGS__ = {shell_init_json};"
                 ));
