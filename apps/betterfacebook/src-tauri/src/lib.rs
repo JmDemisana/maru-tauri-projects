@@ -1,9 +1,11 @@
 pub mod settings;
+pub mod updater;
 
 use settings::{
     ensure_all_e2ee_migrated, load_early, normalize_fb_origin, profile_webview_dir,
     repair_e2ee_storage, save_early, wipe_profile, AccountProfile, BetterFacebookSettings,
 };
+use updater::UpdateCheckResult;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     Arc, Mutex,
@@ -26,8 +28,10 @@ fn fb_origin_url(settings: &BetterFacebookSettings, path: &str) -> String {
 }
 
 const SIDEBAR_WIDTH_LOGICAL: f64 = 204.0;
-const INITIAL_WIDTH: f64 = 1360.0;
-const INITIAL_HEIGHT: f64 = 860.0;
+const SIDEBAR_COMPACT_WIDTH_LOGICAL: f64 = 64.0;
+const SIDEBAR_COMPACT_BREAKPOINT_LOGICAL: f64 = 1020.0;
+const INITIAL_WIDTH: f64 = 1240.0;
+const INITIAL_HEIGHT: f64 = 780.0;
 
 const TRACKING_PARAMS: &[&str] = &[
     "fbclid",
@@ -47,6 +51,10 @@ static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
 static FB_REOPENING: AtomicBool = AtomicBool::new(false);
 static IS_AUTH_SCREEN: AtomicBool = AtomicBool::new(false);
 static IS_LIGHT: AtomicBool = AtomicBool::new(false);
+static IS_COMPACT_RAIL: AtomicBool = AtomicBool::new(false);
+static WAS_NARROW_WINDOW: AtomicBool = AtomicBool::new(false);
+static NARROW_EXPAND_OVERRIDE: AtomicBool = AtomicBool::new(false);
+static UPDATING: AtomicBool = AtomicBool::new(false);
 static WEBVIEW_BROWSER_PID: AtomicU32 = AtomicU32::new(0);
 #[cfg(target_os = "windows")]
 const APP_USER_MODEL_ID: &str = "com.maru.betterfacebook";
@@ -255,6 +263,22 @@ fn build_inject_bundle(settings: &BetterFacebookSettings, startup_thread: Option
     )
 }
 
+fn compute_sidebar_layout(app: &AppHandle, logical_width: f64) -> (bool, bool, f64) {
+    let is_narrow = logical_width < SIDEBAR_COMPACT_BREAKPOINT_LOGICAL;
+    let prev_narrow = WAS_NARROW_WINDOW.swap(is_narrow, Ordering::Relaxed);
+    if prev_narrow != is_narrow {
+        NARROW_EXPAND_OVERRIDE.store(false, Ordering::Relaxed);
+    }
+    let user_collapsed = current_settings(app).sidebar_collapsed;
+    let compact = user_collapsed || (is_narrow && !NARROW_EXPAND_OVERRIDE.load(Ordering::Relaxed));
+    let width = if compact {
+        SIDEBAR_COMPACT_WIDTH_LOGICAL
+    } else {
+        SIDEBAR_WIDTH_LOGICAL
+    };
+    (compact, is_narrow, width)
+}
+
 fn relayout_webviews(app: &AppHandle) {
     let Some(win) = app.get_window("main") else {
         return;
@@ -270,7 +294,10 @@ fn relayout_webviews(app: &AppHandle) {
     }
 
     let scale = win.scale_factor().unwrap_or(1.0);
-    let sidebar_phys = ((SIDEBAR_WIDTH_LOGICAL * scale).round() as u32).min(phys.width);
+    let logical_w = phys.width as f64 / scale;
+    let (compact, is_narrow, sidebar_logical) = compute_sidebar_layout(app, logical_w);
+    let compact_changed = IS_COMPACT_RAIL.swap(compact, Ordering::Relaxed) != compact;
+    let sidebar_phys = ((sidebar_logical * scale).round() as u32).min(phys.width);
     let overlay_open = OVERLAY_OPEN.load(Ordering::SeqCst);
     let reopening = FB_REOPENING.load(Ordering::SeqCst);
     let auth_screen = IS_AUTH_SCREEN.load(Ordering::SeqCst);
@@ -280,6 +307,9 @@ fn relayout_webviews(app: &AppHandle) {
     };
 
     if let Some(shell) = app.get_webview("shell") {
+        if compact_changed {
+            let _ = shell.eval(&format!("window.__shellSetCompact?.({compact}, {is_narrow});"));
+        }
         if auth_screen && !overlay_open && !reopening {
             let _ = shell.hide();
         } else {
@@ -924,11 +954,18 @@ fn save_settings(
         ..settings
     };
     cleaned.feed_columns = cleaned.feed_columns.clamp(1, 3);
+    let sidebar_changed = cleaned.sidebar_collapsed != guard.sidebar_collapsed;
     save_early(&cleaned)?;
     *guard = cleaned.clone();
     drop(guard);
     #[cfg(target_os = "windows")]
     BLOCK_ADS.store(cleaned.block_ads, Ordering::Relaxed);
+    if sidebar_changed {
+        if !cleaned.sidebar_collapsed {
+            NARROW_EXPAND_OVERRIDE.store(false, Ordering::Relaxed);
+        }
+        relayout_webviews(&app);
+    }
     broadcast_settings(&app, &cleaned);
     Ok(cleaned)
 }
@@ -1035,6 +1072,10 @@ fn set_overlay_open(app: AppHandle, open: bool, section: Option<String>) {
                 let _ = shell.eval("window.__shellOpenAccountSwitcher?.();");
             } else if section.as_deref() == Some("settings") {
                 let _ = shell.eval("window.__shellOpenSettings?.(false);");
+            } else if section.as_deref() == Some("search") {
+                let _ = shell.eval("window.__shellOpenSearch?.(false);");
+            } else if section.as_deref() == Some("updates") {
+                let _ = shell.eval("window.__shellOpenUpdates?.(false);");
             } else {
                 let _ = shell.eval("window.__shellOverlayOpened?.();");
             }
@@ -1273,6 +1314,128 @@ fn toggle_main_fullscreen(app: AppHandle) -> Result<bool, String> {
     let next = !window.is_fullscreen().map_err(|e| e.to_string())?;
     window.set_fullscreen(next).map_err(|e| e.to_string())?;
     Ok(next)
+}
+
+#[tauri::command]
+fn toggle_sidebar_collapse(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BetterFacebookSettings, String> {
+    let is_narrow = WAS_NARROW_WINDOW.load(Ordering::Relaxed);
+    let currently_compact = IS_COMPACT_RAIL.load(Ordering::Relaxed);
+    let mut guard = state
+        .settings
+        .lock()
+        .map_err(|_| "Failed to lock settings".to_string())?;
+    let mut next = guard.clone();
+    let mut should_save = false;
+
+    if currently_compact {
+        if next.sidebar_collapsed {
+            next.sidebar_collapsed = false;
+            should_save = true;
+        }
+        if is_narrow {
+            NARROW_EXPAND_OVERRIDE.store(true, Ordering::Relaxed);
+        }
+    } else if is_narrow {
+        NARROW_EXPAND_OVERRIDE.store(false, Ordering::Relaxed);
+    } else {
+        next.sidebar_collapsed = true;
+        should_save = true;
+    }
+
+    if should_save {
+        save_early(&next)?;
+        *guard = next.clone();
+    }
+    drop(guard);
+    broadcast_settings(&app, &next);
+    relayout_webviews(&app);
+    Ok(next)
+}
+
+#[tauri::command]
+async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    updater::fetch_latest_update_info().await
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    if UPDATING.swap(true, Ordering::SeqCst) {
+        return Err("An update is already in progress.".to_string());
+    }
+    let result = async {
+        let info = updater::fetch_latest_update_info().await?;
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+            let installer_path = updater::download_and_verify_installer(&info).await?;
+            let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
+            let host_pid = std::process::id();
+            let webview_pid = WEBVIEW_BROWSER_PID.load(Ordering::Relaxed);
+
+            // Close WebView2 controllers first so Messenger's E2EE IndexedDB flushes cleanly.
+            QUITTING.store(true, Ordering::SeqCst);
+            release_single_instance();
+            let app_for_close = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(win) = app_for_close.get_window("main") {
+                    let _ = win.hide();
+                }
+                close_webviews(&app_for_close);
+            });
+
+            let app_for_exit = app.clone();
+            std::thread::spawn(move || {
+                if webview_pid != 0 {
+                    wait_for_previous_pid(webview_pid);
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                let esc = |p: &std::path::Path| p.to_string_lossy().replace('\'', "''");
+                let inst_ps = esc(&installer_path);
+                let exe_ps = esc(&exe_path);
+                let script = format!(
+                    "$ErrorActionPreference='SilentlyContinue'; \
+                     try {{ Wait-Process -Id {host_pid} -Timeout 15 }} catch {{}}; \
+                     Start-Sleep -Milliseconds 300; \
+                     $p = Start-Process -FilePath '{inst_ps}' -ArgumentList '/S' -Wait -PassThru; \
+                     Remove-Item -LiteralPath '{inst_ps}' -Force; \
+                     if ($p -and $p.ExitCode -eq 0 -and (Test-Path -LiteralPath '{exe_ps}')) {{ \
+                       Start-Process -FilePath '{exe_ps}'; \
+                     }}"
+                );
+                let _ = std::process::Command::new("powershell.exe")
+                    .args([
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        &script,
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn();
+                app_for_exit.exit(0);
+            });
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let url = Url::parse(&info.release_url).map_err(|e| e.to_string())?;
+            open_in_default_browser(&app, &url);
+            Ok(())
+        }
+    }
+    .await;
+
+    if result.is_err() {
+        UPDATING.store(false, Ordering::SeqCst);
+    }
+    result
 }
 
 #[tauri::command]
@@ -1517,15 +1680,20 @@ fn add_facebook_webview(
             }
         });
 
+    let phys = window.inner_size()?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let logical_w = (phys.width as f64 / scale).max(520.0);
+    let logical_h = (phys.height as f64 / scale).max(480.0);
+    let (_, _, sidebar_logical) = compute_sidebar_layout(app, logical_w);
     let position: tauri::Position = if reopening.is_some() {
-        PhysicalPosition::new(window.inner_size()?.width as i32, 0).into()
+        PhysicalPosition::new(phys.width as i32, 0).into()
     } else {
-        LogicalPosition::new(SIDEBAR_WIDTH_LOGICAL, 0.0).into()
+        LogicalPosition::new(sidebar_logical, 0.0).into()
     };
     let fb_webview = window.add_child(
         fb_builder,
         position,
-        LogicalSize::new(INITIAL_WIDTH - SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
+        LogicalSize::new((logical_w - sidebar_logical).max(320.0), logical_h),
     )?;
 
     configure_webview2_native_ux(&fb_webview);
@@ -1639,6 +1807,9 @@ pub fn run() {
             repair_messenger_e2ee,
             open_external_url,
             toggle_main_fullscreen,
+            toggle_sidebar_collapse,
+            check_for_updates,
+            install_update,
             trim_memory,
             focus_main_window,
             quit_app
@@ -1698,6 +1869,8 @@ pub fn run() {
                 )?;
                 let ram_item =
                     MenuItem::with_id(app, "trim_ram", "Free Up Memory", true, None::<&str>)?;
+                let updates_item =
+                    MenuItem::with_id(app, "updates", "Check for Updates", true, None::<&str>)?;
                 let sep = PredefinedMenuItem::separator(app)?;
                 let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
@@ -1710,6 +1883,7 @@ pub fn run() {
                         &restart_messenger_item,
                         &repair_e2ee_item,
                         &ram_item,
+                        &updates_item,
                         &sep,
                         &quit_item,
                     ],
@@ -1747,6 +1921,14 @@ pub fn run() {
                         "trim_ram" => {
                             trim_memory(app.clone());
                         }
+                        "updates" => {
+                            OVERLAY_OPEN.store(true, Ordering::SeqCst);
+                            restore_and_focus_main(app);
+                            if let Some(shell) = app.get_webview("shell") {
+                                let _ = shell.eval("window.__shellOpenUpdates?.(false);");
+                                let _ = shell.set_focus();
+                            }
+                        }
                         "quit" => quit_app(app.clone()),
                         _ => {}
                     })
@@ -1777,7 +1959,7 @@ pub fn run() {
                 .title("Facebook")
                 .theme(Some(Theme::Dark))
                 .inner_size(INITIAL_WIDTH, INITIAL_HEIGHT)
-                .min_inner_size(860.0, 560.0)
+                .min_inner_size(520.0, 480.0)
                 .center()
                 .visible(!start_minimized);
 
@@ -1792,17 +1974,33 @@ pub fn run() {
                 serde_json::to_string(&initial_settings).unwrap_or_else(|_| "{}".to_string());
             let shell_data_dir = settings::local_data_dir_early().join("shell");
             std::fs::create_dir_all(&shell_data_dir)?;
+            let initial_sidebar_w = if initial_settings.sidebar_collapsed {
+                IS_COMPACT_RAIL.store(true, Ordering::Relaxed);
+                SIDEBAR_COMPACT_WIDTH_LOGICAL
+            } else {
+                SIDEBAR_WIDTH_LOGICAL
+            };
+            let app_for_shell_load = app.handle().clone();
             let shell_builder = WebviewBuilder::new("shell", WebviewUrl::App("index.html".into()))
                 .data_directory(shell_data_dir)
                 .background_color(Color(24, 25, 26, 255))
                 .initialization_script(format!(
-                    "window.__BF_INITIAL_SETTINGS__ = {shell_init_json};"
-                ));
+                    "window.__BF_INITIAL_SETTINGS__ = {shell_init_json}; window.__BF_APP_VERSION__ = {:?};",
+                    updater::CURRENT_VERSION
+                ))
+                .on_page_load(move |webview, payload| {
+                    if payload.event() == PageLoadEvent::Finished {
+                        let compact = IS_COMPACT_RAIL.load(Ordering::Relaxed);
+                        let narrow = WAS_NARROW_WINDOW.load(Ordering::Relaxed);
+                        let _ = webview.eval(&format!("window.__shellSetCompact?.({compact}, {narrow});"));
+                        relayout_webviews(&app_for_shell_load);
+                    }
+                });
 
             let shell_webview = window.add_child(
                 shell_builder,
                 LogicalPosition::new(0.0, 0.0),
-                LogicalSize::new(SIDEBAR_WIDTH_LOGICAL, INITIAL_HEIGHT),
+                LogicalSize::new(initial_sidebar_w, INITIAL_HEIGHT),
             )?;
 
             configure_webview2_native_ux(&shell_webview);

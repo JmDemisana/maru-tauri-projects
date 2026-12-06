@@ -753,6 +753,11 @@
         invoke('set_overlay_open', { open: true, section: 'settings' })?.catch(() => {});
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && !e.repeat && !isEditableTarget(e.target)) {
+        e.preventDefault();
+        invoke('toggle_sidebar_collapse')?.catch(() => {});
+        return;
+      }
       if (e.key === 'F11' && !e.repeat) {
         e.preventDefault();
         invoke('toggle_main_fullscreen')?.catch(() => {});
@@ -1260,10 +1265,13 @@
         overflow-y: visible !important;
         max-height: none !important;
       }
+      html[data-bf-home="1"] [role="main"],
       html[data-bf-home="1"] [data-bf-feed-anc="1"],
       html[data-bf-home="1"] [data-bf-feed-list="1"],
       html[data-bf-home="1"] [data-bf-feed-list="1"][data-bf-masonry="1"] > * {
         min-width: 0 !important;
+        max-width: 100% !important;
+        box-sizing: border-box !important;
       }
 
       html::-webkit-scrollbar { width: 6px; height: 0px; }
@@ -1500,7 +1508,7 @@
 
       html[data-bf-home="1"] [data-bf-stories-box="1"] {
         width: 100% !important;
-        max-width: var(--bf-feed-span, 100%) !important;
+        max-width: min(var(--bf-feed-span, 100%), 100%) !important;
         margin-inline: auto !important;
         overflow: hidden !important;
         border-radius: 10px !important;
@@ -1552,7 +1560,7 @@
       }
       html[data-bf-shell="1"] [data-bf-media-stage="1"] {
         max-height: calc(100vh - 148px) !important;
-        max-width: calc(100vw - 120px) !important;
+        max-width: calc(100vw - clamp(48px, 8vw, 120px)) !important;
         object-fit: contain !important;
       }
 
@@ -1594,6 +1602,7 @@
         right: 18px;
         z-index: 2147483644;
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
         max-width: calc(100vw - 36px);
@@ -2875,9 +2884,24 @@
       ? new ResizeObserver(() => scheduleMasonryLayout(false))
       : null;
 
+  let resizeTimer = 0;
   window.addEventListener('resize', () => {
     scheduleMasonryLayout(false);
-    if (isMessengerPage() || isNotificationsPage()) scheduleScan();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = 0;
+      if (document.hidden) return;
+      const auth = isAuthScreen();
+      try {
+        syncStoryWidth();
+        scheduleMasonryLayout(false);
+        enforceEdgeToEdgeLayout(auth);
+        syncMessengerMediaViewer(auth);
+        syncDockedNotifsRail(auth);
+        syncWideScreenLayout(auth);
+        syncStickyColumnOffsets(auth);
+      } catch {}
+    }, 120);
   });
 
   window.addEventListener(
@@ -3034,12 +3058,12 @@
     }
 
     const containerW = feedEl.clientWidth || feedEl.parentElement?.clientWidth || 0;
-    if (containerW < 560) {
+    if (containerW < 880) {
       teardownMasonry(feedEl);
       return;
     }
 
-    const effCols = wantCols === 3 ? (containerW < 1040 ? 2 : 3) : 2;
+    const effCols = wantCols === 3 ? (containerW < 1300 ? 2 : 3) : 2;
     if (feedEl._bfLastEffCols && feedEl._bfLastEffCols !== effCols) {
       for (const ch of feedEl.children) {
         ch._bfLockedCol = null;
@@ -4435,7 +4459,7 @@
   function syncWideScreenLayout(auth = isAuthScreen()) {
     const vw = window.innerWidth || 0;
     const main = document.querySelector('[role="main"]');
-    if (auth || !main || vw < 920 || !isNotificationsPage(auth)) {
+    if (auth || !main || vw < 320 || !isNotificationsPage(auth)) {
       clearNotifLayoutTags();
       return;
     }
@@ -4448,7 +4472,7 @@
       let guard = 0;
       while (cur && cur !== main && guard++ < 10) {
         const r = cur.getBoundingClientRect();
-        if (r.width >= 420 && r.width <= 960) {
+        if (r.width >= 300 && r.width <= 960) {
           cards.add(cur);
         }
         cur = cur.parentElement;

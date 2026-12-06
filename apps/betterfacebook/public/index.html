@@ -127,6 +127,10 @@
       to { opacity: 1; transform: scaleY(1); }
     }
 
+    html.compact-rail {
+      --rail-w: 64px;
+    }
+
     /* ── Authentic Meta / iPadOS Left Rail (No duplicate logo header) ── */
     #sidebar {
       width: var(--rail-w);
@@ -142,6 +146,128 @@
 
     body.auth-mode #sidebar {
       display: none;
+    }
+
+    #btn-compact-search {
+      display: none;
+      flex-shrink: 0;
+    }
+
+    html.compact-rail #sidebar {
+      padding: 12px 8px 10px;
+      align-items: center;
+    }
+    html.compact-rail #search-form {
+      display: none;
+    }
+    html.compact-rail #btn-compact-search {
+      display: flex;
+    }
+    html.compact-rail .tab-list,
+    html.compact-rail .sidebar-bottom {
+      width: 100%;
+    }
+    html.compact-rail .tab-btn {
+      padding: 0;
+      justify-content: center;
+      gap: 0;
+    }
+    html.compact-rail .tab-label {
+      display: none;
+    }
+    html.compact-rail .nav-badge {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      min-width: 16px;
+      height: 16px;
+      padding: 0 4px;
+      font-size: 10px;
+      box-shadow: 0 0 0 2px var(--bg-rail);
+    }
+    html.compact-rail .profile-nav-avatar {
+      margin: 0;
+    }
+    html.compact-rail #post-error {
+      display: none !important;
+    }
+    html.compact-rail #btn-toggle-rail svg {
+      transform: rotate(180deg);
+    }
+
+    .sidebar-bottom {
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    #btn-toggle-rail svg {
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .update-dot {
+      display: none;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--blue);
+      flex-shrink: 0;
+    }
+    .update-dot.visible {
+      display: inline-block;
+      animation: bfBadgePop 180ms cubic-bezier(0.34, 1.4, 0.64, 1) both;
+    }
+    html.compact-rail .update-dot {
+      position: absolute;
+      top: 7px;
+      right: 7px;
+      box-shadow: 0 0 0 2px var(--bg-rail);
+    }
+
+    #menu-search-form {
+      display: none;
+    }
+    html.compact-rail #menu-search-form {
+      display: block;
+    }
+    #menu-search-form input {
+      background: var(--bg-surface);
+      border: 1px solid var(--card-border);
+      height: 42px;
+      font-size: 15px;
+    }
+    #menu-search-form input:focus {
+      border-color: var(--blue);
+    }
+
+    .update-banner {
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .update-banner-text {
+      min-width: 0;
+      flex: 1 1 200px;
+    }
+    .update-banner-text strong {
+      display: block;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .update-banner-text span {
+      display: block;
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .update-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
     }
 
     /* Native Meta Search Pill */
@@ -311,10 +437,6 @@
     }
 
     /* Bottom Profile / Menu Item (iPadOS style with real user avatar) */
-    .sidebar-bottom {
-      border-top: 1px solid var(--border);
-      padding-top: 8px;
-    }
     .profile-nav-avatar {
       position: relative;
       width: 28px;
@@ -759,6 +881,23 @@
     .logout-bar-btn.armed,
     .logout-bar-btn.armed:hover { background: var(--danger); color: #fff; }
 
+    @media (max-width: 720px) {
+      #menu-pane {
+        padding: 20px 16px 36px;
+      }
+      .profile-banner {
+        flex-wrap: wrap;
+      }
+      .ios-seg-btn {
+        font-size: 12.5px;
+      }
+    }
+    @media (max-width: 480px) {
+      .shortcuts-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after {
         animation: none !important;
@@ -775,7 +914,13 @@
         <input id="search-input" type="text" placeholder="Search Facebook" autocomplete="off" />
       </form>
 
-      <button class="tab-btn" id="btn-post" type="button">
+      <button class="tab-btn" id="btn-compact-search" type="button" title="Search Facebook" aria-label="Search Facebook">
+        <span class="icon-slot" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M10.5 3.5a7 7 0 1 0 4.35 12.48l4.33 4.34a.9.9 0 0 0 1.28-1.28l-4.34-4.33A7 7 0 0 0 10.5 3.5Zm-5.2 7a5.2 5.2 0 1 1 10.4 0 5.2 5.2 0 0 1-10.4 0Z"/></svg>
+        </span>
+      </button>
+
+      <button class="tab-btn" id="btn-post" type="button" title="Create Post">
         <span class="icon-slot" aria-hidden="true">
           <svg viewBox="0 0 28 28"><path d="M6.5 14h15M14 6.5v15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
         </span>
@@ -785,7 +930,7 @@
 
       <nav class="tab-list">
         <!-- Home (Meta Official 28x28 House Outline) -->
-        <button class="tab-btn active" type="button" data-route="home" data-url="https://www.facebook.com/">
+        <button class="tab-btn active" type="button" title="Home" data-route="home" data-url="https://www.facebook.com/">
           <span class="icon-slot" aria-hidden="true">
             <svg viewBox="0 0 28 28"><path d="M25.825 12.29C25.824 12.289 25.823 12.288 25.821 12.286L15.027 2.937C14.752 2.675 14.392 2.527 13.989 2.521 13.608 2.527 13.248 2.675 13.001 2.912L2.175 12.29C1.756 12.658 1.629 13.245 1.868 13.759 2.079 14.215 2.567 14.479 3.069 14.479L5 14.479 5 23.729C5 24.695 5.784 25.479 6.75 25.479L11 25.479C11.552 25.479 12 25.031 12 24.479L12 18.309C12 18.126 12.148 17.979 12.33 17.979L15.67 17.979C15.852 17.979 16 18.126 16 18.309L16 24.479C16 25.031 16.448 25.479 17 25.479L21.25 25.479C22.217 25.479 23 24.695 23 23.729L23 14.479 24.931 14.479C25.433 14.479 25.921 14.215 26.132 13.759 26.371 13.245 26.244 12.658 25.825 12.29ZM22.25 12.979C21.836 12.979 21.5 13.315 21.5 13.729L21.5 23.729C21.5 23.867 21.388 23.979 21.25 23.979L17.5 23.979 17.5 18.309C17.5 17.298 16.68 16.479 15.67 16.479L12.33 16.479C11.32 16.479 10.5 17.298 10.5 18.309L10.5 23.979 6.75 23.979C6.612 23.979 6.5 23.867 6.5 23.729L6.5 13.729C6.5 13.315 6.164 12.979 5.75 12.979L3.649 12.979 13.986 4.026 24.349 12.979 22.25 12.979Z"/></svg>
           </span>
@@ -793,7 +938,7 @@
         </button>
 
         <!-- Messenger -->
-        <button class="tab-btn" type="button" data-route="messenger" data-url="https://www.facebook.com/messages/">
+        <button class="tab-btn" type="button" title="Messenger" data-route="messenger" data-url="https://www.facebook.com/messages/">
           <span class="icon-slot" aria-hidden="true">
             <svg viewBox="0 0 24 24">
               <path class="messenger-bubble" d="M12 2.875c-5.13 0-9.125 3.79-9.125 8.825 0 2.63 1.08 4.93 2.86 6.53.42.37.67.9.69 1.46l.05 1.4 1.9-.84c.35-.15.72-.17 1.09-.07.81.23 1.66.34 2.53.34 5.13 0 9.125-3.79 9.125-8.82S17.13 2.875 12 2.875Z"/>
@@ -805,7 +950,7 @@
         </button>
 
         <!-- Notifications (Meta Official Bell Outline) -->
-        <button class="tab-btn" type="button" data-route="notifications" data-url="https://www.facebook.com/notifications/">
+        <button class="tab-btn" type="button" title="Notifications" data-route="notifications" data-url="https://www.facebook.com/notifications/">
           <span class="icon-slot" aria-hidden="true">
             <svg viewBox="0 0 28 28"><path d="M14 2.5a7.75 7.75 0 0 0-7.75 7.75v3.62c0 1.07-.37 2.11-1.05 2.94l-1.26 1.54A1.75 1.75 0 0 0 5.3 21.2h17.4a1.75 1.75 0 0 0 1.36-2.85l-1.26-1.54a4.64 4.64 0 0 1-1.05-2.94v-3.62A7.75 7.75 0 0 0 14 2.5Zm-6 7.75a6 6 0 1 1 12 0v3.62c0 1.47.51 2.9 1.44 4.04l1.15 1.41H5.41l1.15-1.41A6.39 6.39 0 0 0 8 13.87v-3.62ZM10.75 22.7a3.25 3.25 0 0 0 6.5 0h-6.5Z"/></svg>
           </span>
@@ -814,7 +959,7 @@
         </button>
 
         <!-- Friends (Meta Official Two-People Outline) -->
-        <button class="tab-btn" type="button" data-route="friends" data-url="https://www.facebook.com/friends/">
+        <button class="tab-btn" type="button" title="Friends" data-route="friends" data-url="https://www.facebook.com/friends/">
           <span class="icon-slot" aria-hidden="true">
             <svg viewBox="0 0 28 28"><path d="M10.5 4.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Zm-2.75 4.5a2.75 2.75 0 1 1 5.5 0 2.75 2.75 0 0 1-5.5 0Zm10.75-2.5a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Zm-2 3.75a2 2 0 1 1 4 0 2 2 0 0 1-4 0ZM10.5 15.25c-4.42 0-8 2.69-8 6v1.25c0 .69.56 1.25 1.25 1.25h13.5c.69 0 1.25-.56 1.25-1.25v-1.25c0-3.31-3.58-6-8-6Zm-6.25 6c0-2.26 2.74-4.25 6.25-4.25s6.25 1.99 6.25 4.25V22h-12.5v-.75Zm15.5-5.25c-1.08 0-2.1.21-2.98.58a6.7 6.7 0 0 1 2.73 4.67V22h4.75c.69 0 1.25-.56 1.25-1.25v-.5c0-2.66-2.54-4.25-5.75-4.25Z"/></svg>
           </span>
@@ -822,7 +967,7 @@
         </button>
 
         <!-- Video / Watch (Meta Official Rounded Play Screen Outline) -->
-        <button class="tab-btn" type="button" data-route="video" data-url="https://www.facebook.com/watch/">
+        <button class="tab-btn" type="button" title="Video" data-route="video" data-url="https://www.facebook.com/watch/">
           <span class="icon-slot" aria-hidden="true">
             <svg viewBox="0 0 28 28"><path d="M5.75 4A3.75 3.75 0 0 0 2 7.75v10.5A3.75 3.75 0 0 0 5.75 22h16.5A3.75 3.75 0 0 0 26 18.25V7.75A3.75 3.75 0 0 0 22.25 4H5.75ZM3.75 7.75c0-1.1.9-2 2-2h16.5c1.1 0 2 .9 2 2v10.5c0 1.1-.9 2-2 2H5.75c-1.1 0-2-.9-2-2V7.75Zm7.87 2.02a1 1 0 0 0-1.52.85v4.76a1 1 0 0 0 1.52.85l4.08-2.38a1 1 0 0 0 0-1.7l-4.08-2.38ZM9.25 24a.88.88 0 0 0 0 1.75h9.5a.88.88 0 0 0 0-1.75h-9.5Z"/></svg>
           </span>
@@ -830,7 +975,7 @@
         </button>
 
         <!-- Groups (Meta Official Circle Community Outline) -->
-        <button class="tab-btn" type="button" data-route="groups" data-url="https://www.facebook.com/groups/feed/">
+        <button class="tab-btn" type="button" title="Groups" data-route="groups" data-url="https://www.facebook.com/groups/feed/">
           <span class="icon-slot" aria-hidden="true">
             <svg viewBox="0 0 28 28"><path d="M14 2C7.373 2 2 7.373 2 14s5.373 12 12 12 12-5.373 12-12S20.627 2 14 2ZM3.75 14C3.75 8.34 8.34 3.75 14 3.75S24.25 8.34 24.25 14c0 2.38-.81 4.57-2.17 6.31-.6-2.12-2.66-3.56-5.2-3.56h-5.76c-2.54 0-4.6 1.44-5.2 3.56A10.2 10.2 0 0 1 3.75 14Zm16.92 7.64a10.2 10.2 0 0 1-13.34 0c.43-1.82 1.98-3.14 3.79-3.14h5.76c1.81 0 3.36 1.32 3.79 3.14ZM14 7.75a3.75 3.75 0 1 0 0 7.5 3.75 3.75 0 0 0 0-7.5Zm-2 3.75a2 2 0 1 1 4 0 2 2 0 0 1-4 0Z"/></svg>
           </span>
@@ -838,7 +983,7 @@
         </button>
 
         <!-- Marketplace -->
-        <button class="tab-btn" type="button" data-route="marketplace" data-url="https://www.facebook.com/marketplace/">
+        <button class="tab-btn" type="button" title="Marketplace" data-route="marketplace" data-url="https://www.facebook.com/marketplace/">
           <span class="icon-slot" aria-hidden="true">
             <svg viewBox="0 0 28 28">
               <path class="storefront-frame" d="M5.5 13.75v8.5c0 .76.62 1.38 1.38 1.38h14.24c.76 0 1.38-.62 1.38-1.38v-8.5"/>
@@ -850,7 +995,7 @@
         </button>
 
         <!-- Profile -->
-        <button class="tab-btn" type="button" data-route="profile" data-url="https://www.facebook.com/me/">
+        <button class="tab-btn" type="button" title="Profile" data-route="profile" data-url="https://www.facebook.com/me/">
           <span class="icon-slot" aria-hidden="true">
             <svg viewBox="0 0 28 28"><path d="M14 4.25a5.25 5.25 0 1 0 0 10.5 5.25 5.25 0 0 0 0-10.5ZM10.5 9.5a3.5 3.5 0 1 1 7 0 3.5 3.5 0 0 1-7 0Zm3.5 7c-4.82 0-9 2.76-9 6.5v.75c0 .69.56 1.25 1.25 1.25h15.5c.69 0 1.25-.56 1.25-1.25V23c0-3.74-4.18-6.5-9-6.5Zm-7.24 6.75c.14-2.66 3.36-5 7.24-5s7.1 2.34 7.24 5H6.76Z"/></svg>
           </span>
@@ -859,7 +1004,13 @@
       </nav>
 
       <div class="sidebar-bottom">
-        <button class="tab-btn" id="btn-menu" type="button">
+        <button class="tab-btn" id="btn-toggle-rail" type="button" title="Collapse Sidebar (Ctrl+B)" aria-label="Collapse Sidebar">
+          <span class="icon-slot" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M15.4 6.4a.9.9 0 0 1 0 1.27L11.07 12l4.33 4.33a.9.9 0 1 1-1.27 1.27l-4.97-4.96a.9.9 0 0 1 0-1.28l4.97-4.96a.9.9 0 0 1 1.27 0ZM6.5 5.5a.9.9 0 0 1 .9.9v11.2a.9.9 0 1 1-1.8 0V6.4a.9.9 0 0 1 .9-.9Z"/></svg>
+          </span>
+          <span class="tab-label" id="toggle-rail-label">Collapse</span>
+        </button>
+        <button class="tab-btn" id="btn-menu" type="button" title="Menu &amp; Settings">
           <span class="profile-nav-avatar" id="nav-avatar-wrap" aria-hidden="true">
             <img id="nav-avatar-img" alt="" />
             <span class="fallback-initial" id="nav-avatar-initial">M</span>
@@ -868,6 +1019,7 @@
             </span>
           </span>
           <span class="tab-label" id="nav-menu-label">Menu</span>
+          <span class="update-dot" id="menu-update-dot" aria-hidden="true"></span>
         </button>
       </div>
     </aside>
@@ -880,6 +1032,25 @@
           <button class="pill-action" id="btn-close-menu" type="button">Done</button>
         </div>
         <p id="menu-error" role="alert" hidden></p>
+
+        <form class="search-pill logged-in-only" id="menu-search-form">
+          <svg viewBox="0 0 16 16"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001q.044.06.098.115l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85a1 1 0 0 0-.115-.1zM12 6.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0"/></svg>
+          <input id="menu-search-input" type="text" placeholder="Search Facebook" autocomplete="off" />
+        </form>
+
+        <!-- Update Available Banner -->
+        <div class="ios-card" id="update-card" hidden>
+          <div class="update-banner">
+            <div class="update-banner-text">
+              <strong id="update-card-title">Update Available</strong>
+              <span id="update-card-sub">A newer version of BetterFacebook is ready.</span>
+            </div>
+            <div class="update-banner-actions">
+              <button class="pill-action" id="btn-update-notes" type="button">Release Notes</button>
+              <button class="pill-action primary" id="btn-update-install" type="button">Install Update</button>
+            </div>
+          </div>
+        </div>
 
         <!-- Profile & Isolated Account Switcher -->
         <div class="ios-card">
@@ -1000,12 +1171,28 @@
               <span class="ios-switch"><input type="checkbox" data-cfg="closeToTray" /><span class="ios-track"></span></span>
             </label>
 
+            <label class="ios-row">
+              <div>
+                <div class="ios-row-title">Compact Sidebar</div>
+                <div class="ios-row-sub">Keep the left navigation rail collapsed to icons (Ctrl+B)</div>
+              </div>
+              <span class="ios-switch"><input type="checkbox" data-cfg="sidebarCollapsed" /><span class="ios-track"></span></span>
+            </label>
+
             <div class="ios-row static">
               <div>
                 <div class="ios-row-title">Repair Encrypted Chats</div>
                 <div class="ios-row-sub">Clear Messenger caches to fix stuck chats (keeps your PIN and login)</div>
               </div>
               <button class="pill-action" id="btn-repair-e2ee" type="button">Repair</button>
+            </div>
+
+            <div class="ios-row static">
+              <div>
+                <div class="ios-row-title">App Updates</div>
+                <div class="ios-row-sub" id="update-row-sub">BetterFacebook</div>
+              </div>
+              <button class="pill-action" id="btn-check-updates" type="button">Check</button>
             </div>
           </div>
         </div>
@@ -1052,6 +1239,7 @@
           hideFriendRequestNotifs: true,
           blockAutoplay: true,
           closeToTray: true,
+          sidebarCollapsed: false,
         },
         window.__BF_INITIAL_SETTINGS__ || {}
       );
@@ -1059,12 +1247,16 @@
       let menuOpen = false;
       let currentRouteKey = 'home';
       let isAuth = false;
+      let isCompactRail = !!cfg.sidebarCollapsed;
       let logoutTimer = null;
       let accountsDirty = true;
       let accountActionPending = false;
       let pendingPreferences = {};
       let savingPreferences = null;
       let preferencesSave = null;
+      let updateInfo = null;
+      let updateBusy = false;
+      const appVersion = typeof window.__BF_APP_VERSION__ === 'string' ? window.__BF_APP_VERSION__ : '';
 
       const BAD_PROFILE_NAME_RE =
         /^(?:active(?:\s+now|\s+\d+\s*[mhd]\s+ago)?|online|offline|away|busy|verified|home|friends|menu|browse|inbox|chats|groups|marketplace|notifications|video|watch|feeds|memories|saved|events|reels|profile|your profile|account|meta ai|\d+\+?)$/i;
@@ -1196,11 +1388,41 @@
         }
       };
 
+      window.__shellSetCompact = (compact) => {
+        isCompactRail = !!compact;
+        document.documentElement.classList.toggle('compact-rail', isCompactRail);
+        const toggleBtn = document.getElementById('btn-toggle-rail');
+        if (toggleBtn) {
+          const tip = isCompactRail ? 'Expand Sidebar (Ctrl+B)' : 'Collapse Sidebar (Ctrl+B)';
+          toggleBtn.title = tip;
+          toggleBtn.setAttribute('aria-label', isCompactRail ? 'Expand Sidebar' : 'Collapse Sidebar');
+        }
+        const label = document.getElementById('toggle-rail-label');
+        if (label) label.textContent = isCompactRail ? 'Expand' : 'Collapse';
+      };
+
       window.__shellOpenSettings = (notify = true) => {
         if (notify) setMenuOpen(true);
         else reflectMenuOpen(true);
         document.getElementById('prefs-accordion').classList.add('expanded');
         document.getElementById('btn-prefs-toggle').setAttribute('aria-expanded', 'true');
+      };
+
+      window.__shellOpenSearch = (notify = true) => {
+        if (notify) setMenuOpen(true);
+        else reflectMenuOpen(true);
+        const input = document.getElementById('menu-search-input');
+        if (input) {
+          requestAnimationFrame(() => {
+            input.focus();
+            input.select();
+          });
+        }
+      };
+
+      window.__shellOpenUpdates = (notify = true) => {
+        window.__shellOpenSettings(notify);
+        runUpdateCheck(false);
       };
 
       window.__shellOverlayOpened = () => {
@@ -1499,12 +1721,129 @@
         }
       };
 
-      document.getElementById('search-form').addEventListener('submit', (e) => {
-        e.preventDefault();
-        const q = document.getElementById('search-input').value.trim();
+      function formatBytes(bytes) {
+        const n = Number(bytes) || 0;
+        if (n <= 0) return '';
+        if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+        return `${Math.max(1, Math.round(n / 1024))} KB`;
+      }
+
+      function renderUpdateState(statusOverride = null) {
+        const dot = document.getElementById('menu-update-dot');
+        const card = document.getElementById('update-card');
+        const cardTitle = document.getElementById('update-card-title');
+        const cardSub = document.getElementById('update-card-sub');
+        const installBtn = document.getElementById('btn-update-install');
+        const rowSub = document.getElementById('update-row-sub');
+        const checkBtn = document.getElementById('btn-check-updates');
+        const verLabel = appVersion ? `BetterFacebook v${appVersion}` : 'BetterFacebook';
+        const hasUpdate = !!updateInfo?.hasUpdate;
+
+        dot.classList.toggle('visible', hasUpdate);
+        card.hidden = !hasUpdate;
+        installBtn.disabled = updateBusy;
+        checkBtn.disabled = updateBusy;
+
+        if (hasUpdate) {
+          const sizeStr = formatBytes(updateInfo.exeSize);
+          cardTitle.textContent = `BetterFacebook v${updateInfo.latestVersion} Available`;
+          cardSub.textContent = sizeStr
+            ? `Current: v${updateInfo.currentVersion} · Installer: ${sizeStr}`
+            : `Current: v${updateInfo.currentVersion}`;
+          installBtn.textContent = updateBusy ? 'Installing…' : 'Install Update';
+          checkBtn.className = 'pill-action primary';
+          checkBtn.textContent = updateBusy ? 'Installing…' : 'Install';
+          rowSub.textContent = statusOverride || `v${updateInfo.latestVersion} ready to install (currently v${updateInfo.currentVersion})`;
+        } else {
+          checkBtn.className = 'pill-action';
+          checkBtn.textContent = updateBusy ? 'Checking…' : 'Check';
+          if (statusOverride) {
+            rowSub.textContent = statusOverride;
+          } else if (updateInfo) {
+            rowSub.textContent = `Up to date (v${updateInfo.currentVersion})`;
+          } else {
+            rowSub.textContent = `${verLabel} · Check GitHub Releases for updates`;
+          }
+        }
+      }
+
+      async function runUpdateCheck(silent = false) {
+        if (updateBusy) return;
+        updateBusy = true;
+        if (!silent) renderUpdateState('Checking for updates…');
+        try {
+          const res = await invoke('check_for_updates');
+          if (res) {
+            updateInfo = res;
+            updateBusy = false;
+            renderUpdateState();
+          } else {
+            updateBusy = false;
+            if (!silent) renderUpdateState('Could not check for updates.');
+          }
+        } catch (err) {
+          updateBusy = false;
+          if (!silent) {
+            const msg = typeof err === 'string' && err.trim() ? err : 'Could not check for updates.';
+            renderUpdateState(msg);
+          }
+        }
+      }
+
+      async function runInstallUpdate() {
+        if (updateBusy || !updateInfo?.hasUpdate) return;
+        updateBusy = true;
+        showMenuError('');
+        renderUpdateState('Downloading and verifying SHA-256 checksum…');
+        try {
+          await invoke('install_update');
+          renderUpdateState('Installing update and restarting…');
+        } catch (err) {
+          updateBusy = false;
+          const msg = typeof err === 'string' && err.trim() ? err : 'Could not install update.';
+          showMenuError(msg);
+          renderUpdateState(msg);
+        }
+      }
+
+      function submitSearch(inputEl) {
+        const q = (inputEl?.value || '').trim();
         if (!q) return;
         navigate(`https://www.facebook.com/search/top/?q=${encodeURIComponent(q)}`);
+      }
+
+      document.getElementById('search-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        submitSearch(document.getElementById('search-input'));
       });
+
+      document.getElementById('menu-search-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        submitSearch(document.getElementById('menu-search-input'));
+      });
+
+      document.getElementById('btn-compact-search').onclick = () => {
+        if (isAuth) return;
+        invoke('set_overlay_open', { open: true, section: 'search' })?.catch(() => {});
+      };
+
+      document.getElementById('btn-toggle-rail').onclick = () => {
+        invoke('toggle_sidebar_collapse')?.catch(() => {});
+      };
+
+      document.getElementById('btn-check-updates').onclick = () => {
+        if (updateInfo?.hasUpdate) runInstallUpdate();
+        else runUpdateCheck(false);
+      };
+
+      document.getElementById('btn-update-install').onclick = () => {
+        runInstallUpdate();
+      };
+
+      document.getElementById('btn-update-notes').onclick = () => {
+        const url = updateInfo?.releaseUrl || 'https://github.com/JmDemisana/maru-tauri-projects/releases/tag/betterfacebook-latest';
+        invoke('open_external_url', { url })?.catch(() => {});
+      };
 
       postBtn.onclick = async () => {
         if (isAuth || postBtn.disabled) return;
@@ -1577,6 +1916,10 @@
           if (menuOpen) setMenuOpen(false);
           else window.__shellOpenSettings();
         }
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b' && !e.repeat && !inInput) {
+          e.preventDefault();
+          invoke('toggle_sidebar_collapse')?.catch(() => {});
+        }
         if (e.key === 'F11' && !e.repeat) {
           e.preventDefault();
           invoke('toggle_main_fullscreen')?.catch(() => {});
@@ -1600,9 +1943,12 @@
         }
       });
 
+      window.__shellSetCompact(isCompactRail);
       renderProfileAvatars();
       renderPreferences();
       renderMenuState();
+      renderUpdateState();
+      setTimeout(() => runUpdateCheck(true), 6000);
     })();
   </script>
 </body>

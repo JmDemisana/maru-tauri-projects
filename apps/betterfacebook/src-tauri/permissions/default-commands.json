@@ -22,6 +22,9 @@
           "repair_messenger_e2ee",
           "open_external_url",
           "toggle_main_fullscreen",
+          "toggle_sidebar_collapse",
+          "check_for_updates",
+          "install_update",
           "trim_memory",
           "focus_main_window",
           "quit_app"
@@ -40,6 +43,7 @@
           "repair_messenger_e2ee",
           "open_external_url",
           "toggle_main_fullscreen",
+          "toggle_sidebar_collapse",
           "focus_main_window"
         ],
         "deny": []

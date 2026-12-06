@@ -37,6 +37,7 @@ pub struct BetterFacebookSettings {
     // Playback & System Behavior
     pub block_autoplay: bool,
     pub close_to_tray: bool,
+    pub sidebar_collapsed: bool,
 }
 
 impl Default for BetterFacebookSettings {
@@ -56,6 +57,7 @@ impl Default for BetterFacebookSettings {
             hide_friend_request_notifs: true,
             block_autoplay: true,
             close_to_tray: !cfg!(target_os = "linux"),
+            sidebar_collapsed: false,
         }
     }
 }
