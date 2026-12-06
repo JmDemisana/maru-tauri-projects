@@ -289,9 +289,9 @@ impl TorrentEngine {
     pub async fn get_completed_file(
         &self,
         key: &str,
-        series_id: &str,
-        season: Option<i32>,
-        episode: Option<i32>,
+        _series_id: &str,
+        _season: Option<i32>,
+        _episode: Option<i32>,
     ) -> Result<Option<DownloadItem>, String> {
         self.ensure_started().await?;
         let guard = self.inner.lock().await;
@@ -310,20 +310,6 @@ impl TorrentEngine {
                 .unwrap_or(false)
             {
                 return Ok(Some(exact.clone()));
-            }
-        }
-        if let (Some(s), Some(ep)) = (season, episode) {
-            if let Some(cov) = eng.downloads.iter().find(|d| {
-                d.state == "COMPLETE"
-                    && d.series_id == series_id
-                    && d.season == Some(s)
-                    && d.covered_episodes.contains(&ep)
-                    && d.file_path
-                        .as_deref()
-                        .map(|p| Path::new(p).is_file())
-                        .unwrap_or(false)
-            }) {
-                return Ok(Some(cov.clone()));
             }
         }
         Ok(None)

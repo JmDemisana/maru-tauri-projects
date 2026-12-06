@@ -6,10 +6,15 @@ import {
   findSubtitles,
   findIntroSegments,
   detectMultiEpisodeCoverage,
+  detectSingleSlotRemap,
   detectBestMultiEpisodeCoverage,
+  formatCoverageTitle,
   buildEpisodeCardGroups,
   getCachedSeasonCoverages,
+  getCachedSeasonGroups,
   getCachedCoverageForFile,
+  getCachedCoverageForAnchor,
+  getSetNumberForAnchor,
   resolveSeasonEpisodeGroups,
   resolveNextEpisode,
   resolvePrevEpisode,
@@ -140,6 +145,19 @@ function toast(msg) {
 
 function progressKey(refKey, season, episode) {
   return `${refKey}/${season ?? "movie"}/${episode ?? "movie"}`;
+}
+
+function slotResumeKey(refKey, season, episode) {
+  return `slot/${refKey}/${season ?? "movie"}/${episode ?? "movie"}`;
+}
+
+function getResumeSeconds(refKey, episode) {
+  if (episode) {
+    const slot = state.progress[slotResumeKey(refKey, episode.season, episode.episode)];
+    if (slot && !slot.completed && slot.position >= 5) return slot.position;
+  }
+  const prev = state.progress[progressKey(refKey, episode?.season, episode?.episode)];
+  return prev && !prev.completed && prev.position >= 5 ? prev.position : 0;
 }
 
 async function saveStore(key, value) {
@@ -448,9 +466,15 @@ async function renderHome(container) {
   }
 
   // Continue Watching Shelf
+  const seenCw = new Set();
   const recent = Object.values(state.progress)
     .filter((p) => p.duration > 0 && p.position >= 5 && !p.completed)
     .sort((a, b) => b.updatedAt - a.updatedAt)
+    .filter((p) => {
+      if (seenCw.has(p.refKey)) return false;
+      seenCw.add(p.refKey);
+      return true;
+    })
     .slice(0, 12);
   if (recent.length) {
     const sec = document.createElement("section");
@@ -459,7 +483,10 @@ async function renderHome(container) {
     const row = sec.querySelector(".shelf-row");
     for (const r of recent) {
       const cardTitle = { kind: r.kind, imdbId: r.imdbId, refKey: r.refKey, title: r.title, poster: r.poster };
-      const epTag = r.season != null ? `S${r.season}:E${r.episode} • ${fmtTime(r.position)}` : fmtTime(r.position);
+      const cwSet = r.season != null && r.episode != null ? getSetNumberForAnchor(r.imdbId, r.season, r.episode) : null;
+      const epTag = r.season != null
+        ? (cwSet != null ? `S${r.season} · Set ${cwSet} • ${fmtTime(r.position)}` : `S${r.season}:E${r.episode} • ${fmtTime(r.position)}`)
+        : fmtTime(r.position);
       row.appendChild(createPosterCard(cardTitle, {
         subtitleOverride: epTag,
         progressRatio: r.position / r.duration,
@@ -510,10 +537,16 @@ async function renderDetail(container, entry) {
 
   const savedEntry = state.saved[title.refKey];
   const seasons = [...new Set(title.episodes.map((e) => e.season))].sort((a, b) => a - b);
-  const activeSeason = entry.chosenSeason ?? (seasons.find((s) => s > 0) ?? seasons[0] ?? 1);
+  const titleResume = Object.values(state.progress)
+    .filter((p) => p.refKey === title.refKey && p.duration > 0 && p.position >= 5 && !p.completed)
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0] || null;
+  const activeSeason = entry.chosenSeason ?? (titleResume?.season ?? seasons.find((s) => s > 0) ?? seasons[0] ?? 1);
   const seasonEps = title.episodes.filter((e) => e.season === activeSeason);
-  const firstPlayEp = title.kind === "SERIES"
-    ? (title.episodes.find((e) => e.season > 0 && e.available && !state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed) || seasonEps[0] || null)
+  let heroPlayTarget = title.kind === "SERIES"
+    ? (titleResume ? title.episodes.find((e) => e.season === titleResume.season && e.episode === titleResume.episode) : null)
+      || title.episodes.find((e) => e.season > 0 && e.available && !state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed)
+      || seasonEps[0]
+      || null
     : null;
 
   container.innerHTML = `
@@ -532,7 +565,7 @@ async function renderDetail(container, entry) {
         </div>
         <p class="detail-overview">${esc(title.overview)}</p>
         <div class="detail-actions">
-          <button id="det-play-btn" class="btn-white">▶ ${firstPlayEp ? `Play S${firstPlayEp.season}:E${firstPlayEp.episode}` : "Play"}</button>
+          <button id="det-play-btn" class="btn-white">▶ ${heroPlayTarget ? `${titleResume ? "Resume" : "Play"} S${heroPlayTarget.season}:E${heroPlayTarget.episode}` : (titleResume ? "Resume" : "Play")}</button>
           <button id="det-list-btn" class="btn-ghost">${savedEntry ? `✓ ${LIST_TABS.find((t) => t.id === savedEntry.status)?.label || "In My List"}` : "+ My List"}</button>
           ${title.kind === "MOVIE" ? `<button id="det-dl-movie-btn" class="btn-ghost">⬇ Download</button>` : ""}
         </div>
@@ -541,7 +574,8 @@ async function renderDetail(container, entry) {
     <div class="detail-body" id="detail-body"></div>
   `;
 
-  container.querySelector("#det-play-btn").addEventListener("click", () => startPlayback(title, firstPlayEp));
+  const detPlayBtn = container.querySelector("#det-play-btn");
+  detPlayBtn.addEventListener("click", () => startPlayback(title, heroPlayTarget));
   container.querySelector("#det-list-btn").addEventListener("click", () => openStatusPickerModal(title, () => renderDetail(container, entry)));
   const dlMovieBtn = container.querySelector("#det-dl-movie-btn");
   if (dlMovieBtn) {
@@ -587,48 +621,67 @@ async function renderDetail(container, entry) {
     grid.className = "episode-grid";
     const renderEpisodeCards = (groups) => {
       currentGroups = groups;
+      const inSetSeason = groups.some((g) => g.isCombined);
+      const unwatchedCount = groups.filter((g) => {
+        const anchorKey = `${title.imdbId}_s${g.playEpisode.season}_e${g.playEpisode.episode}`;
+        const hasDl = state.downloads.some((d) => d.key === anchorKey && (d.state === "COMPLETE" || d.state === "DOWNLOADING" || d.state === "QUEUED"));
+        const allW = g.episodes.every((e) => state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed);
+        return (g.episodes.some((e) => e.available) || g.playEpisode.available) && !hasDl && !allW;
+      }).length;
+      dlUnwatched.textContent = unwatchedCount > 0 ? `⬇ Download Unwatched (${Math.min(5, unwatchedCount)} of ${unwatchedCount})` : "✓ Season Downloaded";
+
+      if (inSetSeason && groups.length) {
+        let targetIdx = -1;
+        if (titleResume && titleResume.season === activeSeason) {
+          targetIdx = groups.findIndex((g) => g.playEpisode.episode === titleResume.episode);
+          if (targetIdx < 0) targetIdx = groups.findIndex((g) => g.episodes.some((e) => e.episode === titleResume.episode));
+        }
+        if (targetIdx < 0) {
+          targetIdx = groups.findIndex((g) => (g.episodes.some((e) => e.available) || g.playEpisode.available) && !g.episodes.every((e) => state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed));
+        }
+        if (targetIdx < 0) targetIdx = 0;
+        heroPlayTarget = groups[targetIdx].playEpisode;
+        const isResuming = !!(titleResume && titleResume.season === activeSeason && heroPlayTarget.episode === titleResume.episode);
+        detPlayBtn.textContent = `▶ ${isResuming ? "Resume" : "Play"} Set ${targetIdx + 1}`;
+      }
+
       grid.innerHTML = "";
-      for (const group of groups) {
+      groups.forEach((group, groupIdx) => {
+        const setNum = groupIdx + 1;
         const anchor = group.playEpisode;
         const eps = group.episodes;
         const isCombined = eps.length >= 2;
+        const singleEp = eps[0] || anchor;
         const allWatched = eps.every((e) => !!state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed);
         const dlKey = `${title.imdbId}_s${anchor.season}_e${anchor.episode}`;
-        const epNums = new Set(eps.map((e) => e.episode));
-        const dl = state.downloads.find((d) =>
-          d.key === dlKey || (d.seriesId === title.imdbId && d.season === anchor.season && (
-            epNums.has(d.episode) || (d.coveredEpisodes || []).some((n) => epNums.has(n))
-          ))
-        );
+        const dl = state.downloads.find((d) => d.key === dlKey);
         const card = document.createElement("div");
         card.className = `episode-card ${isCombined ? "combined" : ""} ${allWatched ? "watched" : ""}`;
+        card.title = allWatched ? "Right-click to mark unwatched" : "Right-click to mark watched";
         const dlLabel = dl?.state === "COMPLETE"
           ? "✓ Saved"
           : dl?.state === "DOWNLOADING"
             ? (dl.message || "Downloading…")
             : "⬇ Download";
-        const watchLabel = isCombined
-          ? (allWatched ? "Unwatch Both" : "Mark Both Watched")
-          : (allWatched ? "Unwatch" : "Mark Watched");
 
         const thumbsHtml = eps.map((ep, idx) => `
           <div class="ep-thumb">
             <img src="${esc(ep.thumbnail || title.backdrop || title.poster || "")}" loading="lazy" alt="" />
-            ${idx === 0 && isCombined ? `<span class="ep-combo-pill">${eps.length}-in-1</span>` : ""}
             <span class="ep-num-tag">E${ep.episode}</span>
             ${idx === 0 && allWatched ? `<div class="poster-badge-check" style="width:20px;height:20px;font-size:11px;top:4px;right:4px">✓</div>` : ""}
           </div>
         `).join("");
 
         const textsHtml = isCombined
-          ? `<div class="ep-combo-header">${esc(group.coverage?.cardEpisodesBadge || `${eps.length}-in-1 · ${eps.map((e) => `E${e.episode}`).join(" + ")}`)}</div>` +
+          ? `<div class="ep-combo-header">Set ${setNum} (${eps.map((e) => `E${e.episode}`).join(", ")})</div>` +
             eps.map((ep, idx) => `
               ${idx > 0 ? `<div class="ep-combo-divider"></div>` : ""}
               <div class="ep-title">${ep.episode}. ${esc(ep.title)}</div>
               <div class="ep-desc">${esc(ep.overview || "Click to stream.")}</div>
             `).join("")
-          : `<div class="ep-title">${anchor.episode}. ${esc(anchor.title)}</div>
-             <div class="ep-desc">${esc(anchor.overview || "Click to stream this episode.")}</div>`;
+          : `${inSetSeason ? `<div class="ep-combo-header">Set ${setNum} (E${singleEp.episode})</div>` : ""}
+             <div class="ep-title">${singleEp.episode}. ${esc(singleEp.title)}</div>
+             <div class="ep-desc">${esc(singleEp.overview || "Click to stream this episode.")}</div>`;
 
         card.innerHTML = `
           <div class="ep-thumb-col">
@@ -637,26 +690,24 @@ async function renderDetail(container, entry) {
           </div>
           <div class="ep-info-col">
             ${textsHtml}
-            <div class="ep-actions-row">
-              <button class="btn-ghost btn-sm ep-watch-btn">${esc(watchLabel)}</button>
-            </div>
           </div>
         `;
         card.addEventListener("click", () => startPlayback(title, anchor));
+        card.addEventListener("contextmenu", async (e) => {
+          e.preventDefault();
+          for (const ep of eps) await toggleEpisodeWatched(title, ep, !allWatched);
+          delete state.progress[slotResumeKey(title.refKey, anchor.season, anchor.episode)];
+          await saveStore("progress", state.progress);
+          toast(allWatched ? (inSetSeason ? `Marked Set ${setNum} unwatched` : `Marked E${singleEp.episode} unwatched`) : (inSetSeason ? `Marked Set ${setNum} watched` : `Marked E${singleEp.episode} watched`));
+          renderEpisodeCards(currentGroups);
+        });
         card.querySelector(".ep-dl-btn").addEventListener("click", (e) => {
           e.stopPropagation();
           if (dl?.state === "COMPLETE") { startPlayback(title, anchor); return; }
           queueEpisodeDownload(title, anchor);
         });
-        card.querySelector(".ep-watch-btn").addEventListener("click", async (e) => {
-          e.stopPropagation();
-          for (const ep of eps) {
-            await toggleEpisodeWatched(title, ep, !allWatched);
-          }
-          renderEpisodeCards(currentGroups);
-        });
         grid.appendChild(card);
-      }
+      });
     };
     renderEpisodeCards(currentGroups);
     body.appendChild(grid);
@@ -1053,7 +1104,11 @@ async function queueEpisodeDownload(title, ep, silent = false) {
     if (!sources.length) { if (!silent) toast("No downloadable sources found."); return; }
     const best = sources[0];
     const seasonEps = ep ? (title.episodes || []).filter((e) => e.season === ep.season) : [];
-    const cov = ep ? detectBestMultiEpisodeCoverage(sources, ep, seasonEps) : null;
+    const cov = ep
+      ? (detectBestMultiEpisodeCoverage(sources, ep, seasonEps)
+        || detectSingleSlotRemap(sources, ep, seasonEps)
+        || getCachedCoverageForAnchor(title.imdbId, ep.season, ep.episode))
+      : null;
     const key = ep ? `${title.imdbId}_s${ep.season}_e${ep.episode}` : `${title.imdbId}_movie`;
     const item = {
       key,
@@ -1068,7 +1123,7 @@ async function queueEpisodeDownload(title, ep, silent = false) {
       message: "Starting…",
       filePath: null,
       progress: null,
-      coveredEpisodes: cov?.isMultiEpisode ? cov.episodes : [],
+      coveredEpisodes: cov?.isRemapped ? cov.episodes : [],
       segmentLabel: cov?.segmentLabel || null,
       sourceKey: streamDedupKey(best),
       requestedAt: Date.now(),
@@ -1135,10 +1190,14 @@ async function startPlayback(title, episode = null) {
 
   if (offline && offline.filePath) {
     p.offlinePath = offline.filePath;
-    if (episode && offline.coveredEpisodes && offline.coveredEpisodes.length >= 2) {
+    if (episode) {
       const seasonEps = (title.episodes || []).filter((e) => e.season === episode.season);
-      const fakeStream = { title: `S${String(episode.season).padStart(2, "0")}E${String(Math.min(...offline.coveredEpisodes)).padStart(2, "0")}-E${String(Math.max(...offline.coveredEpisodes)).padStart(2, "0")}${offline.segmentLabel ? ` - ${offline.segmentLabel}` : ""}.mkv` };
-      p.coverage = detectMultiEpisodeCoverage(fakeStream, episode, seasonEps);
+      if (offline.coveredEpisodes && offline.coveredEpisodes.length >= 2) {
+        const fakeStream = { title: `S${String(episode.season).padStart(2, "0")}E${String(episode.episode).padStart(2, "0")}-E${String(episode.episode + offline.coveredEpisodes.length - 1).padStart(2, "0")}${offline.segmentLabel ? ` - ${offline.segmentLabel}` : ""}.mkv` };
+        p.coverage = detectMultiEpisodeCoverage(fakeStream, episode, seasonEps);
+      } else {
+        p.coverage = getCachedCoverageForAnchor(title.imdbId, episode.season, episode.episode);
+      }
     }
     p.loadingText = "Opening saved offline file…";
     updateWatchOverlayUI();
@@ -1187,7 +1246,11 @@ async function openSourceAtIndex(idx) {
 
   const seasonEps = p.episode ? (p.title.episodes || []).filter((e) => e.season === p.episode.season) : [];
   let cov = p.episode ? detectMultiEpisodeCoverage(src, p.episode, seasonEps) : null;
-  if (cov && !cov.segmentLabel && p.episode) {
+  if (!cov && p.episode) {
+    cov = detectSingleSlotRemap(p.sources, p.episode, seasonEps)
+      || getCachedCoverageForAnchor(p.title.imdbId, p.episode.season, p.episode.episode);
+    if (cov && !cov.isRemapped) cov = null;
+  } else if (cov && !cov.segmentLabel && p.episode) {
     cov = getCachedCoverageForFile(p.title.imdbId, p.episode.season, cov.fileEpisodes)
       || detectBestMultiEpisodeCoverage(p.sources, p.episode, seasonEps)
       || cov;
@@ -1240,9 +1303,7 @@ async function openSourceAtIndex(idx) {
 
 async function loadIntoMpv(urlOrPath) {
   const p = state.player;
-  const pk = progressKey(p.title.refKey, p.episode?.season, p.episode?.episode);
-  const prev = state.progress[pk];
-  const resumeSec = prev && !prev.completed && prev.position >= 5 ? prev.position : 0;
+  const resumeSec = getResumeSeconds(p.title.refKey, p.episode);
 
   await invoke("mpv_load", { url: urlOrPath, startSeconds: resumeSec });
   await invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
@@ -1336,9 +1397,11 @@ function handleMpvStateUpdate(snap) {
     recordPlaybackProgress(snap.position, snap.duration);
   }
 
-  // Autoplay next episode at EOF (skipping covered 2-in-1 pairs!)
+  // Autoplay next episode at EOF (skipping covered 2-in-1 pairs & jumping cleanly across standalone specials!)
   if (snap.eof && state.settings.autoplay && p.nextCountdown == null) {
-    const nextEp = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage);
+    const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
+    const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
+    const nextEp = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
     if (nextEp) {
       p.nextCountdown = 8;
       updateContextBanner();
@@ -1365,31 +1428,46 @@ function recordPlaybackProgress(posSec, durSec) {
   lastProgressPersistAt = now;
 
   const pk = progressKey(p.title.refKey, p.episode?.season, p.episode?.episode);
-  const prev = state.progress[pk];
-  const wasCompleted = !!prev?.completed;
-  const coveredList = p.coverage && p.coverage.isMultiEpisode && p.episode ? p.coverage.episodes : [];
-  const anchorIsCovered = !coveredList.length || (p.episode && coveredList.includes(p.episode.episode));
-
-  state.progress[pk] = {
-    refKey: p.title.refKey,
-    kind: p.title.kind,
-    imdbId: p.title.imdbId,
-    season: p.episode?.season ?? null,
-    episode: p.episode?.episode ?? null,
-    position: posSec,
-    duration: durSec,
-    completed: anchorIsCovered ? (wasCompleted || completed) : wasCompleted,
-    updatedAt: now,
-    title: p.title.title,
-    poster: p.title.poster,
-  };
+  const coveredList = p.coverage && p.coverage.isRemapped && p.episode ? p.coverage.episodes : [];
 
   if (!coveredList.length) {
+    const prev = state.progress[pk];
+    const wasCompleted = !!prev?.completed;
+    state.progress[pk] = {
+      refKey: p.title.refKey,
+      kind: p.title.kind,
+      imdbId: p.title.imdbId,
+      season: p.episode?.season ?? null,
+      episode: p.episode?.episode ?? null,
+      position: posSec,
+      duration: durSec,
+      completed: wasCompleted || completed,
+      updatedAt: now,
+      title: p.title.title,
+      poster: p.title.poster,
+    };
     if (completed && !wasCompleted && state.simkl.token) {
       simklMarkWatched(state.simkl.token, p.title.imdbId, p.title.kind === "SERIES", p.episode?.season, p.episode?.episode).catch(() => {});
     }
-  } else if (completed) {
-    // Mark ALL paired episodes watched ONLY after normal full completion (~90%)!
+  } else if (!completed) {
+    // Store remapped set resume in dedicated slot key so it NEVER collides with Cinemeta episode watched status!
+    const sk = slotResumeKey(p.title.refKey, p.episode.season, p.episode.episode);
+    state.progress[sk] = {
+      refKey: p.title.refKey,
+      kind: p.title.kind,
+      imdbId: p.title.imdbId,
+      season: p.episode.season,
+      episode: p.episode.episode,
+      position: posSec,
+      duration: durSec,
+      completed: false,
+      updatedAt: now,
+      title: p.title.title,
+      poster: p.title.poster,
+    };
+    if (state.progress[pk] && !state.progress[pk].completed) delete state.progress[pk];
+  } else {
+    // Mark ALL real Cinemeta episodes inside this set watched ONLY on full completion (~90%)!
     for (const epNum of coveredList) {
       const k2 = progressKey(p.title.refKey, p.episode.season, epNum);
       if (!state.progress[k2]?.completed) {
@@ -1409,7 +1487,8 @@ function recordPlaybackProgress(posSec, durSec) {
         if (state.simkl.token) simklMarkWatched(state.simkl.token, p.title.imdbId, true, p.episode.season, epNum).catch(() => {});
       }
     }
-    if (!anchorIsCovered) delete state.progress[pk];
+    delete state.progress[slotResumeKey(p.title.refKey, p.episode.season, p.episode.episode)];
+    if (state.progress[pk] && !state.progress[pk].completed) delete state.progress[pk];
   }
   saveStore("progress", state.progress);
 }
@@ -1439,8 +1518,10 @@ function updateWatchOverlayUI() {
     $("video-error-actions").classList.toggle("hidden", !p.errorText);
   }
 
-  const nextEp = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage);
-  const prevEp = resolvePrevEpisode(p.title?.episodes || [], p.episode, p.coverage);
+  const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
+  const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
+  const nextEp = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
+  const prevEp = resolvePrevEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
   $("btn-player-next").classList.toggle("hidden", !nextEp);
   $("btn-player-prev").classList.toggle("hidden", !prevEp);
 
@@ -1454,9 +1535,13 @@ function updateWatchTitlesAndParts() {
   $("watch-title").textContent = p.title.title;
   $("mini-title").textContent = p.title.title;
 
+  const seasonEps = p.episode ? (p.title.episodes || []).filter((e) => e.season === p.episode.season) : [];
+  const setNum = p.episode ? getSetNumberForAnchor(p.title.imdbId, p.episode.season, p.episode.episode, seasonEps) : null;
   let sub = p.title.year || "Movie";
-  if (p.coverage && p.coverage.isMultiEpisode) {
-    sub = p.coverage.combinedTitleLabel;
+  if (p.coverage && p.coverage.isRemapped) {
+    sub = formatCoverageTitle(p.coverage, setNum);
+  } else if (p.episode && setNum != null) {
+    sub = `Set ${setNum} · ${p.episode.title}`;
   } else if (p.episode) {
     sub = `S${p.episode.season}:E${p.episode.episode} · ${p.episode.title}`;
   }
@@ -1470,11 +1555,20 @@ function updateContextBanner() {
   const banner = $("player-context-banner");
   if (!p.active || p.minimized) { banner.classList.add("hidden"); return; }
 
-  const nextEp = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage);
+  const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
+  const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
+  const nextEp = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
   if (p.nextCountdown != null && nextEp) {
+    const nextCov = getCachedCoverageForAnchor(p.title.imdbId, nextEp.season, nextEp.episode);
+    const nextSet = getSetNumberForAnchor(p.title.imdbId, nextEp.season, nextEp.episode, seasonEps);
+    const nextText = nextCov && nextCov.isRemapped
+      ? formatCoverageTitle(nextCov, nextSet)
+      : nextSet != null
+        ? `Set ${nextSet} · ${nextEp.title}`
+        : `S${nextEp.season}:E${nextEp.episode} · ${nextEp.title}`;
     banner.classList.remove("hidden");
     banner.innerHTML = `
-      <div><b>Next: S${nextEp.season}:E${nextEp.episode} · ${esc(nextEp.title)}</b> starting in ${p.nextCountdown}s</div>
+      <div><b>Next: ${esc(nextText)}</b> starting in ${p.nextCountdown}s</div>
       <div style="display:flex;gap:8px">
         <button class="btn-white btn-sm" id="ctx-play-next">Play Now</button>
         <button class="btn-ghost btn-sm" id="ctx-cancel-next">Cancel</button>
@@ -1534,17 +1628,19 @@ function renderWatchDrawer() {
     const cached = getCachedSeasonCoverages(p.title.imdbId, season) || new Map();
     const groups = buildEpisodeCardGroups(eps, cached);
 
+    const inSetSeason = groups.some((g) => g.isCombined);
     const heading = document.createElement("div");
     heading.style.cssText = "font-size:13px;font-weight:800;color:var(--accent);margin-top:6px";
-    heading.textContent = `Season ${season} (${groups.length} Episodes)`;
+    heading.textContent = `Season ${season} (${groups.length} ${inSetSeason ? "Sets" : "Episodes"})`;
     host.appendChild(heading);
 
-    for (const group of groups) {
+    groups.forEach((group, groupIdx) => {
+      const setNum = groupIdx + 1;
       const cardEps = group.episodes;
       const isCombined = cardEps.length >= 2;
       const isNow = p.episode && (
         group.playEpisode.id === p.episode.id ||
-        (p.coverage?.isMultiEpisode && group.coverage?.fileEpisodes?.join(",") === p.coverage.fileEpisodes.join(","))
+        (p.coverage?.isRemapped && group.coverage?.fileEpisodes?.join(",") === p.coverage.fileEpisodes.join(","))
       );
       const row = document.createElement("div");
       row.className = `drawer-ep ${isNow ? "now" : ""}`;
@@ -1560,7 +1656,7 @@ function renderWatchDrawer() {
             `).join("")}
           </div>
           <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
-            <div class="ep-combo-header">${esc(group.coverage?.cardEpisodesBadge || `${cardEps.length}-in-1`)}</div>
+            <div class="ep-combo-header">Set ${setNum} (${cardEps.map((e) => `E${e.episode}`).join(", ")})</div>
             ${cardEps.map((ep, idx) => `
               ${idx > 0 ? `<div class="ep-combo-divider"></div>` : ""}
               <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
@@ -1573,9 +1669,11 @@ function renderWatchDrawer() {
         row.innerHTML = `
           <div class="drawer-ep-thumb">
             <img src="${esc(ep.thumbnail || p.title.backdrop || p.title.poster || "")}" loading="lazy" alt="" />
+            <span class="ep-num-tag">E${ep.episode}</span>
             ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
           </div>
           <div style="flex:1;min-width:0">
+            ${inSetSeason ? `<div class="ep-combo-header">Set ${setNum} (E${ep.episode})</div>` : ""}
             <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
             <div style="font-size:11px;color:var(--muted);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(ep.overview || "")}</div>
           </div>
@@ -1585,7 +1683,7 @@ function renderWatchDrawer() {
         if (!isNow) startPlayback(p.title, group.playEpisode);
       });
       host.appendChild(row);
-    }
+    });
   }
 }
 
@@ -1794,12 +1892,18 @@ async function init() {
   $("btn-player-rw").addEventListener("click", () => invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}));
   $("btn-player-ff").addEventListener("click", () => invoke("mpv_seek_relative", { deltaSeconds: 10 }).catch(() => {}));
   $("btn-player-next").addEventListener("click", () => {
-    const n = resolveNextEpisode(state.player.title?.episodes || [], state.player.episode, state.player.coverage);
-    if (n) startPlayback(state.player.title, n);
+    const p = state.player;
+    const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
+    const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
+    const n = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
+    if (n) startPlayback(p.title, n);
   });
   $("btn-player-prev").addEventListener("click", () => {
-    const pr = resolvePrevEpisode(state.player.title?.episodes || [], state.player.episode, state.player.coverage);
-    if (pr) startPlayback(state.player.title, pr);
+    const p = state.player;
+    const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
+    const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
+    const pr = resolvePrevEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
+    if (pr) startPlayback(p.title, pr);
   });
   $("btn-player-mute").addEventListener("click", () => invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}));
   $("volume-slider").addEventListener("input", (e) => invoke("mpv_set_volume", { volume: Number(e.target.value) }).catch(() => {}));

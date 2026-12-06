@@ -128,13 +128,21 @@ const CROSS_EP_RANGE_RE = /(?:^|[^a-z0-9])0*(\d{1,3})x0*(\d{1,3})\s*(?:[-–+&]|
 const SEG_LETTERS_RE = /(?:^|[^a-z0-9])s0*(\d{1,3})[ ._-]*e0*(\d{1,3})([a-d]{2,4})(?![a-z0-9])/i;
 const RELEASE_CUTOFF_RE = /(?:\s*\(\s*(?:2160p|1080p|720p|480p|360p|4k|web|hdtv|bluray|bdrip|dvdrip|dsnp|amzn|nf|hulu|x264|x265|hevc|av1).*|\s*\[.*|\b(?:2160p|1080p|720p|480p|360p|4k|web[- .]?dl|webrip|hdtv|bluray|bdrip|dvdrip|dsnp|amzn|x264|x265|h[ .]?264|h[ .]?265|hevc|aac\s*2\.?0|ddp\s*5\.?1|eac3|ac3|10bit|opus|rus|eng)\b.*)/i;
 const SEG_SPLIT_RE = /\s*(?:&|\+|\/|\s-\s|\s–\s)\s*/;
+const SINGLE_SLOT_EP_RE = /(?:^|[^a-z0-9])s0*(\d{1,3})[ ._-]*e0*(\d{1,3})(?!\d|\s*(?:[-–+&]|to)\s*(?:e0*)?\d|[ ._-]*e0*\d)/i;
 
 export function normalizeEpKey(text) {
   return String(text || "")
     .toLowerCase()
     .replace(/['’]/g, "")
+    .replace(/(\d),(\d)/g, "$1$2")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
+}
+
+function compactTitleKey(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
 }
 
 export function extractStreamFullPath(stream) {
@@ -176,14 +184,17 @@ function extractSegmentLabel(fileName, afterIndex) {
 
 function matchSeasonEpisodeByTitle(segText, sameSeason, used) {
   const normSeg = normalizeEpKey(segText);
-  if (normSeg.length < 3) return null;
+  const compSeg = compactTitleKey(segText);
+  if (normSeg.length < 3 || compSeg.length < 3) return null;
   const cands = sameSeason.filter((e) => !used.has(e.episode));
-  const exact = cands.find((e) => normalizeEpKey(e.title) === normSeg);
+  const exact = cands.find((e) => normalizeEpKey(e.title) === normSeg || compactTitleKey(e.title) === compSeg);
   if (exact) return exact;
-  if (normSeg.length >= 5) {
+  if (compSeg.length >= 5) {
     return cands.find((e) => {
       const nt = normalizeEpKey(e.title);
-      return nt.length >= 5 && (nt.includes(normSeg) || normSeg.includes(nt));
+      const ct = compactTitleKey(e.title);
+      return (nt.length >= 5 && (nt.includes(normSeg) || normSeg.includes(nt)))
+        || (ct.length >= 5 && (ct.includes(compSeg) || compSeg.includes(ct)));
     }) || null;
   }
   return null;
@@ -208,38 +219,56 @@ function buildParts(fileEps, segmentLabel, sameSeason) {
   });
 }
 
+export function formatCoverageTitle(cov, setNumber = null) {
+  if (!cov) return "";
+  const prefix = setNumber != null
+    ? `Set ${setNumber}`
+    : cov.parts.length === 1
+      ? `S${cov.season}:E${cov.parts[0].episodeNumber}`
+      : `${cov.parts.length}-in-1`;
+  if (cov.parts.length === 1) {
+    const p = cov.parts[0];
+    const t = p.title && p.title.toLowerCase() !== `episode ${p.episodeNumber}` ? p.title : null;
+    return t ? `${prefix} · ${t}` : prefix;
+  }
+  const named = cov.parts
+    .map((p) => (p.title && p.title.toLowerCase() !== `episode ${p.episodeNumber}` ? p.title : null))
+    .filter(Boolean);
+  if (named.length >= 2) return `${prefix} · ${named.join(" & ")}`;
+  if (cov.segmentLabel) return `${prefix} · ${cov.segmentLabel}`;
+  if (setNumber != null) return `${prefix} (${cov.episodes.map((n) => `E${n}`).join(", ")})`;
+  return cov.badgeLabel;
+}
+
 function wrapCoverage(season, fileEpisodes, parts, segmentLabel) {
   const episodes = [...new Set(parts.map((p) => p.episodeNumber))];
+  const isMultiEpisode = parts.length >= 2;
+  const isRemapped = isMultiEpisode || (parts.length === 1 && fileEpisodes[0] !== parts[0].episodeNumber);
   const firstEpisode = Math.min(...fileEpisodes);
   const lastEpisode = Math.max(...fileEpisodes);
-  const rangeLabel = `S${season}:E${firstEpisode}-E${lastEpisode}`;
+  const rangeLabel = fileEpisodes.length === 1
+    ? `S${season}:E${firstEpisode}`
+    : `S${season}:E${firstEpisode}-E${lastEpisode}`;
   const badgeLabel = `${parts.length}-in-1 · ${rangeLabel}`;
   const cardEpisodesBadge = episodes.length >= 2
     ? `${episodes.length}-in-1 · ${episodes.map((n) => `E${n}`).join(" + ")}`
     : rangeLabel;
-  const named = parts
-    .map((p) => (p.title && p.title.toLowerCase() !== `episode ${p.episodeNumber}` ? p.title : null))
-    .filter(Boolean);
-  const combinedTitleLabel = named.length >= 2
-    ? `${parts.length}-in-1 · ${named.join(" & ")}`
-    : segmentLabel
-      ? `${parts.length}-in-1 · ${segmentLabel}`
-      : badgeLabel;
-
-  return {
+  const base = {
     season,
     fileEpisodes,
     parts,
     segmentLabel,
-    isMultiEpisode: parts.length >= 2,
+    isMultiEpisode,
+    isRemapped,
     episodes,
     firstEpisode,
     lastEpisode,
     rangeLabel,
     badgeLabel,
     cardEpisodesBadge,
-    combinedTitleLabel,
   };
+  base.combinedTitleLabel = formatCoverageTitle(base, null);
+  return base;
 }
 
 export function detectMultiEpisodeCoverage(stream, episode, seasonEpisodes = []) {
@@ -317,9 +346,19 @@ export function detectMultiEpisodeCoverage(stream, episode, seasonEpisodes = [])
   return null;
 }
 
-export function resolveNextEpisode(episodes, current, coverage) {
+export function resolveNextEpisode(episodes, current, coverage, cachedGroups = []) {
   if (!current) return null;
   const avail = episodes.filter((e) => e.available && (e.season > 0 || current.season === 0));
+  if (cachedGroups && cachedGroups.length) {
+    let gIdx = cachedGroups.findIndex((g) => g.playEpisode.id === current.id);
+    if (gIdx < 0) {
+      gIdx = cachedGroups.findIndex((g) => g.coverage && g.coverage.season === current.season && g.coverage.fileEpisodes.includes(current.episode));
+    }
+    if (gIdx >= 0) {
+      if (cachedGroups[gIdx + 1]) return cachedGroups[gIdx + 1].playEpisode;
+      return avail.find((c) => c.season > current.season) || null;
+    }
+  }
   const idx = avail.findIndex((e) => e.id === current.id);
   if (idx < 0) return null;
   if (!coverage || !coverage.isMultiEpisode || coverage.season !== current.season) return avail[idx + 1] || null;
@@ -327,9 +366,20 @@ export function resolveNextEpisode(episodes, current, coverage) {
   return avail.slice(idx + 1).find((c) => c.season !== current.season || (c.episode > coverage.lastEpisode && !fset.has(c.episode))) || null;
 }
 
-export function resolvePrevEpisode(episodes, current, coverage) {
+export function resolvePrevEpisode(episodes, current, coverage, cachedGroups = []) {
   if (!current) return null;
   const avail = episodes.filter((e) => e.available && (e.season > 0 || current.season === 0));
+  if (cachedGroups && cachedGroups.length) {
+    let gIdx = cachedGroups.findIndex((g) => g.playEpisode.id === current.id);
+    if (gIdx < 0) {
+      gIdx = cachedGroups.findIndex((g) => g.coverage && g.coverage.season === current.season && g.coverage.fileEpisodes.includes(current.episode));
+    }
+    if (gIdx >= 0) {
+      if (cachedGroups[gIdx - 1]) return cachedGroups[gIdx - 1].playEpisode;
+      const prevSeason = avail.filter((c) => c.season < current.season);
+      return prevSeason.length ? prevSeason[prevSeason.length - 1] : null;
+    }
+  }
   const idx = avail.findIndex((e) => e.id === current.id);
   if (idx <= 0) return null;
   if (!coverage || !coverage.isMultiEpisode || coverage.season !== current.season) return avail[idx - 1] || null;
@@ -342,12 +392,32 @@ export function resolvePrevEpisode(episodes, current, coverage) {
   return null;
 }
 
+export function detectSingleSlotRemap(sources, episode, seasonEpisodes = []) {
+  if (!sources || !sources.length || !episode || episode.season <= 0 || !seasonEpisodes.length) return null;
+  const sameSeason = seasonEpisodes.filter((e) => e.season === episode.season).sort((a, b) => a.episode - b.episode);
+  for (const src of sources.slice(0, 12)) {
+    const fileName = extractStreamFilename(src);
+    if (!fileName) continue;
+    if (detectMultiEpisodeCoverage(src, episode, sameSeason)) continue;
+    const m = SINGLE_SLOT_EP_RE.exec(fileName);
+    if (!m) continue;
+    const s = parseInt(m[1], 10), epNum = parseInt(m[2], 10);
+    if (s !== episode.season || epNum !== episode.episode) continue;
+    const label = extractSegmentLabel(fileName, m.index + m[0].length);
+    if (!label) continue;
+    const matched = matchSeasonEpisodeByTitle(label, sameSeason, new Set());
+    if (!matched) continue;
+    return wrapCoverage(s, [epNum], [{ partNumber: 1, episodeNumber: matched.episode, title: matched.title }], matched.title);
+  }
+  return null;
+}
+
 export function detectBestMultiEpisodeCoverage(sources, episode, seasonEpisodes = []) {
   if (!sources || !sources.length) return null;
   const topCov = detectMultiEpisodeCoverage(sources[0], episode, seasonEpisodes);
   if (!topCov) return null;
   if (topCov.segmentLabel) return topCov;
-  for (const alt of sources.slice(1, 7)) {
+  for (const alt of sources.slice(1, 13)) {
     const altCov = detectMultiEpisodeCoverage(alt, episode, seasonEpisodes);
     if (altCov && altCov.segmentLabel && altCov.fileEpisodes.join(",") === topCov.fileEpisodes.join(",")) {
       return altCov;
@@ -369,14 +439,14 @@ export function buildEpisodeCardGroups(seasonEpisodes, anchorCoverages = new Map
   const ordered = [...anchorCoverages.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
 
   for (const cov of ordered) {
-    if (!cov || !cov.isMultiEpisode) continue;
+    if (!cov) continue;
     const fk = cov.fileEpisodes.join(",");
     if (seenFileKeys.has(fk)) continue;
     seenFileKeys.add(fk);
     const anchorEp = cov.fileEpisodes.map((n) => byNum.get(n)).find(Boolean);
     if (!anchorEp) continue;
     const eps = cov.episodes.map((n) => byNum.get(n)).filter((e) => e && !used.has(e.episode));
-    if (eps.length >= 2) {
+    if (cov.isMultiEpisode && eps.length >= 2) {
       eps.forEach((e) => used.add(e.episode));
       slotted.push({
         slot: cov.firstEpisode,
@@ -386,6 +456,18 @@ export function buildEpisodeCardGroups(seasonEpisodes, anchorCoverages = new Map
           episodes: eps,
           coverage: cov,
           isCombined: true,
+        },
+      });
+    } else if (!cov.isMultiEpisode && eps.length === 1) {
+      eps.forEach((e) => used.add(e.episode));
+      slotted.push({
+        slot: cov.firstEpisode,
+        group: {
+          id: eps[0].id,
+          playEpisode: anchorEp,
+          episodes: eps,
+          coverage: cov,
+          isCombined: false,
         },
       });
     }
@@ -402,10 +484,55 @@ export function buildEpisodeCardGroups(seasonEpisodes, anchorCoverages = new Map
   return slotted.sort((a, b) => a.slot - b.slot).map((x) => x.group);
 }
 
+const SEASON_CACHE_STORAGE = "nanami_movies_season_sets_v2";
+const SEASON_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const seasonPairingCache = new Map();
+const seasonPairingEpCounts = new Map();
+
+(function hydrateSeasonPairingCache() {
+  try {
+    const raw = localStorage.getItem(SEASON_CACHE_STORAGE);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    const now = Date.now();
+    for (const [key, entry] of Object.entries(data || {})) {
+      if (!entry || !entry.ts || now - entry.ts > SEASON_CACHE_TTL_MS || !Array.isArray(entry.items)) continue;
+      const map = new Map();
+      for (const it of entry.items) {
+        if (!it || !it.s || !Array.isArray(it.f) || !Array.isArray(it.p)) continue;
+        const cov = wrapCoverage(it.s, it.f, it.p, it.l || null);
+        map.set(cov.firstEpisode, cov);
+      }
+      seasonPairingCache.set(key, map);
+      if (entry.epCount) seasonPairingEpCounts.set(key, entry.epCount);
+    }
+  } catch {}
+})();
+
+function persistSeasonPairingCache(key, epCount, map) {
+  try {
+    const raw = localStorage.getItem(SEASON_CACHE_STORAGE);
+    const data = raw ? JSON.parse(raw) : {};
+    const items = [...map.values()].sort((a, b) => a.firstEpisode - b.firstEpisode).map((c) => ({
+      s: c.season,
+      f: c.fileEpisodes,
+      p: c.parts,
+      l: c.segmentLabel || null,
+    }));
+    data[key] = { ts: Date.now(), epCount, items };
+    localStorage.setItem(SEASON_CACHE_STORAGE, JSON.stringify(data));
+  } catch {}
+}
 
 export function getCachedSeasonCoverages(imdbId, season) {
   return seasonPairingCache.get(`${imdbId}:${season}`) || null;
+}
+
+export function getCachedSeasonGroups(imdbId, season, seasonEpisodes = []) {
+  const map = seasonPairingCache.get(`${imdbId}:${season}`);
+  if (!map || !seasonEpisodes.length) return [];
+  if (![...map.values()].some((c) => c.isMultiEpisode)) return [];
+  return buildEpisodeCardGroups(seasonEpisodes, map);
 }
 
 export function getCachedCoverageForFile(imdbId, season, fileEpisodes) {
@@ -416,6 +543,29 @@ export function getCachedCoverageForFile(imdbId, season, fileEpisodes) {
     if (cov.fileEpisodes.join(",") === fk) return cov;
   }
   return map.get(fileEpisodes[0]) || null;
+}
+
+export function getCachedCoverageForAnchor(imdbId, season, anchorEp) {
+  const map = seasonPairingCache.get(`${imdbId}:${season}`);
+  if (!map) return null;
+  if (map.has(anchorEp)) return map.get(anchorEp);
+  for (const cov of map.values()) {
+    if (cov.fileEpisodes.includes(anchorEp)) return cov;
+  }
+  return null;
+}
+
+export function getSetNumberForAnchor(imdbId, season, anchorEp, seasonEpisodes = []) {
+  const map = seasonPairingCache.get(`${imdbId}:${season}`);
+  if (!map || ![...map.values()].some((c) => c.isMultiEpisode)) return null;
+  if (seasonEpisodes.length) {
+    const groups = buildEpisodeCardGroups(seasonEpisodes, map);
+    const idx = groups.findIndex((g) => g.playEpisode.episode === anchorEp || (g.coverage && g.coverage.fileEpisodes.includes(anchorEp)));
+    if (idx >= 0) return idx + 1;
+  }
+  const ordered = [...map.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+  const idx = ordered.findIndex((c) => c.firstEpisode === anchorEp || c.fileEpisodes.includes(anchorEp));
+  return idx >= 0 ? idx + 1 : null;
 }
 
 export async function resolveSeasonEpisodeGroups(title, season, seasonEpisodes, preferredQuality, downloads, onUpdate) {
@@ -429,12 +579,13 @@ export async function resolveSeasonEpisodeGroups(title, season, seasonEpisodes, 
   const offline = new Map();
   const byNum = new Map(sorted.map((e) => [e.episode, e]));
   for (const d of (downloads || [])) {
-    if (d.seriesId === title.imdbId && d.season === season && Array.isArray(d.coveredEpisodes) && d.coveredEpisodes.length >= 2) {
+    if (d.seriesId === title.imdbId && d.season === season && Array.isArray(d.coveredEpisodes) && d.coveredEpisodes.length >= 1) {
       const covered = [...new Set(d.coveredEpisodes)];
+      if (covered.length < 2 && covered[0] === d.episode && !d.segmentLabel) continue;
       const parts = covered.map((num, idx) => ({
         partNumber: idx + 1,
         episodeNumber: num,
-        title: byNum.get(num)?.title || null,
+        title: byNum.get(num)?.title || (covered.length === 1 ? d.segmentLabel : null) || null,
       }));
       const start = d.episode || Math.min(...covered);
       const fileEps = Array.from({ length: covered.length }, (_, i) => start + i);
@@ -442,7 +593,8 @@ export async function resolveSeasonEpisodeGroups(title, season, seasonEpisodes, 
     }
   }
 
-  if (seasonPairingCache.has(cacheKey)) {
+  const cachedCount = seasonPairingEpCounts.get(cacheKey);
+  if (seasonPairingCache.has(cacheKey) && (!cachedCount || cachedCount === sorted.length)) {
     const merged = new Map([...offline, ...seasonPairingCache.get(cacheKey)]);
     const groups = buildEpisodeCardGroups(sorted, merged);
     onUpdate?.(groups);
@@ -452,26 +604,43 @@ export async function resolveSeasonEpisodeGroups(title, season, seasonEpisodes, 
   const working = new Map(offline);
   if (working.size > 0) onUpdate?.(buildEpisodeCardGroups(sorted, working));
 
-  const probe = async (ep) => {
-    try {
-      const srcs = await findSources(title, ep, preferredQuality);
-      return detectBestMultiEpisodeCoverage(srcs, ep, sorted);
-    } catch {
-      return null;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const probe = async (ep, allowSingle) => {
+    let failed = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const srcs = await findSources(title, ep, preferredQuality);
+        const multi = detectBestMultiEpisodeCoverage(srcs, ep, sorted);
+        if (multi) return { cov: multi, failed: false };
+        if (allowSingle) {
+          const single = detectSingleSlotRemap(srcs, ep, sorted);
+          if (single) return { cov: single, failed: false };
+        }
+        return { cov: null, failed: false };
+      } catch {
+        failed = true;
+        if (attempt === 0) await sleep(650);
+      }
     }
+    return { cov: null, failed };
   };
 
   const firstAvail = sorted.find((e) => e.available) || sorted[0];
-  const cov1 = await probe(firstAvail);
+  const res1 = await probe(firstAvail, false);
+  const cov1 = res1.cov;
   if (!cov1 || !cov1.isMultiEpisode) {
-    if (working.size === 0) seasonPairingCache.set(cacheKey, new Map());
+    if (!res1.failed && working.size === 0) {
+      seasonPairingCache.set(cacheKey, new Map());
+      seasonPairingEpCounts.set(cacheKey, sorted.length);
+      persistSeasonPairingCache(cacheKey, sorted.length, new Map());
+    }
     const groups = buildEpisodeCardGroups(sorted, working);
     onUpdate?.(groups);
     return groups;
   }
 
   working.set(cov1.firstEpisode, cov1);
-  onUpdate?.(buildEpisodeCardGroups(sorted, working));
+  let anyFailed = false;
 
   const step = Math.max(2, Math.min(3, cov1.fileEpisodes.length));
   const maxEp = Math.max(...sorted.map((e) => e.episode));
@@ -482,39 +651,43 @@ export async function resolveSeasonEpisodeGroups(title, season, seasonEpisodes, 
     if (ep && ep.available) anchors.push(ep);
   }
 
-  for (let i = 0; i < anchors.length; i += 4) {
-    const wave = anchors.slice(i, i + 4);
-    const res = await Promise.all(wave.map(async (a) => [a.episode, await probe(a)]));
-    let changed = false;
-    for (const [epNum, cov] of res) {
-      probed.add(epNum);
-      if (cov && cov.isMultiEpisode) {
-        const prev = working.get(cov.firstEpisode);
-        if (!prev || (!prev.segmentLabel && cov.segmentLabel)) {
-          working.set(cov.firstEpisode, cov);
-          changed = true;
-        }
-      }
+  const mergeCov = (cov) => {
+    if (!cov) return;
+    const prev = working.get(cov.firstEpisode);
+    if (!prev || (!prev.isMultiEpisode && cov.isMultiEpisode) || (!prev.segmentLabel && cov.segmentLabel)) {
+      working.set(cov.firstEpisode, cov);
     }
-    if (changed) onUpdate?.(buildEpisodeCardGroups(sorted, working));
+  };
+
+  for (let i = 0; i < anchors.length; i += 2) {
+    const wave = anchors.slice(i, i + 2);
+    const res = await Promise.all(wave.map(async (a) => [a.episode, await probe(a, true)]));
+    for (const [epNum, out] of res) {
+      probed.add(epNum);
+      if (out.failed) anyFailed = true;
+      mergeCov(out.cov);
+    }
+    await sleep(90);
   }
 
   const coveredSlots = new Set([...working.values()].flatMap((c) => c.fileEpisodes));
-  const gaps = sorted.filter((e) => e.available && !coveredSlots.has(e.episode) && !probed.has(e.episode)).slice(0, 16);
-  for (let i = 0; i < gaps.length; i += 4) {
-    const wave = gaps.slice(i, i + 4);
-    const res = await Promise.all(wave.map(async (a) => [a.episode, await probe(a)]));
-    let changed = false;
-    for (const [, cov] of res) {
-      if (cov && cov.isMultiEpisode && !working.has(cov.firstEpisode)) {
-        working.set(cov.firstEpisode, cov);
-        changed = true;
-      }
+  const gaps = sorted.filter((e) => e.available && !coveredSlots.has(e.episode) && !probed.has(e.episode));
+  for (let i = 0; i < gaps.length; i += 2) {
+    const wave = gaps.slice(i, i + 2);
+    const res = await Promise.all(wave.map(async (a) => [a.episode, await probe(a, true)]));
+    for (const [, out] of res) {
+      if (out.failed) anyFailed = true;
+      mergeCov(out.cov);
     }
-    if (changed) onUpdate?.(buildEpisodeCardGroups(sorted, working));
+    await sleep(90);
   }
 
-  seasonPairingCache.set(cacheKey, new Map(working));
+  if (!anyFailed) {
+    const snap = new Map(working);
+    seasonPairingCache.set(cacheKey, snap);
+    seasonPairingEpCounts.set(cacheKey, sorted.length);
+    persistSeasonPairingCache(cacheKey, sorted.length, snap);
+  }
   const finalGroups = buildEpisodeCardGroups(sorted, working);
   onUpdate?.(finalGroups);
   return finalGroups;
