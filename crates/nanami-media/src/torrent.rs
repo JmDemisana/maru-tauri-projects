@@ -1,11 +1,19 @@
+use axum::body::Body;
+use axum::extract::{Path as AxumPath, State as AxumState};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
 use librqbit::api::TorrentIdOrHash;
-use librqbit::http_api::HttpApi;
 use librqbit::{AddTorrent, AddTorrentOptions, Api, Session, SessionOptions};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
+use tokio_util::io::ReaderStream;
 
 const VIDEO_EXTS: &[&str] = &["mkv", "mp4", "webm", "m4v", "avi", "ts", "mov"];
 
@@ -111,8 +119,12 @@ impl TorrentEngine {
             .local_addr()
             .map_err(|e| format!("Could not read streaming port: {e}"))?
             .port();
-        let http_api = HttpApi::new(api.clone(), None);
-        tokio::spawn(http_api.make_http_api_and_run(listener, None));
+        let router = Router::new()
+            .route("/torrents/{id}/stream/{file_id}", get(handle_stream_request))
+            .with_state(api.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
 
         let mut downloads = load_vault_index(&self.vault_dir);
         for d in &mut downloads {
@@ -744,6 +756,76 @@ fn matches_episode_filename(name: &str, season: i32, episode: i32) -> bool {
         }
     }
     false
+}
+
+async fn handle_stream_request(
+    AxumState(api): AxumState<Api>,
+    AxumPath((id, file_id)): AxumPath<(usize, usize)>,
+    headers: HeaderMap,
+) -> Response {
+    let tid = TorrentIdOrHash::Id(id);
+    let mut stream = match api.api_stream(tid, file_id).await {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::NOT_FOUND, format!("Stream error: {e}")).into_response(),
+    };
+    let total_len = stream.len();
+    let mut out_headers = HeaderMap::new();
+    out_headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Ok(mime) = api.torrent_file_mime_type(tid, file_id) {
+        out_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    } else {
+        out_headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+    }
+
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes="))
+        .and_then(|v| v.split_once('-'))
+        .and_then(|(s, e)| {
+            let start = s.parse::<u64>().ok()?;
+            let end = if e.is_empty() {
+                None
+            } else {
+                Some(e.parse::<u64>().ok()?.saturating_add(1))
+            };
+            Some((start, end))
+        });
+
+    let (status, reader): (StatusCode, Box<dyn AsyncRead + Send + Unpin>) =
+        if let Some((start, end_opt)) = range {
+            if start >= total_len || end_opt.is_some_and(|e| e <= start || e > total_len) {
+                return StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            }
+            let end = end_opt.unwrap_or(total_len);
+            if stream.seek(SeekFrom::Start(start)).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let to_take = end - start;
+            if let Ok(v) = HeaderValue::from_str(&to_take.to_string()) {
+                out_headers.insert(header::CONTENT_LENGTH, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&format!(
+                "bytes {}-{}/{}",
+                start,
+                end.saturating_sub(1),
+                total_len
+            )) {
+                out_headers.insert(header::CONTENT_RANGE, v);
+            }
+            (StatusCode::PARTIAL_CONTENT, Box::new(stream.take(to_take)))
+        } else {
+            if let Ok(v) = HeaderValue::from_str(&total_len.to_string()) {
+                out_headers.insert(header::CONTENT_LENGTH, v);
+            }
+            (StatusCode::OK, Box::new(stream))
+        };
+
+    let body_stream = ReaderStream::with_capacity(reader, 65536);
+    (status, out_headers, Body::from_stream(body_stream)).into_response()
 }
 
 fn load_vault_index(vault_dir: &Path) -> Vec<DownloadItem> {
