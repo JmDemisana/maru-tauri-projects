@@ -8,15 +8,58 @@
   </head>
   <body>
     <div id="app" class="app-shell">
+      <!-- Left-Side Navigation Rail (Matches Android Tablet/TV & BetterFacebook! Ctrl+B expands) -->
+      <nav id="left-rail" class="left-rail collapsed" aria-label="Main navigation">
+        <div class="rail-group">
+          <button id="btn-rail-toggle" class="rail-btn rail-brand-btn" title="Toggle Sidebar (Ctrl+B)">
+            <img src="./icon.png" alt="Nanami Anime" class="rail-brand-icon" />
+            <span class="rail-label rail-brand-text"><span class="brand-accent">nanami</span>anime</span>
+          </button>
+        </div>
+
+        <div class="rail-group" style="margin-top:8px">
+          <button class="rail-btn active" data-tab="home" title="Home">
+            <svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
+            <span class="rail-label">Home</span>
+          </button>
+          <button class="rail-btn" data-tab="list" title="My Lists">
+            <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"/></svg>
+            <span class="rail-label">My Lists</span>
+          </button>
+          <button class="rail-btn" data-tab="downloads" title="Downloads">
+            <svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
+            <span class="rail-label">Downloads</span>
+            <span id="rail-dl-badge" class="rail-badge hidden">0</span>
+          </button>
+          <button class="rail-btn" data-tab="search" title="Search &amp; Browse (Ctrl+K)">
+            <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+            <span class="rail-label">Search</span>
+          </button>
+          <button class="rail-btn" data-tab="social" title="AniList Social">
+            <svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
+            <span class="rail-label">Social</span>
+          </button>
+        </div>
+
+        <div class="rail-spacer"></div>
+
+        <div class="rail-group">
+          <button class="rail-btn" data-tab="settings" title="Account &amp; Settings">
+            <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+            <span class="rail-label">Account</span>
+          </button>
+        </div>
+      </nav>
+
       <div class="main-column">
         <header id="topbar" class="topbar">
           <div class="topbar-left">
-            <button id="btn-back" class="icon-btn hidden" title="Back (Esc)" aria-label="Back">
+            <button id="btn-back" class="icon-btn hidden" title="Back (Alt+Left)" aria-label="Back">
               <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
             </button>
             <div id="brand-lockup" class="brand-lockup">
-              <span class="brand-dot"></span>
-              <span class="brand-text">NANAMI <span class="brand-accent">ANIME</span></span>
+              <img src="./icon.png" alt="" class="topbar-brand-icon" />
+              <span class="brand-text"><span class="brand-accent">nanami</span>anime</span>
             </div>
             <span id="page-title" class="page-title hidden"></span>
           </div>
@@ -24,16 +67,23 @@
           <div class="topbar-center">
             <div class="search-box">
               <svg class="search-icon" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-              <input id="global-search-input" type="search" placeholder="Search anime on AniList… (Ctrl+K)" autocomplete="off" />
+              <input id="global-search-input" type="search" placeholder="Search anime or AniList users… (Ctrl+K)" autocomplete="off" />
               <button id="global-search-clear" class="search-clear hidden" title="Clear">✕</button>
             </div>
           </div>
 
           <div class="topbar-right">
-            <button id="btn-account-chip" class="account-chip" title="AniList Account & Settings">
-              <span class="account-dot"></span>
-              <span id="account-chip-label">Guest</span>
+            <button id="btn-refresh-view" class="icon-btn" title="Refresh">
+              <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
             </button>
+            <div class="account-menu-wrap">
+              <button id="btn-account-chip" class="account-chip" title="AniList Account">
+                <span class="account-dot" id="account-avatar-slot"></span>
+                <span id="account-chip-label">Sign In</span>
+                <svg class="chev-ic" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>
+              </button>
+              <div id="account-dropdown" class="account-dropdown hidden"></div>
+            </div>
           </div>
         </header>
 
@@ -45,14 +95,18 @@
             <div id="video-slot" class="video-slot">
               <div id="video-status-layer" class="video-status-layer">
                 <div class="spinner"></div>
-                <div id="video-status-text" class="video-status-text">Resolving AniList / Kitsu stream…</div>
+                <div id="video-status-text" class="video-status-text">Finding fastest anime source…</div>
                 <div id="video-status-sub" class="video-status-sub"></div>
+                <div id="video-prebuffer-wrap" class="prebuffer-bar hidden"><div id="video-prebuffer-fill"></div></div>
                 <div id="video-error-actions" class="video-error-actions hidden">
                   <button id="btn-video-retry" class="btn-primary">Retry</button>
                   <button id="btn-video-pick-source" class="btn-ghost">Choose Source</button>
                 </div>
               </div>
             </div>
+
+            <div id="watch-advisory-strip" class="watch-advisory-strip hidden"></div>
+            <div id="fullscreen-thin-progress" class="fullscreen-thin-progress hidden"><div id="fullscreen-thin-fill"></div></div>
 
             <div id="player-deck" class="player-deck">
               <div id="player-context-banner" class="player-context-banner hidden"></div>
@@ -64,8 +118,9 @@
                   <div id="seekbar-segments" class="seekbar-segments"></div>
                   <div id="seekbar-progress" class="seekbar-progress"></div>
                   <div id="seekbar-thumb" class="seekbar-thumb"></div>
+                  <div id="seekbar-preview" class="seekbar-preview hidden">0:00</div>
                 </div>
-                <span id="time-duration" class="time-label">0:00</span>
+                <span id="time-duration" class="time-label clickable-time" title="Click to toggle remaining time">0:00</span>
               </div>
 
               <div class="transport-row">
@@ -73,7 +128,7 @@
                   <button id="btn-player-minimize" class="deck-btn" title="Minimize to Miniplayer (Esc)">
                     <svg viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>
                   </button>
-                  <button id="btn-player-prev" class="deck-btn" title="Previous Episode">
+                  <button id="btn-player-prev" class="deck-btn" title="Previous Episode (Shift+P)">
                     <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
                   </button>
                   <button id="btn-player-rw" class="deck-btn" title="Back 10s (Left / J)">
@@ -85,7 +140,7 @@
                   <button id="btn-player-ff" class="deck-btn" title="Forward 10s (Right / L)">
                     <svg viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/></svg>
                   </button>
-                  <button id="btn-player-next" class="deck-btn" title="Next Episode">
+                  <button id="btn-player-next" class="deck-btn" title="Next Episode (Shift+N)">
                     <svg viewBox="0 0 24 24"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
                   </button>
 
@@ -98,12 +153,15 @@
                 </div>
 
                 <div class="transport-right">
-                  <button id="btn-player-subdub" class="deck-pill teal" title="Toggle Sub / Dub preference">SUB</button>
-                  <button id="btn-player-sources" class="deck-pill" title="Switch Torrent / Nyaa Source">Sources</button>
+                  <button id="btn-player-subdub" class="deck-pill teal" title="Toggle Sub / Dub">SUB</button>
+                  <button id="btn-player-sources" class="deck-pill" title="Switch Source">Sources</button>
                   <button id="btn-player-audio" class="deck-pill" title="Audio Tracks">Audio</button>
-                  <button id="btn-player-subs" class="deck-pill" title="Subtitles (.ass / .srt)">Subs</button>
-                  <button id="btn-player-speed" class="deck-pill" title="Playback Speed">1.0×</button>
+                  <button id="btn-player-subs" class="deck-pill" title="Subtitles &amp; Style (C)">Subs</button>
+                  <button id="btn-player-speed" class="deck-pill" title="Playback Speed ([ / ])">1×</button>
                   <button id="btn-player-fit" class="deck-pill" title="Video Fit">Fit</button>
+                  <button id="btn-player-opts" class="deck-btn" title="Playback Options">
+                    <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+                  </button>
                   <button id="btn-player-drawer" class="deck-btn" title="Toggle Episodes Drawer">
                     <svg viewBox="0 0 24 24"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>
                   </button>
@@ -130,7 +188,7 @@
           </aside>
         </section>
 
-        <!-- Floating Bottom-Left Miniplayer -->
+        <!-- Floating Bottom-Right Miniplayer (Clears Left Rail cleanly!) -->
         <div id="miniplayer" class="miniplayer hidden">
           <div id="mini-video-slot" class="mini-video-slot"></div>
           <div id="mini-expand-area" class="mini-info" title="Click to expand player">
@@ -148,50 +206,10 @@
           </div>
         </div>
       </div>
-
-      <!-- Desktop Right-Side Navigation Rail -->
-      <nav id="right-rail" class="right-rail collapsed" aria-label="Main navigation">
-        <button id="btn-rail-toggle" class="rail-btn rail-toggle" title="Toggle Sidebar (Ctrl+B)">
-          <svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg>
-          <span class="rail-label">Menu</span>
-        </button>
-
-        <div class="rail-group">
-          <button class="rail-btn active" data-tab="home" title="Home">
-            <svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
-            <span class="rail-label">Home</span>
-          </button>
-          <button class="rail-btn" data-tab="list" title="My Lists (AniList)">
-            <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"/></svg>
-            <span class="rail-label">My Lists</span>
-          </button>
-          <button class="rail-btn" data-tab="downloads" title="Offline Downloads">
-            <svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
-            <span class="rail-label">Downloads</span>
-            <span id="rail-dl-badge" class="rail-badge hidden">0</span>
-          </button>
-          <button class="rail-btn" data-tab="social" title="AniList Social Feed">
-            <svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
-            <span class="rail-label">Social</span>
-          </button>
-          <button class="rail-btn" data-tab="search" title="Search (Ctrl+K)">
-            <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-            <span class="rail-label">Search</span>
-          </button>
-        </div>
-
-        <div class="rail-spacer"></div>
-
-        <div class="rail-group">
-          <button class="rail-btn" data-tab="settings" title="Settings & AniList">
-            <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
-            <span class="rail-label">Settings</span>
-          </button>
-        </div>
-      </nav>
     </div>
 
     <div id="modal-root" class="modal-root hidden"></div>
+    <div id="lightbox-root" class="lightbox-root hidden"></div>
     <div id="toast-root" class="toast-root"></div>
 
     <script type="module" src="./app.js"></script>

@@ -1,63 +1,139 @@
 import {
   ANILIST_CLIENT_ID,
-  fetchHomeShelves,
+  AniListError,
+  fetchCuratedHomeShelves,
+  fetchBrowsePage,
+  fetchSimulcastCalendar,
   searchAniList,
+  browseHentaiSuggestions,
+  searchAniListUsers,
   fetchAnimeDetails,
+  fetchStaffWorks,
   fetchAniListViewer,
   fetchUserAnimeLists,
   saveAniListEntry,
+  deleteAniListEntry,
   fetchSocialActivities,
+  fetchActivityReplies,
   postTextActivity,
+  postActivityReply,
+  deleteActivity,
   toggleActivityLike,
+  toggleReplyLike,
+  fetchUserProfile,
+  fetchUserFollowList,
+  toggleFollowUser,
+  uploadImageToCatbox,
   fetchAnimeMappingAndEpisodes,
   findAnimeSources,
+  findAnimeSubtitles,
   findAniSkipSegments,
+  deriveAnimeAdvisory,
+  formatSeasonLabel,
   streamQuality,
   streamSeeds,
   streamIsDub,
   streamMagnet,
+  runAnimeDiagnostics,
 } from "./api.js";
 
 const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
 const listen = (ev, cb) => window.__TAURI__.event.listen(ev, cb);
 
-const HOME_GENRES = [
-  "All", "Slice of Life", "Music", "Comedy", "Romance", "Action",
-  "Adventure", "Fantasy", "Sci-Fi", "Drama", "Mystery", "Sports", "Mahou Shoujo",
+const HOME_FILTERS = [
+  "All", "TV Series", "Movies", "Simulcasts", "Top Rated",
+  "Action", "Romance", "Slice of Life", "Fantasy", "Comedy", "Sci-Fi", "Music & Idols",
 ];
 
-const LIST_TABS = [
+const SEARCH_BROWSE_CHIPS = [
+  { id: "for_you", label: "For You" },
+  { id: "calendar", label: "Simulcast Calendar" },
+  { id: "trending", label: "Trending Now", spec: { sort: "TRENDING_DESC" } },
+  { id: "romance", label: "Romance & CGDCT", spec: { genre: "Romance", sort: "SCORE_DESC" } },
+  { id: "music", label: "Music & Idols", spec: { genre: "Music", sort: "POPULARITY_DESC" } },
+  { id: "sol", label: "Slice of Life", spec: { genre: "Slice of Life", sort: "SCORE_DESC" } },
+  { id: "action", label: "Action & Shounen", spec: { genre: "Action", sort: "POPULARITY_DESC" } },
+  { id: "scifi", label: "Sci-Fi & Cyberpunk", spec: { genre: "Sci-Fi", sort: "SCORE_DESC" } },
+  { id: "fantasy", label: "Fantasy", spec: { genre: "Fantasy", sort: "POPULARITY_DESC" } },
+  { id: "comedy", label: "Comedy", spec: { genre: "Comedy", sort: "SCORE_DESC" } },
+];
+
+const DEFAULT_LIST_TABS = [
   { id: "CURRENT", label: "Watching" },
+  { id: "REPEATING", label: "Rewatching" },
   { id: "PLANNING", label: "Plan to Watch" },
   { id: "COMPLETED", label: "Completed" },
   { id: "PAUSED", label: "On Hold" },
   { id: "DROPPED", label: "Dropped" },
 ];
 
+const SORT_OPTIONS = [
+  { id: "recent_added", label: "Recently Added" },
+  { id: "recent_released", label: "Recently Released" },
+  { id: "rating_released", label: "Rating, Then Released" },
+  { id: "rating_added", label: "Rating, Then Added" },
+  { id: "rating_alpha", label: "Rating, Then A-Z" },
+  { id: "alpha", label: "Alphabetical (A-Z)" },
+];
+
+const SUB_SIZES = [
+  { label: "Small", scale: 0.8 },
+  { label: "Normal", scale: 1.0 },
+  { label: "Large", scale: 1.25 },
+  { label: "XL", scale: 1.5 },
+];
+
 const state = {
   tab: "home",
   detailStack: [],
-  homeGenre: "All",
-  homeCache: new Map(),
-  listSubTab: "CURRENT",
-  socialFilter: "global",
+  homeFilter: "All",
+  homeCache: new Map(), // filter -> { ts, shelves }
+  heroIndex: 0,
+  heroTimer: null,
+  listSubTab: "Watching",
+  listSort: "recent_added",
+  socialScope: "following",
+  socialType: "ALL",
+  socialPage: 1,
+  socialItems: [],
+  socialHasMore: false,
+  searchMode: "ANIME", // ANIME | USERS
+  searchDubOnly: false,
+  searchBrowseChip: "for_you",
+  searchBrowseCache: new Map(),
   searchQuery: "",
   searchResults: [],
+  searchUsers: [],
+  searchError: null,
+  searchRetryCountdown: 0,
+  searchRetryTimer: null,
   searching: false,
+  hentaiTapCount: 0,
+  hentaiTapTs: 0,
 
-  anilist: { token: null, user: null },
-  userLists: null,
-  localSaved: {},   // id -> { anime, status, progress, updatedAt }
-  progress: {},     // `${animeId}/e${epNum}` -> { animeId, epNum, position, duration, completed, updatedAt, anime }
+  anilistAccounts: [], // [{ id, token, user }]
+  activeAniListId: null,
+  userLists: null, // array of { id, name, status, isCustomList, isSplitCompletedList, items }
+  localSaved: {},  // id -> { anime, status, progress, score, updatedAt }
+  progress: {},    // `${animeId}/e${epNum}` -> { animeId, epNum, position, duration, completed, updatedAt, anime }
+  vaultMeta: {},   // `al${id}` -> { anime, mapping }
+  sourceMemory: {},// `${id}:${dub}` -> { infoHash, quality }
   settings: {
     preferredQuality: "1080p",
     preferDub: false,
-    completionPct: 85,
+    defaultSpeed: 1.0,
+    reportProgress: true,
+    rememberPosition: true,
+    completionPct: 80,
     autoplay: true,
     autoSkipOp: false,
+    persistentProgress: true,
     subScale: 1.0,
     subBlackFill: true,
     videoFit: "fit",
+    confirmDeleteDownloads: true,
+    hideNsfw: true,
+    doNotTrackNsfw: false,
     railExpanded: false,
   },
   downloads: [],
@@ -68,6 +144,7 @@ const state = {
     minimized: false,
     fullscreen: false,
     drawerOpen: true,
+    showRemaining: false,
     anime: null,
     mapping: null,
     episode: null,
@@ -75,12 +152,18 @@ const state = {
     sources: [],
     selectedSource: null,
     sourceIdx: 0,
+    attemptedIndices: new Set(),
     torrentId: null,
     segments: [],
+    extSubs: [],
+    activeExtSubUrl: null,
     nextCountdown: null,
     nextTimer: null,
+    advisoryTimer: null,
+    fsHideTimer: null,
     loadingText: "",
     loadingSub: "",
+    prebufferPct: 0,
     errorText: null,
     mpv: {
       ready: false, position: 0, duration: 0, buffered: 0, paused: false,
@@ -120,21 +203,54 @@ function fmtRelative(epochSec) {
   return `${Math.floor(diff / 86400)}d ago`;
 }
 
+function fmtCountdown(airingAt) {
+  const diff = Math.max(0, airingAt - Math.floor(Date.now() / 1000));
+  const d = Math.floor(diff / 86400);
+  const h = Math.floor((diff % 86400) / 3600);
+  const m = Math.floor((diff % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
 function toast(msg) {
   const root = $("toast-root");
   const el = document.createElement("div");
   el.className = "toast";
   el.textContent = msg;
   root.appendChild(el);
-  setTimeout(() => el.remove(), 3200);
+  setTimeout(() => el.remove(), 3400);
 }
 
-function progressKey(animeId, epNum) {
-  return `${animeId}/e${epNum}`;
+function activeAniList() {
+  if (!state.activeAniListId) return null;
+  return state.anilistAccounts.find((a) => String(a.id) === String(state.activeAniListId)) || null;
 }
 
-async function saveStore(key, value) {
-  try { await invoke("store_set", { key, value }); } catch {}
+function activeToken() { return activeAniList()?.token || null; }
+function activeUser() { return activeAniList()?.user || null; }
+function canShowNsfw() {
+  const u = activeUser();
+  return Boolean(u?.options?.displayAdultContent && !state.settings.hideNsfw);
+}
+
+function progressKey(animeId, epNum) { return `${animeId}/e${epNum}`; }
+async function saveStore(key, value) { try { await invoke("store_set", { key, value }); } catch {} }
+
+function getAnimeListEntry(animeId) {
+  if (Array.isArray(state.userLists)) {
+    for (const bucket of state.userLists) {
+      const hit = bucket.items.find((a) => a.id === animeId);
+      if (hit?.mediaListEntry) return hit.mediaListEntry;
+    }
+  }
+  const loc = state.localSaved[animeId];
+  return loc ? { status: loc.status, progress: loc.progress || 0, score: loc.score || 0 } : null;
+}
+
+function isAnimeCompleted(animeId) {
+  const entry = getAnimeListEntry(animeId);
+  return entry?.status === "COMPLETED";
 }
 
 async function refreshDownloads() {
@@ -148,7 +264,9 @@ async function refreshDownloads() {
     } else {
       badge.classList.add("hidden");
     }
-    if (state.tab === "downloads" && state.detailStack.length === 0) renderCurrentView();
+    if ((state.tab === "downloads" || (state.tab === "list" && state.listSubTab === "__downloads__")) && state.detailStack.length === 0) {
+      renderCurrentView();
+    }
   } catch {}
 }
 
@@ -159,7 +277,9 @@ let lastRectKey = "";
 async function syncMpvRect(force = false) {
   const p = state.player;
   const modalOpen = !$("modal-root").classList.contains("hidden");
-  if (!p.active || modalOpen) {
+  const lbOpen = !$("lightbox-root").classList.contains("hidden");
+  const dropOpen = !$("account-dropdown").classList.contains("hidden");
+  if (!p.active || modalOpen || lbOpen || dropOpen) {
     if (lastRectKey !== "hidden" || force) {
       lastRectKey = "hidden";
       await invoke("mpv_set_rect", { rect: { x: 0, y: 0, width: 0, height: 0, visible: false } }).catch(() => {});
@@ -191,16 +311,26 @@ async function syncMpvRect(force = false) {
   }
 }
 
+// ============================================================================
+// Left Rail, Topbar & Multi-Account AniList Switcher
+// ============================================================================
 function updateRailUI() {
-  const rail = $("right-rail");
+  const rail = $("left-rail");
   rail.classList.toggle("expanded", !!state.settings.railExpanded);
   rail.classList.toggle("collapsed", !state.settings.railExpanded);
   document.querySelectorAll(".rail-btn[data-tab]").forEach((btn) => {
     btn.classList.toggle("active", state.detailStack.length === 0 && btn.dataset.tab === state.tab);
   });
+  const acc = activeAniList();
   const chip = $("btn-account-chip");
-  chip.classList.toggle("connected", !!state.anilist.token);
-  $("account-chip-label").textContent = state.anilist.user?.name || (state.anilist.token ? "AniList" : "Guest");
+  chip.classList.toggle("connected", !!acc);
+  const avSlot = $("account-avatar-slot");
+  if (acc?.user?.avatar?.medium) {
+    avSlot.innerHTML = `<img src="${esc(acc.user.avatar.medium)}" alt="" />`;
+  } else {
+    avSlot.innerHTML = "";
+  }
+  $("account-chip-label").textContent = acc?.user?.name || (state.anilistAccounts.length ? "Guest" : "Sign In");
 }
 
 function updateTopbar() {
@@ -212,7 +342,7 @@ function updateTopbar() {
     pageTitle.textContent = state.detailStack[state.detailStack.length - 1].title || "Details";
     pageTitle.classList.remove("hidden");
   } else if (state.tab !== "home") {
-    const names = { list: "My Lists", downloads: "Downloads", social: "AniList Social", search: "Search", settings: "Settings" };
+    const names = { list: "My Lists", downloads: "Downloads", social: "AniList Social", search: "Search & Browse", settings: "Account & Settings" };
     pageTitle.textContent = names[state.tab] || "";
     pageTitle.classList.remove("hidden");
   } else {
@@ -220,45 +350,109 @@ function updateTopbar() {
   }
 }
 
+function toggleAccountDropdown(force) {
+  const dd = $("account-dropdown");
+  const open = typeof force === "boolean" ? force : dd.classList.contains("hidden");
+  if (!open) { dd.classList.add("hidden"); syncMpvRect(true); return; }
+  const active = activeAniList();
+  dd.innerHTML = `
+    ${state.anilistAccounts.map((acc) => `
+      <button class="acc-drop-item ${String(acc.id) === String(active?.id) ? "active" : ""}" data-sw-al="${esc(acc.id)}">
+        <span>${esc(acc.user?.name || "AniList")}</span>
+        <span>${String(acc.id) === String(active?.id) ? "Active" : ""}</span>
+      </button>
+    `).join("")}
+    ${state.anilistAccounts.length ? `<div class="acc-drop-div"></div>` : ""}
+    ${active ? `<button class="acc-drop-item" data-al-act="profile"><span>My AniList Profile</span><span>›</span></button>` : ""}
+    <button class="acc-drop-item" data-al-act="add" style="color:var(--accent)"><span>+ Add AniList Account</span></button>
+    ${active ? `<button class="acc-drop-item" data-al-act="guest" style="color:var(--muted)"><span>Switch to Guest Mode</span></button>` : ""}
+    <div class="acc-drop-div"></div>
+    <button class="acc-drop-item" data-al-act="settings"><span>Account &amp; Settings</span><span>›</span></button>
+  `;
+  dd.classList.remove("hidden");
+  dd.querySelectorAll("[data-sw-al]").forEach((b) => b.addEventListener("click", async () => {
+    state.activeAniListId = b.dataset.swAl;
+    state.userLists = null;
+    await saveStore("activeAniListId", state.activeAniListId);
+    toggleAccountDropdown(false);
+    updateRailUI();
+    ensureUserListsLoaded();
+    renderCurrentView();
+    toast(`Switched to ${activeUser()?.name || "AniList"}`);
+  }));
+  dd.querySelectorAll("[data-al-act]").forEach((b) => b.addEventListener("click", async () => {
+    const act = b.dataset.alAct;
+    toggleAccountDropdown(false);
+    if (act === "add") openAniListAuthModal();
+    else if (act === "profile" && active?.user?.id) openUserProfile(active.user.id, active.user.name);
+    else if (act === "guest") {
+      state.activeAniListId = null;
+      state.userLists = null;
+      await saveStore("activeAniListId", null);
+      updateRailUI();
+      renderCurrentView();
+      toast("Switched to Local Guest Mode.");
+    } else if (act === "settings") {
+      state.tab = "settings";
+      state.detailStack = [];
+      renderCurrentView();
+    }
+  }));
+  syncMpvRect(true);
+}
+
+async function ensureUserListsLoaded(force = false) {
+  const acc = activeAniList();
+  if (!acc?.token || !acc?.user?.id) return null;
+  if (!force && Array.isArray(state.userLists)) return state.userLists;
+  try {
+    state.userLists = await fetchUserAnimeLists(acc.user.id, acc.token);
+    return state.userLists;
+  } catch {
+    return state.userLists;
+  }
+}
+
 // ============================================================================
-// Poster Cards & Shelves
+// Clean Crunchyroll Poster Cards & Shelves (Matches Android MaruTheme.kt!)
 // ============================================================================
 function createAnimeCard(anime, opts = {}) {
   const card = document.createElement("div");
   card.className = "poster-card";
-  const sub = opts.subtitleOverride ?? [
-    anime.format || "TV",
-    anime.episodesCount ? `${anime.episodesCount} eps` : null,
-    anime.seasonYear || null,
-  ].filter(Boolean).join(" • ");
+
+  const entry = anime.mediaListEntry || getAnimeListEntry(anime.id);
+  const audioTag = anime.hasEnglishDub ? "Dub | Sub" : "Subtitled";
+  const seasonTag = formatSeasonLabel(anime.season, anime.seasonYear);
+  const scoreVal = entry?.score > 0 ? `${entry.score}*` : (anime.score ? `★ ${anime.score}` : null);
+  const subText = opts.subtitleOverride != null
+    ? opts.subtitleOverride
+    : [audioTag, scoreVal, seasonTag || anime.format].filter(Boolean).join(" · ");
 
   const progBar = opts.progressRatio > 0
     ? `<div class="poster-progress"><div style="width:${Math.min(100, Math.round(opts.progressRatio * 100))}%"></div></div>`
     : "";
-  const scorePill = anime.score ? `<div class="poster-score-pill">★ ${esc(anime.score)}</div>` : "";
   const watchedBadge = opts.watched ? `<div class="poster-badge-check" title="Completed">✓</div>` : "";
-  const trashBtn = opts.onBulkDelete ? `<button class="poster-hover-trash" title="Delete all downloads for this anime">🗑</button>` : "";
+  const nextPill = opts.nextLabel ? `<div class="poster-next-pill">${esc(opts.nextLabel)}</div>` : "";
+  const cdPill = opts.countdownLabel ? `<div class="poster-countdown-pill">${esc(opts.countdownLabel)}</div>` : "";
+  const trashBtn = opts.onBulkDelete ? `<button class="poster-hover-trash" title="Delete all downloads">✕</button>` : "";
 
+  // Zero floating score pills over poster artwork (Single Visual Indicator rule!)
   card.innerHTML = `
     <div class="poster-thumb">
       ${anime.poster ? `<img src="${esc(anime.poster)}" loading="lazy" alt="" />` : ""}
-      ${opts.onBulkDelete ? trashBtn : scorePill}
+      ${trashBtn}
       ${watchedBadge}
+      ${nextPill}
+      ${cdPill}
       ${progBar}
     </div>
     <div class="poster-name">${esc(anime.title)}</div>
-    <div class="poster-sub">${esc(sub)}</div>
+    <div class="poster-sub ${anime.hasEnglishDub && opts.subtitleOverride == null ? "dub" : ""}">${esc(subText)}</div>
   `;
 
   if (opts.onBulkDelete) {
-    card.querySelector(".poster-hover-trash").addEventListener("click", (e) => {
-      e.stopPropagation();
-      opts.onBulkDelete();
-    });
-    card.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      opts.onBulkDelete();
-    });
+    card.querySelector(".poster-hover-trash").addEventListener("click", (e) => { e.stopPropagation(); opts.onBulkDelete(); });
+    card.addEventListener("contextmenu", (e) => { e.preventDefault(); opts.onBulkDelete(); });
   }
   card.addEventListener("click", () => {
     if (opts.onClick) opts.onClick(anime);
@@ -267,12 +461,16 @@ function createAnimeCard(anime, opts = {}) {
   return card;
 }
 
-function createShelf(heading, items) {
-  if (!items || !items.length) return null;
+function createShelf(heading, items, onExplore = null, cardMapper = null) {
+  const filtered = (items || []).filter((a) => canShowNsfw() || !a.isAdult);
+  if (!filtered.length) return null;
   const sec = document.createElement("section");
   sec.className = "shelf";
   sec.innerHTML = `
-    <div class="shelf-header"><h2 class="shelf-title">${esc(heading)}</h2></div>
+    <div class="shelf-header">
+      <h2 class="shelf-title">${esc(heading)}</h2>
+      ${onExplore ? `<button class="shelf-link">Explore All ›</button>` : ""}
+    </div>
     <div class="shelf-wrap">
       <button class="shelf-arrow left">‹</button>
       <div class="shelf-row"></div>
@@ -280,124 +478,330 @@ function createShelf(heading, items) {
     </div>
   `;
   const row = sec.querySelector(".shelf-row");
-  for (const a of items) row.appendChild(createAnimeCard(a));
-  sec.querySelector(".shelf-arrow.left").addEventListener("click", () => row.scrollBy({ left: -640, behavior: "smooth" }));
-  sec.querySelector(".shelf-arrow.right").addEventListener("click", () => row.scrollBy({ left: 640, behavior: "smooth" }));
+  for (const a of filtered) {
+    row.appendChild(cardMapper ? cardMapper(a) : createAnimeCard(a, { watched: isAnimeCompleted(a.id) }));
+  }
+  sec.querySelector(".shelf-arrow.left").addEventListener("click", () => row.scrollBy({ left: -660, behavior: "smooth" }));
+  sec.querySelector(".shelf-arrow.right").addEventListener("click", () => row.scrollBy({ left: 660, behavior: "smooth" }));
+  if (onExplore) sec.querySelector(".shelf-link").addEventListener("click", onExplore);
   return sec;
 }
 
 // ============================================================================
-// Views: Home, Detail, My Lists, Downloads, Social, Search, Settings
+// Home Dashboard (12 Filter Pills + Surprise Me + 5-Item Carousel + Curated Shelves + Explore All)
 // ============================================================================
-async function renderHome(container) {
+function clearHeroTimer() {
+  if (state.heroTimer) { clearInterval(state.heroTimer); state.heroTimer = null; }
+}
+
+async function renderHome(container, forceRefresh = false) {
+  clearHeroTimer();
   container.innerHTML = "";
   const bar = document.createElement("div");
   bar.className = "chip-bar";
-  for (const g of HOME_GENRES) {
+  for (const f of HOME_FILTERS) {
     const b = document.createElement("button");
-    b.className = `chip ${state.homeGenre === g ? "active" : ""}`;
-    b.textContent = g;
-    b.addEventListener("click", () => { state.homeGenre = g; renderHome(container); });
+    b.className = `chip ${state.homeFilter === f ? "active" : ""}`;
+    b.textContent = f;
+    b.addEventListener("click", () => { state.homeFilter = f; state.heroIndex = 0; renderHome(container); });
     bar.appendChild(b);
   }
+  const surpriseBtn = document.createElement("button");
+  surpriseBtn.className = "chip surprise";
+  surpriseBtn.textContent = "Surprise Me";
+  bar.appendChild(surpriseBtn);
   container.appendChild(bar);
 
   const body = document.createElement("div");
-  body.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading AniList catalog…</div></div>`;
+  body.innerHTML = `
+    <div class="shimmer shimmer-hero"></div>
+    <div class="shimmer-row">${Array.from({ length: 8 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>
+    <div class="shimmer-row">${Array.from({ length: 8 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>
+  `;
   container.appendChild(body);
 
-  let data = state.homeCache.get(state.homeGenre);
-  if (!data) {
+  let cached = state.homeCache.get(state.homeFilter);
+  if (forceRefresh || !cached || Date.now() - cached.ts > 5 * 60 * 1000) {
     try {
-      data = await fetchHomeShelves(state.homeGenre, state.anilist.token);
-      state.homeCache.set(state.homeGenre, data);
+      const shelves = await fetchCuratedHomeShelves(state.homeFilter, canShowNsfw(), activeToken());
+      cached = { ts: Date.now(), shelves };
+      state.homeCache.set(state.homeFilter, cached);
     } catch (e) {
-      body.innerHTML = `<div class="empty-state"><h3>Couldn't reach AniList</h3><div>${esc(e.message)}</div></div>`;
+      body.innerHTML = `<div class="empty-state"><h3>Couldn't reach AniList</h3><div>${esc(e.message)}</div><button id="home-retry" class="btn-primary btn-sm">Try Again</button></div>`;
+      body.querySelector("#home-retry")?.addEventListener("click", () => renderHome(container, true));
       return;
     }
   }
   if (state.tab !== "home" || state.detailStack.length > 0) return;
+
+  const shelves = cached.shelves;
+  const allPool = shelves.flatMap((s) => s.items).filter((a) => canShowNsfw() || !a.isAdult);
+  surpriseBtn.addEventListener("click", () => {
+    if (!allPool.length) return;
+    openAnimeDetail(allPool[Math.floor(Math.random() * allPool.length)]);
+  });
+
   body.innerHTML = "";
 
-  const hero = data.trending[0] || data.popular[0];
-  if (hero) {
+  // 1. 5-Item Hero Spotlight Carousel
+  const seenSpot = new Set();
+  const spotItems = [];
+  for (const a of allPool) {
+    if (seenSpot.has(a.id) || (!a.banner && !a.poster)) continue;
+    seenSpot.add(a.id);
+    spotItems.push(a);
+    if (spotItems.length >= 5) break;
+  }
+  if (spotItems.length) {
     const heroEl = document.createElement("section");
-    heroEl.className = "hero-banner";
-    heroEl.innerHTML = `
-      <img class="hero-bg" src="${esc(hero.banner || hero.poster || "")}" alt="" />
-      <div class="hero-gradient"></div>
-      <div class="hero-content">
-        <div class="hero-kicker">Trending on AniList · ${esc(hero.format)}</div>
-        <h1 class="hero-title">${esc(hero.title)}</h1>
-        <div class="hero-meta">
-          ${hero.score ? `<span style="color:var(--gold)">★ ${esc(hero.score)}</span>` : ""}
-          ${hero.seasonYear ? `<span>${esc(hero.seasonYear)}</span>` : ""}
-          ${hero.episodesCount ? `<span>${hero.episodesCount} Episodes</span>` : ""}
-          ${hero.genres.slice(0, 3).map((g) => `<span>${esc(g)}</span>`).join(" · ")}
+    heroEl.className = "hero-carousel";
+    const renderSlide = () => {
+      const idx = ((state.heroIndex % spotItems.length) + spotItems.length) % spotItems.length;
+      state.heroIndex = idx;
+      const h = spotItems[idx];
+      const entry = getAnimeListEntry(h.id);
+      const nextEp = Math.max(1, (entry?.progress || 0) + 1);
+      heroEl.innerHTML = `
+        <img class="hero-bg" src="${esc(h.banner || h.poster || "")}" alt="" />
+        <div class="hero-gradient"></div>
+        ${spotItems.length > 1 ? `<button class="hero-nav-btn prev" id="hero-prev">‹</button><button class="hero-nav-btn next" id="hero-next">›</button>` : ""}
+        <div class="hero-content">
+          <div class="hero-kicker">${h.hasEnglishDub ? "Dub | Sub" : "Subtitled"}${h.averageScore ? ` • ★ ${h.averageScore}%` : ""} · ${esc(h.format)}</div>
+          <h1 class="hero-title">${esc(h.title)}</h1>
+          <div class="hero-meta">
+            ${formatSeasonLabel(h.season, h.seasonYear) ? `<span>${esc(formatSeasonLabel(h.season, h.seasonYear))}</span>` : ""}
+            ${h.episodesCount ? `<span>${h.episodesCount} Episodes</span>` : ""}
+            ${(h.genres || []).slice(0, 3).map((g) => `<span>${esc(g)}</span>`).join(" · ")}
+          </div>
+          <p class="hero-overview">${esc(h.overview)}</p>
+          <div class="hero-actions">
+            <button class="btn-primary" id="hero-play-btn">▶ ${entry?.progress > 0 ? `CONTINUE E${nextEp}` : "WATCH NOW"}</button>
+            <button class="btn-ghost" id="hero-info-btn">Details</button>
+          </div>
         </div>
-        <p class="hero-overview">${esc(hero.overview)}</p>
-        <div class="hero-actions">
-          <button class="btn-primary" id="hero-play-btn">▶ Watch Ep 1</button>
-          <button class="btn-ghost" id="hero-info-btn">ℹ Details</button>
-        </div>
-      </div>
-    `;
-    heroEl.querySelector("#hero-play-btn").addEventListener("click", () => startAnimePlayback(hero, 1));
-    heroEl.querySelector("#hero-info-btn").addEventListener("click", () => openAnimeDetail(hero));
+        ${spotItems.length > 1 ? `
+          <div class="hero-dots">
+            ${spotItems.map((_, di) => `<button class="hero-dot ${di === idx ? "active" : ""}" data-hdot="${di}"></button>`).join("")}
+          </div>
+        ` : ""}
+      `;
+      heroEl.querySelector("#hero-play-btn").addEventListener("click", () => startAnimePlayback(h, nextEp));
+      heroEl.querySelector("#hero-info-btn").addEventListener("click", () => openAnimeDetail(h));
+      heroEl.querySelector("#hero-prev")?.addEventListener("click", () => { state.heroIndex--; renderSlide(); });
+      heroEl.querySelector("#hero-next")?.addEventListener("click", () => { state.heroIndex++; renderSlide(); });
+      heroEl.querySelectorAll("[data-hdot]").forEach((d) => d.addEventListener("click", () => { state.heroIndex = parseInt(d.dataset.hdot, 10); renderSlide(); }));
+    };
+    renderSlide();
+    if (spotItems.length > 1) {
+      state.heroTimer = setInterval(() => {
+        if (state.tab !== "home" || state.detailStack.length > 0 || state.player.active) return;
+        state.heroIndex++;
+        renderSlide();
+      }, 7500);
+    }
     body.appendChild(heroEl);
   }
 
-  // Continue Watching Shelf
-  const recent = Object.values(state.progress)
-    .filter((p) => p.duration > 0 && p.position >= 5 && !p.completed && p.anime)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, 12);
-  if (recent.length) {
-    const sec = document.createElement("section");
-    sec.className = "shelf";
-    sec.innerHTML = `<div class="shelf-header"><h2 class="shelf-title">Continue Watching</h2></div><div class="shelf-wrap"><div class="shelf-row"></div></div>`;
-    const row = sec.querySelector(".shelf-row");
-    for (const r of recent) {
-      row.appendChild(createAnimeCard(r.anime, {
-        subtitleOverride: `Episode ${r.epNum} • ${fmtTime(r.position)}`,
-        progressRatio: r.position / r.duration,
-        onClick: () => startAnimePlayback(r.anime, r.epNum),
-      }));
+  // 2. Continue Watching (merges AniList CURRENT/REPEATING + local progress!)
+  const cwMap = new Map();
+  for (const p of Object.values(state.progress).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))) {
+    if (!p.anime || p.completed || p.position < 5 || p.duration <= 0) continue;
+    if (!cwMap.has(p.anime.id)) {
+      cwMap.set(p.anime.id, { anime: p.anime, nextEp: p.epNum, ratio: p.position / p.duration, label: `RESUME E${p.epNum}`, sub: `${p.anime.hasEnglishDub ? "Dub | Sub" : "Subtitled"} · E${p.epNum} (${fmtTime(p.position)})` });
     }
-    body.appendChild(sec);
+  }
+  const watchingBuckets = (state.userLists || []).filter((b) => b.status === "CURRENT" || b.status === "REPEATING");
+  for (const b of watchingBuckets) {
+    for (const a of b.items) {
+      if (cwMap.has(a.id)) continue;
+      const prog = a.mediaListEntry?.progress || 0;
+      const nextEp = Math.max(1, prog + 1);
+      const ratio = a.episodesCount > 0 ? Math.min(1, prog / a.episodesCount) : 0;
+      cwMap.set(a.id, {
+        anime: a, nextEp, ratio,
+        label: prog > 0 ? `NEXT E${nextEp}` : "START E1",
+        sub: `${a.hasEnglishDub ? "Dub | Sub" : "Subtitled"} · Ep ${prog}${a.episodesCount ? `/${a.episodesCount}` : ""}`,
+      });
+    }
+  }
+  const cwEntries = [...cwMap.values()].slice(0, 14);
+  if (cwEntries.length) {
+    const cwShelf = createShelf("Continue Watching", cwEntries.map((x) => x.anime), null, (anime) => {
+      const info = cwMap.get(anime.id);
+      return createAnimeCard(anime, {
+        nextLabel: info.label,
+        progressRatio: info.ratio,
+        subtitleOverride: info.sub,
+        onClick: () => openAnimeDetail(anime),
+      });
+    });
+    if (cwShelf) body.appendChild(cwShelf);
   }
 
-  const shelves = [
-    ["Trending Now", data.trending],
-    ["Currently Airing", data.season],
-    ["Top Rated Anime", data.top],
-    ["All-Time Popular", data.popular],
-  ];
-  for (const [label, list] of shelves) {
-    const s = createShelf(label, list);
-    if (s) body.appendChild(s);
+  // 3. Popular Dubs & Dual Audio lane on All tab
+  if (state.homeFilter === "All") {
+    const dubs = allPool.filter((a) => a.hasEnglishDub).slice(0, 20);
+    if (dubs.length >= 4) {
+      const dubShelf = createShelf("Popular Dubs & Dual Audio", dubs);
+      if (dubShelf) body.appendChild(dubShelf);
+    }
+  }
+
+  // 4. All Curated Shelves with Paginated Explore All
+  for (const shelf of shelves) {
+    const el = createShelf(shelf.label, shelf.items, () => openBrowseCollection(shelf.label, shelf));
+    if (el) body.appendChild(el);
   }
 }
 
-function openAnimeDetail(anime) {
-  state.detailStack.push({ title: anime.title, preview: anime });
+function openBrowseCollection(title, spec) {
+  clearHeroTimer();
+  state.detailStack.push({
+    type: "collection",
+    title,
+    spec,
+    items: [...(spec.items || [])],
+    page: 1,
+    hasNextPage: true,
+  });
   renderCurrentView();
 }
 
+function openAnimeDetail(anime) {
+  clearHeroTimer();
+  state.detailStack.push({
+    type: "anime",
+    title: anime.title,
+    preview: anime,
+    activeTab: "episodes",
+    epChunk: 0,
+    expandedOverview: false,
+  });
+  renderCurrentView();
+}
+
+function openUserProfile(userIdOrName, displayTitle = "AniList Profile") {
+  clearHeroTimer();
+  state.detailStack.push({
+    type: "user",
+    title: displayTitle,
+    userIdOrName,
+    activeTab: "watchlist",
+    listBucketIdx: 0,
+  });
+  renderCurrentView();
+}
+
+function openStaffFilmography(staffId, staffName) {
+  clearHeroTimer();
+  state.detailStack.push({
+    type: "staff",
+    title: staffName || "Voice Actor",
+    staffId,
+  });
+  renderCurrentView();
+}
+
+// ============================================================================
+// Detail Router (Anime Detail, Paginated Collection, User Profile, VA Filmography)
+// ============================================================================
 async function renderDetail(container, entry) {
-  container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading anime &amp; episodes…</div></div>`;
+  if (entry.type === "collection") {
+    container.innerHTML = `<div class="poster-grid" id="col-grid"></div><div id="col-footer" style="text-align:center;padding:8px 0 28px"></div>`;
+    const grid = container.querySelector("#col-grid");
+    const footer = container.querySelector("#col-footer");
+    const draw = () => {
+      grid.innerHTML = "";
+      for (const a of entry.items) grid.appendChild(createAnimeCard(a, { watched: isAnimeCompleted(a.id) }));
+      footer.innerHTML = entry.hasNextPage
+        ? `<button id="col-more" class="btn-ghost">Load More</button>`
+        : `<span style="color:var(--muted);font-size:12.5px">End of catalog</span>`;
+      footer.querySelector("#col-more")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true; btn.textContent = "Loading…";
+        try {
+          const res = await fetchBrowsePage(entry.spec, entry.page + 1, canShowNsfw(), activeToken());
+          entry.page++;
+          entry.hasNextPage = res.hasNextPage;
+          const seen = new Set(entry.items.map((x) => x.id));
+          entry.items.push(...res.items.filter((x) => !seen.has(x.id)));
+        } catch (err) { toast(err.message); }
+        draw();
+      });
+    };
+    draw();
+    return;
+  }
+
+  if (entry.type === "staff") {
+    container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading filmography…</div></div>`;
+    const staff = entry.staff || await fetchStaffWorks(entry.staffId, activeToken()).catch(() => null);
+    entry.staff = staff;
+    if (state.detailStack[state.detailStack.length - 1] !== entry) return;
+    if (!staff) { container.innerHTML = `<div class="empty-state"><h3>Couldn't load voice actor</h3></div>`; return; }
+    container.innerHTML = `
+      <div style="display:flex;align-items:center;gap:16px;padding:20px 24px 8px">
+        ${staff.image ? `<img src="${esc(staff.image)}" style="width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid var(--accent)" />` : ""}
+        <div>
+          <h2 style="margin:0;font-size:22px;font-weight:900">${esc(staff.name)}</h2>
+          <div style="color:var(--muted);font-size:13px">${esc(staff.language)} · ${staff.works.length} Anime Roles</div>
+        </div>
+      </div>
+      <div class="poster-grid" id="va-grid"></div>
+    `;
+    const grid = container.querySelector("#va-grid");
+    for (const w of staff.works) {
+      grid.appendChild(createAnimeCard(w.anime, {
+        subtitleOverride: w.character ? `as ${w.character}` : undefined,
+        watched: isAnimeCompleted(w.anime.id),
+      }));
+    }
+    return;
+  }
+
+  if (entry.type === "user") {
+    await renderUserProfileView(container, entry);
+    return;
+  }
+
+  // Full Anime Detail Screen
+  container.innerHTML = `<div class="shimmer shimmer-hero"></div>`;
+  const cachedVault = state.vaultMeta[`al${entry.preview.id}`];
   let anime = entry.full;
   if (!anime) {
-    anime = await fetchAnimeDetails(entry.preview.id, state.anilist.token).catch(() => entry.preview);
+    anime = await fetchAnimeDetails(entry.preview.id, activeToken()).catch(() => cachedVault?.anime || entry.preview);
     entry.full = anime;
   }
-  const mapping = entry.mapping || await fetchAnimeMappingAndEpisodes(anime);
+  const mapping = entry.mapping || await fetchAnimeMappingAndEpisodes(anime).catch(() => cachedVault?.mapping || { episodes: [] });
   entry.mapping = mapping;
   if (state.detailStack[state.detailStack.length - 1] !== entry) return;
 
-  const listEntry = anime.mediaListEntry || state.localSaved[anime.id];
+  if (anime?.id && mapping?.episodes?.length) {
+    state.vaultMeta[`al${anime.id}`] = { anime, mapping };
+    saveStore("vaultMeta", state.vaultMeta);
+  }
+
+  const listEntry = anime.mediaListEntry || getAnimeListEntry(anime.id);
   const watchedUpTo = listEntry?.progress || 0;
-  const nextEpNum = Math.min(mapping.episodes.length || 1, Math.max(1, watchedUpTo + 1));
+  const totalEps = mapping.episodes.length || anime.episodesCount || 1;
+  const nextEpNum = Math.min(totalEps, Math.max(1, watchedUpTo + 1));
+  const isMovieOrSingle = anime.format === "MOVIE" || anime.format === "MUSIC" || (totalEps === 1 && anime.format !== "TV");
+  const isUnreleased = anime.status === "NOT_YET_RELEASED";
+  const advisory = deriveAnimeAdvisory(anime);
+  const primaryCta = isUnreleased ? "Not Released Yet"
+    : anime.format === "MOVIE" ? "▶ Play Movie"
+      : anime.format === "MUSIC" ? "▶ Play Music Video"
+        : watchedUpTo > 0 ? `▶ Continue · E${nextEpNum}` : "▶ Start Watching E1";
+
+  const statusText = listEntry?.status
+    ? [
+        DEFAULT_LIST_TABS.find((t) => t.id === listEntry.status)?.label || listEntry.status,
+        watchedUpTo > 0 ? `Ep ${watchedUpTo}${anime.episodesCount ? `/${anime.episodesCount}` : ""}` : null,
+        listEntry.score > 0 ? `★ ${listEntry.score}` : null,
+      ].filter(Boolean).join(" • ")
+    : null;
+
+  const relatedSeasons = (anime.relations || []).filter((r) => ["PREQUEL", "SEQUEL", "SIDE_STORY", "PARENT", "ALTERNATIVE", "SPIN_OFF"].includes(r.relationType));
 
   container.innerHTML = `
     <div class="detail-hero">
@@ -407,147 +811,523 @@ async function renderDetail(container, entry) {
       <div class="detail-meta-col">
         <h1 class="detail-title">${esc(anime.title)}</h1>
         <div class="detail-subline">
-          ${anime.score ? `<span style="color:var(--gold)">★ ${esc(anime.score)}</span>` : ""}
+          ${anime.averageScore ? `<span style="color:var(--gold)">★ ${anime.averageScore}%</span>` : ""}
           <span>${esc(anime.format)}</span>
-          ${anime.seasonYear ? `<span>${esc(anime.seasonYear)}</span>` : ""}
+          ${formatSeasonLabel(anime.season, anime.seasonYear) ? `<span>${esc(formatSeasonLabel(anime.season, anime.seasonYear))}</span>` : ""}
+          ${anime.episodesCount ? `<span>${anime.episodesCount} Eps</span>` : ""}
           ${anime.studios?.length ? `<span>${esc(anime.studios.join(", "))}</span>` : ""}
-          ${anime.genres?.length ? `<span>${esc(anime.genres.slice(0, 4).join(" • "))}</span>` : ""}
         </div>
-        <p class="detail-overview">${esc(anime.overview)}</p>
+        ${statusText ? `<div class="detail-status-line">${esc(statusText)}</div>` : ""}
         <div class="detail-actions">
-          <button id="det-play-btn" class="btn-primary">▶ Watch Episode ${nextEpNum}</button>
-          <button id="det-list-btn" class="btn-ghost">${listEntry?.status ? `✓ ${LIST_TABS.find((t) => t.id === listEntry.status)?.label || listEntry.status}` : "+ Add to List"}</button>
-          <button id="det-subdub-btn" class="btn-teal">${state.settings.preferDub ? "Audio: DUB" : "Audio: SUB"}</button>
-          <button id="det-dl-unwatched" class="btn-ghost">⬇ Download Next 5</button>
+          <button id="det-play-btn" class="btn-primary" ${isUnreleased ? "disabled" : ""}>${esc(primaryCta)}</button>
+          <button id="det-list-btn" class="btn-ghost">${listEntry?.status ? `✓ Edit List` : "+ Add to List"}</button>
+          ${isMovieOrSingle
+            ? `<button id="det-dl-single" class="btn-ghost">⬇ Download</button>`
+            : `<button id="det-dl-unwatched" class="btn-ghost">⬇ Download Unwatched</button>`}
+          ${anime.hasEnglishDub ? `
+            <div class="seg-group">
+              <button class="seg-btn ${!state.settings.preferDub ? "active" : ""}" id="det-sub-btn">Japanese (Sub)</button>
+              <button class="seg-btn ${state.settings.preferDub ? "active" : ""}" id="det-dub-btn">English Dub</button>
+            </div>
+          ` : ""}
         </div>
       </div>
     </div>
+    ${relatedSeasons.length ? `
+      <div class="related-seasons-bar">
+        ${relatedSeasons.slice(0, 8).map((r, ri) => `
+          <button class="rel-season-pill" data-rel-idx="${ri}">
+            <span class="rel-season-tag">${esc(r.relationType.replace(/_/g, " "))}</span>
+            <span>${esc(r.anime.title)}</span>
+          </button>
+        `).join("")}
+      </div>
+    ` : ""}
+    <div class="cr-tabs" id="det-tabs"></div>
     <div class="detail-body" id="detail-body"></div>
   `;
 
-  container.querySelector("#det-play-btn").addEventListener("click", () => startAnimePlayback(anime, nextEpNum, mapping));
-  container.querySelector("#det-list-btn").addEventListener("click", () => openListStatusModal(anime, () => renderDetail(container, entry)));
-  container.querySelector("#det-subdub-btn").addEventListener("click", () => {
-    state.settings.preferDub = !state.settings.preferDub;
-    saveStore("settings", state.settings);
-    renderDetail(container, entry);
-  });
-  container.querySelector("#det-dl-unwatched").addEventListener("click", async () => {
-    const unwatched = mapping.episodes
-      .filter((e) => e.number > watchedUpTo && !state.progress[progressKey(anime.id, e.number)]?.completed)
-      .slice(0, 5);
-    if (!unwatched.length) { toast("No unwatched episodes left!"); return; }
-    toast(`Queueing ${unwatched.length} episode(s)…`);
-    for (const ep of unwatched) await queueAnimeDownload(anime, mapping, ep, true);
-    refreshDownloads();
+  container.querySelector("#det-play-btn").addEventListener("click", () => { if (!isUnreleased) startAnimePlayback(anime, nextEpNum, mapping); });
+  container.querySelector("#det-list-btn").addEventListener("click", () => openFullListEditorModal(anime, () => renderDetail(container, entry)));
+  container.querySelector("#det-sub-btn")?.addEventListener("click", () => { state.settings.preferDub = false; saveStore("settings", state.settings); renderDetail(container, entry); });
+  container.querySelector("#det-dub-btn")?.addEventListener("click", () => { state.settings.preferDub = true; saveStore("settings", state.settings); renderDetail(container, entry); });
+  container.querySelectorAll("[data-rel-idx]").forEach((b) => b.addEventListener("click", () => {
+    const r = relatedSeasons[parseInt(b.dataset.relIdx, 10)];
+    if (r?.anime) openAnimeDetail(r.anime);
+  }));
+
+  const getUnwatchedDownloadable = () => mapping.episodes.filter((ep) => {
+    const k = `al${anime.id}_e${ep.number}`;
+    const hasDl = state.downloads.some((d) => d.key === k && (d.state === "COMPLETE" || d.state === "DOWNLOADING" || d.state === "QUEUED"));
+    const watched = ep.number <= watchedUpTo || !!state.progress[progressKey(anime.id, ep.number)]?.completed;
+    return !hasDl && !watched;
   });
 
-  const body = container.querySelector("#detail-body");
-  const grid = document.createElement("div");
-  grid.className = "episode-grid";
-  for (const ep of mapping.episodes) {
-    const pk = progressKey(anime.id, ep.number);
-    const prog = state.progress[pk];
-    const watched = !!prog?.completed || ep.number <= watchedUpTo;
-    const dlKey = `al${anime.id}_e${ep.number}`;
-    const dl = state.downloads.find((d) => d.key === dlKey);
-    const card = document.createElement("div");
-    card.className = `episode-card ${watched ? "watched" : ""}`;
-    card.innerHTML = `
-      <div class="ep-thumb-col">
-        <div class="ep-thumb">
-          <img src="${esc(ep.thumbnail || anime.banner || anime.poster || "")}" loading="lazy" alt="" />
-          <span class="ep-num-tag">EP ${ep.number}</span>
-          ${watched ? `<div class="poster-badge-check" style="width:20px;height:20px;font-size:11px;top:4px;right:4px">✓</div>` : ""}
-        </div>
-        <button class="btn-ghost btn-sm ep-dl-btn" style="width:100%">${dl?.state === "COMPLETE" ? "✓ Saved" : dl?.state === "DOWNLOADING" ? (dl.message || "Downloading…") : "⬇ Download"}</button>
-      </div>
-      <div class="ep-info-col">
-        <div class="ep-title">${ep.number}. ${esc(ep.title)}</div>
-        <div class="ep-desc">${esc(ep.overview || "Click to stream in native libmpv with full ASS subtitles.")}</div>
-        <div class="ep-actions-row">
-          <button class="btn-ghost btn-sm ep-watch-btn">${watched ? "Unwatch" : "Mark Watched"}</button>
-        </div>
-      </div>
-    `;
-    card.addEventListener("click", () => startAnimePlayback(anime, ep.number, mapping));
-    card.querySelector(".ep-dl-btn").addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (dl?.state === "COMPLETE") { startAnimePlayback(anime, ep.number, mapping); return; }
-      queueAnimeDownload(anime, mapping, ep);
+  const dlUnwBtn = container.querySelector("#det-dl-unwatched");
+  if (dlUnwBtn) {
+    const avail = getUnwatchedDownloadable();
+    dlUnwBtn.textContent = avail.length ? `⬇ Download Unwatched (${avail.length})` : "✓ Season Downloaded";
+    dlUnwBtn.addEventListener("click", () => {
+      const fresh = getUnwatchedDownloadable();
+      if (!fresh.length) { toast("No unwatched episodes left to download!"); return; }
+      openAnimeDownloadDialog(fresh, async (count) => {
+        const pick = fresh.slice(0, count);
+        toast(`Queueing ${pick.length} episode(s)…`);
+        for (const ep of pick) await queueAnimeDownload(anime, mapping, ep, true);
+        await refreshDownloads();
+        renderDetail(container, entry);
+      });
     });
-    card.querySelector(".ep-watch-btn").addEventListener("click", async (e) => {
-      e.stopPropagation();
-      await toggleEpisodeWatched(anime, ep.number, !watched);
-      renderDetail(container, entry);
-    });
-    grid.appendChild(card);
   }
-  body.appendChild(grid);
+  const dlSingleBtn = container.querySelector("#det-dl-single");
+  if (dlSingleBtn) {
+    const ep1 = mapping.episodes[0] || { number: 1, title: anime.title };
+    const dl1 = state.downloads.find((d) => d.key === `al${anime.id}_e1`);
+    if (dl1?.state === "COMPLETE") dlSingleBtn.textContent = `✓ Remove Download${dl1.progress?.total ? ` (${fmtBytes(dl1.progress.total)})` : ""}`;
+    else if (dl1 && (dl1.state === "DOWNLOADING" || dl1.state === "QUEUED")) dlSingleBtn.textContent = `✕ ${dl1.message || "Downloading…"}`;
+    dlSingleBtn.addEventListener("click", () => {
+      if (dl1?.state === "COMPLETE") deleteSingleAnimeDownload(dl1, () => renderDetail(container, entry));
+      else if (dl1 && (dl1.state === "DOWNLOADING" || dl1.state === "QUEUED")) {
+        invoke("vault_delete_download", { key: dl1.key }).then(async () => { await refreshDownloads(); renderDetail(container, entry); });
+      } else queueAnimeDownload(anime, mapping, ep1);
+    });
+  }
+
+  const tabsEl = container.querySelector("#det-tabs");
+  const body = container.querySelector("#detail-body");
+  const drawTabs = () => {
+    const tabs = [
+      { id: "episodes", label: `Episodes (${mapping.episodes.length})` },
+      { id: "overview", label: "Overview" },
+      ...(anime.characters?.length ? [{ id: "cast", label: `Cast (${anime.characters.length})` }] : []),
+    ];
+    if (!tabs.some((t) => t.id === entry.activeTab)) entry.activeTab = tabs[0].id;
+    tabsEl.innerHTML = tabs.map((t) => `<button class="cr-tab ${entry.activeTab === t.id ? "active" : ""}" data-atab="${t.id}">${esc(t.label)}</button>`).join("");
+    tabsEl.querySelectorAll("[data-atab]").forEach((b) => b.addEventListener("click", () => {
+      entry.activeTab = b.dataset.atab;
+      drawTabs();
+      drawTabBody();
+    }));
+  };
+
+  const drawTabBody = () => {
+    body.innerHTML = "";
+    if (entry.activeTab === "overview") {
+      body.innerHTML = `
+        <div class="advisory-card">
+          <span class="advisory-badge ${advisory.level === "mature" ? "mature" : ""}">${esc(advisory.badge)}</span>
+          <span>${esc(advisory.summary)}</span>
+        </div>
+        ${anime.genres?.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${anime.genres.map((g) => `<span class="chip">${esc(g)}</span>`).join("")}</div>` : ""}
+        <div style="font-size:13.5px;line-height:1.58;color:#D6DAE7;max-width:860px;margin-bottom:18px">${esc(anime.overview || "No synopsis available.")}</div>
+      `;
+      if (anime.friendsWatching?.length) {
+        const fw = document.createElement("div");
+        fw.style.marginBottom = "18px";
+        fw.innerHTML = `<h3 style="margin:0 0 10px;font-size:15px;font-weight:800">Friends Watching</h3><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px" id="fw-grid"></div>`;
+        const fg = fw.querySelector("#fw-grid");
+        for (const f of anime.friendsWatching) {
+          const row = document.createElement("div");
+          row.className = "user-row";
+          row.innerHTML = `
+            <div style="display:flex;align-items:center;gap:9px">
+              <img src="${esc(f.user?.avatar?.medium || "")}" style="width:32px;height:32px;border-radius:50%;object-fit:cover" />
+              <div>
+                <div style="font-size:13px;font-weight:700">${esc(f.user?.name || "User")}</div>
+                <div style="font-size:11px;color:var(--muted)">${esc(f.status)} · Ep ${f.progress || 0}${f.score ? ` · ★ ${f.score}` : ""}</div>
+              </div>
+            </div>
+          `;
+          row.addEventListener("click", () => openUserProfile(f.user.id, f.user.name));
+          fg.appendChild(row);
+        }
+        body.appendChild(fw);
+      }
+      const moreLike = [
+        ...(anime.relations || []).map((r) => r.anime),
+        ...(anime.recommendations || []),
+      ].filter((a, i, arr) => a && arr.findIndex((x) => x.id === a.id) === i);
+      const shelf = createShelf("More Like This", moreLike);
+      if (shelf) { shelf.style.margin = "8px -24px"; body.appendChild(shelf); }
+      return;
+    }
+
+    if (entry.activeTab === "cast") {
+      const grid = document.createElement("div");
+      grid.className = "cast-grid";
+      for (const c of anime.characters || []) {
+        const va = state.settings.preferDub && c.vaEn ? c.vaEn : (c.vaJa || c.vaEn);
+        const card = document.createElement("div");
+        card.className = "cast-card";
+        card.innerHTML = `
+          <div class="cast-side">
+            ${c.image ? `<img class="cast-pic" src="${esc(c.image)}" loading="lazy" alt="" />` : ""}
+            <div style="min-width:0">
+              <div class="cast-name">${esc(c.name)}</div>
+              <div class="cast-role">${esc(c.role || "")}</div>
+            </div>
+          </div>
+          ${va ? `
+            <div class="cast-side va" data-va-id="${va.id}" data-va-name="${esc(va.name?.full || "")}">
+              <div style="min-width:0">
+                <div class="cast-name">${esc(va.name?.full || "")}</div>
+                <div class="cast-role">${esc(va.languageV2 || "")}</div>
+              </div>
+              ${va.image?.medium ? `<img class="cast-pic" src="${esc(va.image.medium)}" loading="lazy" alt="" />` : ""}
+            </div>
+          ` : ""}
+        `;
+        card.querySelector("[data-va-id]")?.addEventListener("click", (e) => {
+          openStaffFilmography(parseInt(e.currentTarget.dataset.vaId, 10), e.currentTarget.dataset.vaName);
+        });
+        grid.appendChild(card);
+      }
+      body.appendChild(grid);
+      return;
+    }
+
+    // Episodes Tab with EP 1-50 / 51-100 chunking for long-running shows!
+    const eps = mapping.episodes || [];
+    const CHUNK = 50;
+    const numChunks = Math.ceil(eps.length / CHUNK);
+    if (numChunks > 1) {
+      const cbar = document.createElement("div");
+      cbar.style.cssText = "display:flex;gap:8px;overflow-x:auto;margin-bottom:12px";
+      for (let ci = 0; ci < numChunks; ci++) {
+        const start = ci * CHUNK + 1;
+        const end = Math.min(eps.length, (ci + 1) * CHUNK);
+        const b = document.createElement("button");
+        b.className = `chip ${entry.epChunk === ci ? "active" : ""}`;
+        b.textContent = `EP ${start}-${end}`;
+        b.addEventListener("click", () => { entry.epChunk = ci; drawTabBody(); });
+        cbar.appendChild(b);
+      }
+      body.appendChild(cbar);
+    }
+
+    const slice = eps.slice(entry.epChunk * CHUNK, (entry.epChunk + 1) * CHUNK);
+    const listEl = document.createElement("div");
+    listEl.className = "episode-list";
+    for (const ep of slice) {
+      const prog = state.progress[progressKey(anime.id, ep.number)];
+      const watched = !!prog?.completed || ep.number <= watchedUpTo;
+      const dlKey = `al${anime.id}_e${ep.number}`;
+      const dl = state.downloads.find((d) => d.key === dlKey);
+      const dlPct = dl?.progress?.total > 0 ? Math.min(100, Math.round((dl.progress.bytes / dl.progress.total) * 100)) : 0;
+      const dlLabel = dl?.state === "COMPLETE" ? "✓ Remove"
+        : dl?.state === "DOWNLOADING" || dl?.state === "QUEUED" ? "✕ Cancel"
+          : dl?.state === "FAILED" ? "↻ Retry"
+            : "⬇ Download";
+
+      const card = document.createElement("div");
+      card.className = `episode-card ${watched ? "watched" : ""}`;
+      card.title = watched ? "Right-click to mark unwatched" : "Right-click to mark watched";
+      card.innerHTML = `
+        <div class="ep-thumb-col">
+          <div class="ep-thumb">
+            <img src="${esc(ep.thumbnail || anime.banner || anime.poster || "")}" loading="lazy" alt="" />
+            ${watched ? `<div class="ep-watched-tl">✓</div>` : ""}
+            ${ep.runtime ? `<span class="ep-dur-tag">${ep.runtime}m</span>` : ""}
+          </div>
+          <button class="btn-ghost btn-sm ep-dl-btn" style="width:100%;${dl?.state === "COMPLETE" ? "color:var(--teal);border-color:rgba(42,189,187,0.45)" : ""}">${esc(dlLabel)}</button>
+        </div>
+        <div class="ep-info-col">
+          <div class="ep-kicker">S${mapping.seasonNumber || 1} E${ep.number}${dl?.state === "COMPLETE" && dl.progress?.total ? ` · ${fmtBytes(dl.progress.total)}` : ""}</div>
+          <div class="ep-title">${esc(ep.title)}</div>
+          ${ep.overview ? `<div class="ep-desc">${esc(ep.overview)}</div>` : ""}
+          ${dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED") ? `<div style="font-size:11px;color:var(--accent);font-weight:700">${esc(dl.message || `Downloading ${dlPct}%`)}</div><div class="ep-dl-bar"><div style="width:${dlPct}%"></div></div>` : ""}
+          ${dl?.state === "FAILED" ? `<div style="font-size:11px;color:#ff8e85;font-weight:700">${esc(dl.message || "Download failed")}</div>` : ""}
+        </div>
+      `;
+      card.addEventListener("click", () => startAnimePlayback(anime, ep.number, mapping));
+      card.addEventListener("contextmenu", async (e) => {
+        e.preventDefault();
+        await toggleEpisodeWatched(anime, ep.number, !watched);
+        toast(watched ? `Marked Ep ${ep.number} unwatched` : `Marked Ep ${ep.number} watched`);
+        renderDetail(container, entry);
+      });
+      card.querySelector(".ep-dl-btn").addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (dl?.state === "COMPLETE") deleteSingleAnimeDownload(dl, () => renderDetail(container, entry));
+        else if (dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED")) {
+          invoke("vault_delete_download", { key: dl.key }).then(async () => { await refreshDownloads(); renderDetail(container, entry); });
+        } else queueAnimeDownload(anime, mapping, ep);
+      });
+      listEl.appendChild(card);
+    }
+    body.appendChild(listEl);
+  };
+
+  drawTabs();
+  drawTabBody();
+}
+
+function openFullListEditorModal(anime, onDone) {
+  const entry = anime.mediaListEntry || getAnimeListEntry(anime.id) || {};
+  let status = entry.status || "CURRENT";
+  let progress = entry.progress || 0;
+  let score = entry.score || 0;
+  const maxEp = anime.episodesCount || 999;
+  const fmt = activeUser()?.mediaListOptions?.scoreFormat || "POINT_10";
+  const maxScore = fmt === "POINT_100" ? 100 : fmt === "POINT_5" ? 5 : fmt === "POINT_3" ? 3 : 10;
+  const stepScore = fmt === "POINT_10_DECIMAL" ? 0.5 : 1;
+
+  openModal({
+    title: `AniList · ${anime.title}`,
+    html: `
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px">STATUS</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap" id="ed-status-bar">
+            ${DEFAULT_LIST_TABS.map((t) => `<button class="chip ${status === t.id ? "active" : ""}" data-edst="${t.id}">${t.label}</button>`).join("")}
+          </div>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Episode Progress</div><div class="setting-sub">Out of ${anime.episodesCount || "?"}</div></div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <button id="ed-prog-dec" class="btn-ghost btn-sm">-</button>
+            <b id="ed-prog-val" style="min-width:34px;text-align:center">${progress}</b>
+            <button id="ed-prog-inc" class="btn-ghost btn-sm">+</button>
+          </div>
+        </div>
+        <div>
+          <div class="setting-row" style="margin-bottom:6px">
+            <span class="setting-label">Score (<span id="ed-score-val">${score > 0 ? score : "Unrated"}</span> / ${maxScore})</span>
+            <button id="ed-score-clear" class="btn-ghost btn-sm">Clear</button>
+          </div>
+          <input id="ed-score-slider" type="range" min="0" max="${maxScore}" step="${stepScore}" value="${score}" style="width:100%;accent-color:var(--gold)" />
+        </div>
+      </div>
+    `,
+    actions: [
+      ...(entry.id || state.localSaved[anime.id] ? [{
+        label: "Remove From List",
+        cls: "btn-danger",
+        onClick: async () => {
+          delete state.localSaved[anime.id];
+          await saveStore("localSaved", state.localSaved);
+          if (activeToken() && entry.id) {
+            await deleteAniListEntry(entry.id, activeToken()).catch(() => {});
+            state.userLists = null;
+          }
+          closeModal();
+          toast("Removed from list.");
+          onDone();
+        },
+      }] : []),
+      { label: "Cancel", cls: "btn-ghost", onClick: closeModal },
+      {
+        label: "Save",
+        cls: "btn-primary",
+        onClick: async () => {
+          if (state.settings.doNotTrackNsfw && anime.isAdult) { toast("NSFW tracking is disabled."); closeModal(); return; }
+          state.localSaved[anime.id] = { anime, status, progress, score, updatedAt: Date.now() };
+          await saveStore("localSaved", state.localSaved);
+          if (activeToken()) {
+            await saveAniListEntry(anime.id, { status, progress, score }, activeToken()).catch((e) => toast(e.message));
+            state.userLists = null;
+          }
+          closeModal();
+          toast("Saved to My Lists!");
+          onDone();
+        },
+      },
+    ],
+    onMount(root) {
+      root.querySelectorAll("[data-edst]").forEach((b) => b.addEventListener("click", () => {
+        status = b.dataset.edst;
+        root.querySelectorAll("[data-edst]").forEach((x) => x.classList.toggle("active", x.dataset.edst === status));
+      }));
+      root.querySelector("#ed-prog-dec").addEventListener("click", () => { progress = Math.max(0, progress - 1); root.querySelector("#ed-prog-val").textContent = String(progress); });
+      root.querySelector("#ed-prog-inc").addEventListener("click", () => { progress = Math.min(maxEp, progress + 1); root.querySelector("#ed-prog-val").textContent = String(progress); });
+      const sl = root.querySelector("#ed-score-slider");
+      sl.addEventListener("input", () => { score = parseFloat(sl.value); root.querySelector("#ed-score-val").textContent = score > 0 ? String(score) : "Unrated"; });
+      root.querySelector("#ed-score-clear").addEventListener("click", () => { score = 0; sl.value = "0"; root.querySelector("#ed-score-val").textContent = "Unrated"; });
+    },
+  });
+}
+
+function openAnimeDownloadDialog(avail, onEnqueue) {
+  let custom = Math.min(5, avail.length);
+  openModal({
+    title: "Download Unwatched Episodes",
+    html: `
+      <div style="font-size:13px;color:var(--muted);margin-bottom:10px">${avail.length} unwatched episodes ready to download</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        ${avail.length > 5 ? `<button id="adl-5" class="btn-ghost btn-sm">Next 5 Episodes</button>` : ""}
+        <button id="adl-all" class="btn-primary btn-sm">Download All Unwatched (${avail.length})</button>
+      </div>
+      <div class="setting-row">
+        <span class="setting-label">Custom count: <b id="adl-cnt">${custom}</b></span>
+        <div style="display:flex;gap:6px">
+          <button id="adl-dec" class="btn-ghost btn-sm">-</button>
+          <button id="adl-inc" class="btn-ghost btn-sm">+</button>
+          <button id="adl-go" class="btn-primary btn-sm">Download</button>
+        </div>
+      </div>
+    `,
+    actions: [{ label: "Cancel", cls: "btn-ghost", onClick: closeModal }],
+    onMount(root) {
+      root.querySelector("#adl-5")?.addEventListener("click", () => { closeModal(); onEnqueue(5); });
+      root.querySelector("#adl-all")?.addEventListener("click", () => { closeModal(); onEnqueue(avail.length); });
+      root.querySelector("#adl-dec").addEventListener("click", () => { custom = Math.max(1, custom - 1); root.querySelector("#adl-cnt").textContent = String(custom); });
+      root.querySelector("#adl-inc").addEventListener("click", () => { custom = Math.min(avail.length, custom + 1); root.querySelector("#adl-cnt").textContent = String(custom); });
+      root.querySelector("#adl-go").addEventListener("click", () => { closeModal(); onEnqueue(custom); });
+    },
+  });
+}
+
+function deleteSingleAnimeDownload(dl, onDone) {
+  const exec = async () => {
+    await invoke("vault_delete_download", { key: dl.key }).catch(() => {});
+    await refreshDownloads();
+    toast("Removed download.");
+    onDone?.();
+  };
+  if (!state.settings.confirmDeleteDownloads) { exec(); return; }
+  openModal({
+    title: "Delete Download?",
+    html: `<p style="margin:0;color:var(--muted);font-size:13.5px">Remove saved episode <b>${esc(dl.title)} · Ep ${dl.episode}</b>${dl.progress?.total ? ` (${fmtBytes(dl.progress.total)})` : ""}?</p>`,
+    actions: [
+      { label: "Keep", cls: "btn-ghost", onClick: closeModal },
+      { label: "Remove", cls: "btn-danger", onClick: () => { closeModal(); exec(); } },
+    ],
+  });
+}
+
+// ============================================================================
+// My Lists (Split Completed Lists Preserved + 6 Sort Modes + Random / Random Dub!)
+// ============================================================================
+function sortAnimeList(items) {
+  const arr = [...items];
+  const scoreOf = (a) => a.mediaListEntry?.score || a.averageScore / 10 || 0;
+  const addedOf = (a) => a.mediaListEntry?.updatedAt || a.mediaListEntry?.createdAt || 0;
+  const relOf = (a) => a.startDateNum || (Number(a.seasonYear) || 0) * 10000;
+  arr.sort((a, b) => {
+    switch (state.listSort) {
+      case "recent_released": return relOf(b) - relOf(a) || addedOf(b) - addedOf(a);
+      case "rating_released": return scoreOf(b) - scoreOf(a) || relOf(b) - relOf(a);
+      case "rating_added": return scoreOf(b) - scoreOf(a) || addedOf(b) - addedOf(a);
+      case "rating_alpha": return scoreOf(b) - scoreOf(a) || a.title.localeCompare(b.title);
+      case "alpha": return a.title.localeCompare(b.title);
+      default: return addedOf(b) - addedOf(a);
+    }
+  });
+  return arr;
 }
 
 async function renderMyLists(container) {
   container.innerHTML = "";
-  if (state.anilist.token && state.anilist.user && !state.userLists) {
-    container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Syncing your AniList library…</div></div>`;
-    state.userLists = await fetchUserAnimeLists(state.anilist.user.id, state.anilist.token).catch(() => null);
+  if (activeToken() && !state.userLists) {
+    container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Syncing your AniList lists…</div></div>`;
+    await ensureUserListsLoaded();
+    if (state.tab !== "list" || state.detailStack.length > 0) return;
   }
 
-  const getItemsForTab = (tabId) => {
-    if (state.userLists && state.userLists[tabId]) return state.userLists[tabId];
-    return Object.values(state.localSaved).filter((x) => x.status === tabId).map((x) => x.anime);
-  };
+  // Build buckets: Downloads first + AniList real buckets (split completed & custom lists!) or local guest tabs
+  const buckets = [
+    { id: "__downloads__", name: "Downloads", count: new Set(state.downloads.map((d) => d.seriesId)).size, items: [] },
+  ];
+  if (Array.isArray(state.userLists) && state.userLists.length) {
+    for (const b of state.userLists) {
+      buckets.push({ ...b, count: b.items.length });
+    }
+  } else {
+    for (const t of DEFAULT_LIST_TABS) {
+      const items = Object.values(state.localSaved).filter((x) => x.status === t.id).map((x) => ({
+        ...x.anime,
+        mediaListEntry: { status: x.status, progress: x.progress || 0, score: x.score || 0, updatedAt: x.updatedAt || 0 },
+      }));
+      buckets.push({ id: t.label, name: t.label, status: t.id, count: items.length, items });
+    }
+  }
+  if (!buckets.some((b) => b.id === state.listSubTab)) state.listSubTab = buckets[1]?.id || "__downloads__";
 
   container.innerHTML = "";
-  const bar = document.createElement("div");
-  bar.className = "chip-bar";
-  for (const t of LIST_TABS) {
-    const items = getItemsForTab(t.id);
-    const b = document.createElement("button");
-    b.className = `chip ${state.listSubTab === t.id ? "active" : ""}`;
-    b.textContent = `${t.label} (${items.length})`;
-    b.addEventListener("click", () => { state.listSubTab = t.id; renderMyLists(container); });
-    bar.appendChild(b);
+  const tabsBar = document.createElement("div");
+  tabsBar.className = "cr-tabs";
+  for (const b of buckets) {
+    const btn = document.createElement("button");
+    btn.className = `cr-tab ${state.listSubTab === b.id ? "active" : ""}`;
+    btn.textContent = `${b.name} (${b.count})`;
+    btn.addEventListener("click", () => { state.listSubTab = b.id; renderMyLists(container); });
+    tabsBar.appendChild(btn);
   }
-  if (state.anilist.token) {
-    const ref = document.createElement("button");
-    ref.className = "chip";
-    ref.textContent = "↻ Refresh AniList";
-    ref.addEventListener("click", () => { state.userLists = null; renderMyLists(container); });
-    bar.appendChild(ref);
-  }
-  container.appendChild(bar);
+  container.appendChild(tabsBar);
 
-  const items = getItemsForTab(state.listSubTab);
-  if (!items.length) {
+  if (state.listSubTab === "__downloads__") {
+    const host = document.createElement("div");
+    renderDownloads(host);
+    container.appendChild(host);
+    return;
+  }
+
+  if (!activeToken()) {
+    const banner = document.createElement("div");
+    banner.className = "list-banner";
+    banner.innerHTML = `<span>Guest Mode · Connect AniList to sync your split lists, progress, and Social feed.</span><button class="btn-primary btn-sm" id="btn-list-al">Connect AniList</button>`;
+    banner.querySelector("#btn-list-al").addEventListener("click", openAniListAuthModal);
+    container.appendChild(banner);
+  }
+
+  const activeBucket = buckets.find((b) => b.id === state.listSubTab) || buckets[0];
+  const sorted = sortAnimeList(activeBucket.items.filter((a) => canShowNsfw() || !a.isAdult));
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "list-toolbar";
+  toolbar.innerHTML = `
+    <div class="list-toolbar-group">
+      <select id="al-sort-sel" class="deck-pill">
+        ${SORT_OPTIONS.map((o) => `<option value="${o.id}" ${state.listSort === o.id ? "selected" : ""}>${o.label}</option>`).join("")}
+      </select>
+      ${activeToken() ? `<button id="al-refresh-lists" class="chip">↻ Sync AniList</button>` : ""}
+    </div>
+    <div class="list-toolbar-group">
+      ${sorted.length ? `<button id="al-rand" class="chip surprise">Random</button><button id="al-rand-dub" class="chip">Random Dub</button>` : ""}
+    </div>
+  `;
+  toolbar.querySelector("#al-sort-sel").addEventListener("change", (e) => { state.listSort = e.target.value; renderMyLists(container); });
+  toolbar.querySelector("#al-refresh-lists")?.addEventListener("click", () => { state.userLists = null; renderMyLists(container); });
+  toolbar.querySelector("#al-rand")?.addEventListener("click", () => openAnimeDetail(sorted[Math.floor(Math.random() * sorted.length)]));
+  toolbar.querySelector("#al-rand-dub")?.addEventListener("click", () => {
+    const dubs = sorted.filter((a) => a.hasEnglishDub);
+    if (!dubs.length) { toast("No dubbed anime detected in this list."); return; }
+    openAnimeDetail(dubs[Math.floor(Math.random() * dubs.length)]);
+  });
+  container.appendChild(toolbar);
+
+  if (!sorted.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.innerHTML = `<h3>Nothing in ${LIST_TABS.find((t) => t.id === state.listSubTab)?.label}</h3><div>${state.anilist.token ? "Add anime from any detail page to sync with AniList." : "Connect your AniList account in Settings, or add titles locally."}</div>`;
+    empty.innerHTML = `<h3>Nothing in ${esc(activeBucket.name)}</h3><div>Add anime from any detail page to populate this list.</div>`;
     container.appendChild(empty);
     return;
   }
+
+  const isCompletedBucket = activeBucket.status === "COMPLETED" || /completed/i.test(activeBucket.name);
   const grid = document.createElement("div");
   grid.className = "poster-grid";
-  for (const a of items) {
-    const prog = a.mediaListEntry?.progress;
-    const sub = prog != null && a.episodesCount ? `Ep ${prog} / ${a.episodesCount}` : undefined;
-    grid.appendChild(createAnimeCard(a, { subtitleOverride: sub, watched: state.listSubTab === "COMPLETED" }));
+  for (const a of sorted) {
+    grid.appendChild(createAnimeCard(a, { watched: !isCompletedBucket && isAnimeCompleted(a.id) }));
   }
   container.appendChild(grid);
 }
 
+// ============================================================================
+// Downloads Tab (Teal Watched Indicators, Offline Series Pages, Bulk Delete)
+// ============================================================================
 function renderDownloads(container) {
   container.innerHTML = "";
   const dls = state.downloads;
   if (!dls.length) {
-    container.innerHTML = `<div class="empty-state"><h3>No Offline Anime Yet</h3><div>Click <b>⬇ Download</b> on any episode to watch completely offline.<br/>Right-click any saved cover (or click its trash icon) to delete an entire series in bulk.</div></div>`;
+    container.innerHTML = `<div class="empty-state"><h3>No Offline Anime Yet</h3><div>Click <b>⬇ Download</b> on any episode to watch completely offline.<br/>Right-click any saved cover to delete an entire series in bulk.</div></div>`;
     return;
   }
 
   const totalBytes = dls.filter((d) => d.state === "COMPLETE").reduce((s, d) => s + (d.progress?.total || 0), 0);
   const doneCount = dls.filter((d) => d.state === "COMPLETE").length;
   const header = document.createElement("div");
-  header.style.cssText = "padding: 14px 24px 0; font-size: 13px; color: var(--muted);";
+  header.style.cssText = "padding: 14px 24px 0; font-size: 12.5px; color: var(--muted);";
   header.textContent = `${doneCount} downloaded • ${fmtBytes(totalBytes) || "0 MB"} • Right-click any cover to delete a whole series`;
   container.appendChild(header);
 
@@ -560,14 +1340,20 @@ function renderDownloads(container) {
   grid.className = "poster-grid";
   for (const [seriesId, group] of bySeries.entries()) {
     const first = group[0];
+    const animeId = parseInt(seriesId.replace(/^al/, ""), 10) || 0;
     const ready = group.filter((d) => d.state === "COMPLETE").length;
     const active = group.filter((d) => d.state === "DOWNLOADING" || d.state === "QUEUED").length;
+    const entry = getAnimeListEntry(animeId);
+    const watchedCnt = group.filter((d) => (d.episode && entry?.progress >= d.episode) || !!state.progress[progressKey(animeId, d.episode)]?.completed).length;
+    const allWatched = ready > 0 && watchedCnt >= group.length && active === 0;
     const bytes = group.filter((d) => d.state === "COMPLETE").reduce((s, d) => s + (d.progress?.total || 0), 0);
-    const sub = active > 0
-      ? `${ready}/${group.length} Ready • Downloading…`
-      : `${group.length} ${group.length === 1 ? "Episode" : "Episodes"} Saved${bytes ? ` • ${fmtBytes(bytes)}` : ""}`;
-    const cardAnime = { id: parseInt(seriesId.replace(/^al/, ""), 10) || 0, title: first.title, poster: first.poster, format: "TV" };
+    const sub = active > 0 ? `${ready}/${group.length} Ready • Downloading…`
+      : !allWatched && watchedCnt > 0 ? `${group.length} Saved • ${watchedCnt}/${group.length} Watched`
+        : `${group.length} ${group.length === 1 ? "Episode" : "Episodes"} Saved${bytes ? ` • ${fmtBytes(bytes)}` : ""}`;
+    const cachedFull = state.vaultMeta[seriesId]?.anime;
+    const cardAnime = cachedFull || { id: animeId, title: first.title, poster: first.poster, format: "TV" };
     grid.appendChild(createAnimeCard(cardAnime, {
+      watched: allWatched,
       subtitleOverride: sub,
       onClick: () => openAnimeDetail(cardAnime),
       onBulkDelete: () => confirmBulkDeleteSeries(seriesId, first.title, group),
@@ -597,214 +1383,800 @@ function confirmBulkDeleteSeries(seriesId, titleName, group) {
   });
 }
 
-function renderAniListMarkdown(text) {
-  let html = esc(text || "");
-  html = html.replace(/img\d*\((https?:\/\/[^)]+)\)/gi, '<img src="$1" loading="lazy" alt="" />');
-  html = html.replace(/!\[[^\]]*\]\((https?:\/\/[^)]+)\)/gi, '<img src="$1" loading="lazy" alt="" />');
+// ============================================================================
+// Full AniList Markdown Engine + Lightbox + Social Feed + User Profile Viewer
+// ============================================================================
+function openPhotoLightbox(url) {
+  const lb = $("lightbox-root");
+  lb.innerHTML = `<img src="${esc(url)}" alt="" />`;
+  lb.classList.remove("hidden");
+  lb.onclick = () => { lb.classList.add("hidden"); lb.innerHTML = ""; syncMpvRect(true); };
+  syncMpvRect(true);
+}
+
+function renderAniListMarkdown(rawText) {
+  let text = String(rawText || "");
+  // Normalize basic HTML tags AniList accepts
+  text = text.replace(/<center>([\s\S]*?)<\/center>/gi, "~~~$1~~~");
+  text = text.replace(/<br\s*\/?>/gi, "\n");
+  text = text.replace(/<img[^>]*src=["']([^"']+)["'][^>]*>/gi, "img($1)");
+  text = text.replace(/<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, "[$2]($1)");
+
+  // Protect code blocks first
+  const codeBlocks = [];
+  text = text.replace(/```([\s\S]*?)```/g, (_, code) => {
+    const idx = codeBlocks.push(`<pre><code>${esc(code.trim())}</code></pre>`) - 1;
+    return `@@CODEBLOCK_${idx}@@`;
+  });
+
+  let html = esc(text);
+
+  // Centered blocks ~~~ ... ~~~
+  html = html.replace(/~~~([\s\S]*?)~~~/g, '<div class="md-center">$1</div>');
+  // Spoilers ~! ... !~
+  html = html.replace(/~!([\s\S]*?)!~/g, '<div class="md-spoiler" onclick="this.classList.toggle(\'open\')"><div class="md-spoiler-label">Spoiler (Click to reveal)</div><div class="md-spoiler-body">$1</div></div>');
+  // YouTube embeds
+  html = html.replace(/youtube\((?:https?:\/\/(?:www\.)?(?:youtube\.com\/watch\?v=|youtu\.be\/))?([A-Za-z0-9_-]{6,})[^)]*\)/gi, (_, id) =>
+    `<a class="md-yt-card" href="#" data-ext-url="https://www.youtube.com/watch?v=${id}"><img src="https://img.youtube.com/vi/${id}/mqdefault.jpg" alt="" /><div><div style="font-weight:800;font-size:13px">▶ Watch on YouTube</div><div style="font-size:11px;color:var(--muted)">youtube.com/watch?v=${id}</div></div></a>`
+  );
+  // Images img(), img220(), img50%(), ![alt](url)
+  const makeImg = (url, size) => {
+    const isGif = /\.gif(?:\?|$)/i.test(url);
+    const style = size ? `style="max-width:${size.endsWith("%") ? size : `${size}px`}"` : "";
+    return `<span class="md-img-wrap">${isGif ? `<span class="md-gif-badge">GIF</span>` : ""}<img src="${url}" ${style} loading="lazy" data-lightbox="${url}" alt="" /></span>`;
+  };
+  html = html.replace(/img(\d+%?)?\((https?:\/\/[^)\s]+)\)/gi, (_, sz, url) => makeImg(url, sz));
+  html = html.replace(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/gi, (_, url) => makeImg(url, null));
+  // Links [label](url)
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="#" data-ext-url="$2">$1</a>');
+  // Inline formatting
+  html = html.replace(/`([^`]+)`/g, "<code>$1</code>");
   html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
   html = html.replace(/__([^_]+)__/g, "<b>$1</b>");
-  html = html.replace(/~!(.*?)!~/gs, '<span style="background:#262938;color:#262938;border-radius:4px;padding:0 4px" title="Spoiler" onclick="this.style.color=\'#fff\'">$1</span>');
+  html = html.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+  // Headings, blockquotes, hr
+  html = html.replace(/^#{1,5}\s+(.+)$/gm, '<div style="font-size:15.5px;font-weight:800;margin:6px 0 2px">$1</div>');
+  html = html.replace(/^&gt;\s?(.+)$/gm, "<blockquote>$1</blockquote>");
+  html = html.replace(/^---$/gm, '<hr style="border:none;border-top:1px solid var(--border);margin:8px 0" />');
+  // @mentions
+  html = html.replace(/(^|[\s(])@([A-Za-z0-9_]{2,25})/g, '$1<span class="md-mention" data-mention="$2">@$2</span>');
   html = html.replace(/\n/g, "<br/>");
+  codeBlocks.forEach((blk, idx) => { html = html.replace(`@@CODEBLOCK_${idx}@@`, blk); });
   return html;
 }
 
-async function renderSocial(container) {
-  container.innerHTML = `<div class="social-wrap"><div class="empty-state"><div class="spinner"></div><div>Loading AniList Social Feed…</div></div></div>`;
-  const activities = await fetchSocialActivities(state.socialFilter === "following", state.anilist.token).catch(() => []);
-  if (state.tab !== "social" || state.detailStack.length > 0) return;
+function wireMarkdownInteractions(root) {
+  root.querySelectorAll("[data-lightbox]").forEach((img) => img.addEventListener("click", (e) => { e.stopPropagation(); openPhotoLightbox(img.dataset.lightbox); }));
+  root.querySelectorAll("[data-ext-url]").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); invoke("open_external_url", { url: a.dataset.extUrl }).catch(() => {}); }));
+  root.querySelectorAll("[data-mention]").forEach((m) => m.addEventListener("click", (e) => { e.stopPropagation(); openUserProfile(m.dataset.mention, `@${m.dataset.mention}`); }));
+}
+
+function openCreatePostModal(onPosted) {
+  let mode = "edit"; // edit | preview
+  let uploadedUrls = [];
+  let showTools = false;
+  openModal({
+    title: "Create AniList Post",
+    html: `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+        <div style="display:flex;align-items:center;gap:8px">
+          ${activeUser()?.avatar?.medium ? `<img src="${esc(activeUser().avatar.medium)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover" />` : ""}
+          <div><div style="font-size:13px;font-weight:800">${esc(activeUser()?.name || "AniList")}</div><div style="font-size:11px;color:var(--teal)">Public · AniList</div></div>
+        </div>
+        <div class="seg-group">
+          <button id="cp-edit-tab" class="seg-btn active">Edit</button>
+          <button id="cp-prev-tab" class="seg-btn">Preview</button>
+        </div>
+      </div>
+      <textarea id="cp-textarea" class="modal-input" style="min-height:130px;resize:vertical" placeholder="What's on your mind? Supports AniList Markdown, ~!spoilers!~, img(url), and youtube(id)…"></textarea>
+      <div id="cp-preview" class="activity-text hidden" style="min-height:130px;padding:10px;background:#0A0B0E;border:1px solid var(--border);border-radius:6px"></div>
+      <div id="cp-uploads" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+        <label class="btn-ghost btn-sm" style="cursor:pointer">📷 Photo / GIF<input id="cp-file" type="file" accept="image/*" multiple style="display:none" /></label>
+        <button id="cp-spoiler" class="btn-ghost btn-sm">~!Spoiler!~</button>
+        <button id="cp-yt" class="btn-ghost btn-sm">▶ YouTube</button>
+        <button id="cp-tools-btn" class="btn-ghost btn-sm">Aa Markdown</button>
+      </div>
+      <div id="cp-md-tools" class="md-toolbar hidden" style="margin-top:8px">
+        ${[["Bold", "**", "**"], ["Italic", "*", "*"], ["Strike", "~~", "~~"], ["Center", "~~~", "~~~"], ["Quote", "> ", ""], ["Heading", "### ", ""], ["Code", "`", "`"], ["Link", "[label](", ")"]].map(([lbl, a, b]) =>
+          `<button class="md-tool-btn" data-wrap-a="${esc(a)}" data-wrap-b="${esc(b)}">${lbl}</button>`
+        ).join("")}
+      </div>
+    `,
+    actions: [
+      { label: "Cancel", cls: "btn-ghost", onClick: closeModal },
+      {
+        label: "Post to AniList",
+        cls: "btn-primary",
+        onClick: async () => {
+          const ta = $("cp-textarea");
+          const parts = [ta.value.trim(), ...uploadedUrls.map((u) => `img420(${u})`)].filter(Boolean);
+          if (!parts.length) { toast("Write something or attach a photo first."); return; }
+          try {
+            await postTextActivity(parts.join("\n\n"), activeToken());
+            closeModal();
+            toast("Posted to AniList!");
+            onPosted();
+          } catch (e) { toast(`Post failed: ${e.message}`); }
+        },
+      },
+    ],
+    onMount(root) {
+      const ta = root.querySelector("#cp-textarea");
+      const pv = root.querySelector("#cp-preview");
+      const wrapSelection = (a, b) => {
+        const s = ta.selectionStart, e = ta.selectionEnd;
+        const sel = ta.value.slice(s, e) || "text";
+        ta.value = ta.value.slice(0, s) + a + sel + b + ta.value.slice(e);
+        ta.focus();
+      };
+      root.querySelector("#cp-edit-tab").addEventListener("click", () => {
+        mode = "edit";
+        root.querySelector("#cp-edit-tab").classList.add("active");
+        root.querySelector("#cp-prev-tab").classList.remove("active");
+        ta.classList.remove("hidden"); pv.classList.add("hidden");
+      });
+      root.querySelector("#cp-prev-tab").addEventListener("click", () => {
+        mode = "preview";
+        root.querySelector("#cp-prev-tab").classList.add("active");
+        root.querySelector("#cp-edit-tab").classList.remove("active");
+        const combined = [ta.value.trim(), ...uploadedUrls.map((u) => `img420(${u})`)].filter(Boolean).join("\n\n");
+        pv.innerHTML = renderAniListMarkdown(combined || "_Nothing to preview yet._");
+        wireMarkdownInteractions(pv);
+        ta.classList.add("hidden"); pv.classList.remove("hidden");
+      });
+      root.querySelector("#cp-spoiler").addEventListener("click", () => wrapSelection("~!", "!~"));
+      root.querySelector("#cp-yt").addEventListener("click", () => {
+        const id = prompt("Paste YouTube URL or Video ID:");
+        if (id && id.trim()) ta.value += (ta.value ? "\n" : "") + `youtube(${id.trim()})`;
+      });
+      root.querySelector("#cp-tools-btn").addEventListener("click", () => {
+        showTools = !showTools;
+        root.querySelector("#cp-md-tools").classList.toggle("hidden", !showTools);
+      });
+      root.querySelectorAll("[data-wrap-a]").forEach((b) => b.addEventListener("click", () => wrapSelection(b.dataset.wrapA, b.dataset.wrapB)));
+      root.querySelector("#cp-file").addEventListener("change", async (e) => {
+        const files = [...(e.target.files || [])].slice(0, 4 - uploadedUrls.length);
+        const box = root.querySelector("#cp-uploads");
+        for (const f of files) {
+          const chip = document.createElement("div");
+          chip.className = "chip";
+          chip.textContent = `Uploading ${f.name}…`;
+          box.appendChild(chip);
+          try {
+            const url = await uploadImageToCatbox(f);
+            uploadedUrls.push(url);
+            chip.innerHTML = `<img src="${esc(url)}" style="width:24px;height:24px;object-fit:cover;border-radius:3px" /> Uploaded ✕`;
+            chip.onclick = () => { uploadedUrls = uploadedUrls.filter((u) => u !== url); chip.remove(); };
+          } catch (err) {
+            chip.textContent = `Failed: ${err.message}`;
+          }
+        }
+      });
+    },
+  });
+}
+
+async function renderSocial(container, append = false) {
+  if (!append) {
+    state.socialPage = 1;
+    state.socialItems = [];
+    if (!activeToken() && state.socialScope === "following") state.socialScope = "global";
+    container.innerHTML = `<div class="social-wrap"><div class="empty-state"><div class="spinner"></div><div>Loading AniList Social…</div></div></div>`;
+  }
+  try {
+    const res = await fetchSocialActivities({
+      followingOnly: state.socialScope === "following" && !!activeToken(),
+      typeFilter: state.socialType,
+      page: state.socialPage,
+      allowAdult: canShowNsfw(),
+      token: activeToken(),
+    });
+    if (state.tab !== "social" || state.detailStack.length > 0) return;
+    state.socialItems = append ? [...state.socialItems, ...res.items] : res.items;
+    state.socialHasMore = res.hasNextPage;
+  } catch (e) {
+    container.innerHTML = `<div class="empty-state"><h3>Couldn't load AniList Social</h3><div>${esc(e.message)}</div><button id="soc-retry" class="btn-primary btn-sm">Try Again</button></div>`;
+    container.querySelector("#soc-retry")?.addEventListener("click", () => renderSocial(container, false));
+    return;
+  }
 
   container.innerHTML = `<div class="social-wrap" id="social-wrap"></div>`;
   const wrap = container.querySelector("#social-wrap");
 
-  const tabs = document.createElement("div");
-  tabs.style.cssText = "display:flex;gap:8px;align-items:center";
-  tabs.innerHTML = `
-    <button class="chip ${state.socialFilter === "global" ? "active" : ""}" data-sf="global">Global Feed</button>
-    ${state.anilist.token ? `<button class="chip ${state.socialFilter === "following" ? "active" : ""}" data-sf="following">Following</button>` : ""}
+  const bar = document.createElement("div");
+  bar.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap";
+  bar.innerHTML = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      ${activeToken() ? `<button class="chip ${state.socialScope === "following" ? "active" : ""}" data-sc="following">Following</button>` : ""}
+      <button class="chip ${state.socialScope === "global" ? "active" : ""}" data-sc="global">Global</button>
+      <span style="width:1px;background:var(--border);margin:0 4px"></span>
+      ${[["ALL", "All"], ["POSTS", "Posts"], ["WATCH", "Watch Activity"]].map(([t, l]) =>
+        `<button class="chip ${state.socialType === t ? "teal-active" : ""}" data-st="${t}">${l}</button>`
+      ).join("")}
+    </div>
+    <div style="display:flex;gap:6px">
+      ${activeUser()?.id ? `<button id="soc-profile" class="btn-ghost btn-sm">Profile</button>` : ""}
+      <button id="soc-refresh" class="btn-ghost btn-sm">↻ Refresh</button>
+    </div>
   `;
-  tabs.querySelectorAll("[data-sf]").forEach((b) => b.addEventListener("click", () => {
-    state.socialFilter = b.dataset.sf;
-    renderSocial(container);
-  }));
-  wrap.appendChild(tabs);
+  bar.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => { state.socialScope = b.dataset.sc; renderSocial(container, false); }));
+  bar.querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => { state.socialType = b.dataset.st; renderSocial(container, false); }));
+  bar.querySelector("#soc-refresh").addEventListener("click", () => renderSocial(container, false));
+  bar.querySelector("#soc-profile")?.addEventListener("click", () => openUserProfile(activeUser().id, activeUser().name));
+  wrap.appendChild(bar);
 
-  if (state.anilist.token) {
-    const comp = document.createElement("div");
-    comp.className = "composer-card";
-    comp.innerHTML = `
-      <textarea id="social-input" placeholder="Share an AniList status update… (supports **bold**, ~!spoilers!~, and img(url))"></textarea>
-      <div style="display:flex;justify-content:flex-end;gap:8px">
-        <button id="btn-post-status" class="btn-primary btn-sm">Post to AniList</button>
-      </div>
+  if (activeToken()) {
+    const trig = document.createElement("div");
+    trig.className = "composer-trigger";
+    trig.innerHTML = `
+      <img class="activity-avatar" src="${esc(activeUser()?.avatar?.medium || "")}" alt="" />
+      <span style="color:var(--muted);font-size:13.5px;flex:1">What's on your mind? Share a post, photo, GIF, or spoiler…</span>
+      <button class="btn-primary btn-sm">Create Post</button>
     `;
-    comp.querySelector("#btn-post-status").addEventListener("click", async () => {
-      const txt = comp.querySelector("#social-input").value.trim();
-      if (!txt) return;
-      try {
-        await postTextActivity(txt, state.anilist.token);
-        toast("Posted to AniList!");
-        renderSocial(container);
-      } catch (e) { toast(`Post failed: ${e.message}`); }
-    });
-    wrap.appendChild(comp);
+    trig.addEventListener("click", () => openCreatePostModal(() => renderSocial(container, false)));
+    wrap.appendChild(trig);
   }
 
-  for (const act of activities) {
+  for (const act of state.socialItems) {
     const card = document.createElement("div");
     card.className = "activity-card";
     const isList = act.type === "ANIME_LIST";
-    const bodyHtml = isList
-      ? `<div>${esc(act.status || "")} ${act.progress ? `<b>${esc(act.progress)}</b> of ` : ""}<b>${esc(act.media?.title?.english || act.media?.title?.romaji || "")}</b></div>`
+    const isOwnText = !isList && activeUser()?.id && act.user?.id === activeUser().id;
+    const bodyHtml = isList && act.media
+      ? `<div style="margin-bottom:6px">${esc(act.status || "")} ${act.progress ? `<b>${esc(act.progress)}</b> of` : ""}</div>
+         <div class="watch-act-card" data-open-media="${act.media.id}">
+           <img src="${esc(act.media.coverImage?.large || act.media.coverImage?.extraLarge || "")}" alt="" />
+           <div>
+             <div style="font-weight:800;font-size:13.5px">${esc(act.media.title?.english || act.media.title?.romaji || "")}</div>
+             <div style="font-size:11.5px;color:var(--teal);margin-top:2px">Tap to open anime details</div>
+           </div>
+         </div>`
       : renderAniListMarkdown(act.text);
+
     card.innerHTML = `
-      <img class="activity-avatar" src="${esc(act.user?.avatar?.medium || "")}" alt="" />
+      <img class="activity-avatar" src="${esc(act.user?.avatar?.medium || "")}" alt="" data-open-user="1" />
       <div class="activity-body">
         <div class="activity-head">
-          <span class="activity-user">${esc(act.user?.name || "User")}</span>
+          <span class="activity-user" data-open-user="1">${esc(act.user?.name || "User")}</span>
           <span class="activity-time">${fmtRelative(act.createdAt)}</span>
         </div>
         <div class="activity-text">${bodyHtml}</div>
         <div class="activity-footer">
-          <button class="activity-like-btn ${act.isLiked ? "liked" : ""}">♥ ${act.likeCount || 0}</button>
+          <button class="activity-action-btn ${act.isLiked ? "liked" : ""}" data-like="1">♥ ${act.likeCount || 0}</button>
+          <button class="activity-action-btn" data-replies="1">💬 ${act.replyCount || 0} Replies</button>
+          ${isOwnText ? `<button class="activity-action-btn" data-del="1" style="color:#ff8e85;margin-left:auto">Delete</button>` : ""}
         </div>
+        <div class="replies-box hidden" id="rep-${act.id}"></div>
       </div>
     `;
-    card.querySelector(".activity-like-btn").addEventListener("click", async (e) => {
-      if (!state.anilist.token) { toast("Connect AniList in Settings to like posts."); return; }
+    wireMarkdownInteractions(card);
+    card.querySelectorAll("[data-open-user]").forEach((u) => u.addEventListener("click", () => { if (act.user?.id) openUserProfile(act.user.id, act.user.name); }));
+    card.querySelector("[data-open-media]")?.addEventListener("click", () => {
+      if (act.media?.id) openAnimeDetail({ id: act.media.id, title: act.media.title?.english || act.media.title?.romaji || `Anime #${act.media.id}`, poster: act.media.coverImage?.large, format: act.media.format || "TV" });
+    });
+    card.querySelector("[data-like]").addEventListener("click", async (e) => {
+      if (!activeToken()) { toast("Connect AniList to like posts."); return; }
+      const btn = e.currentTarget;
       try {
-        const res = await toggleActivityLike(act.id, state.anilist.token);
+        const res = await toggleActivityLike(act.id, activeToken());
         const upd = res.ToggleLikeV2;
-        e.currentTarget.classList.toggle("liked", !!upd.isLiked);
-        e.currentTarget.textContent = `♥ ${upd.likeCount || 0}`;
+        btn.classList.toggle("liked", !!upd.isLiked);
+        btn.textContent = `♥ ${upd.likeCount || 0}`;
       } catch {}
+    });
+    card.querySelector("[data-del]")?.addEventListener("click", () => {
+      openModal({
+        title: "Delete Post?",
+        html: `<p style="margin:0;color:var(--muted);font-size:13.5px">Permanently delete this AniList status post?</p>`,
+        actions: [
+          { label: "Cancel", cls: "btn-ghost", onClick: closeModal },
+          { label: "Delete", cls: "btn-danger", onClick: async () => { closeModal(); await deleteActivity(act.id, activeToken()).catch(() => {}); renderSocial(container, false); } },
+        ],
+      });
+    });
+    card.querySelector("[data-replies]").addEventListener("click", async () => {
+      const box = card.querySelector(`#rep-${act.id}`);
+      if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+      box.classList.remove("hidden");
+      box.innerHTML = `<div style="font-size:12px;color:var(--muted)">Loading replies…</div>`;
+      const replies = await fetchActivityReplies(act.id, activeToken()).catch(() => []);
+      const drawReplies = (list) => {
+        box.innerHTML = "";
+        for (const r of list) {
+          const row = document.createElement("div");
+          row.className = "reply-row";
+          row.innerHTML = `
+            <img src="${esc(r.user?.avatar?.medium || "")}" style="width:28px;height:28px;border-radius:50%;object-fit:cover;cursor:pointer" />
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;justify-content:space-between;gap:8px"><b style="color:var(--accent);cursor:pointer">${esc(r.user?.name || "User")}</b><span style="color:var(--muted);font-size:11px">${fmtRelative(r.createdAt)}</span></div>
+              <div class="activity-text" style="font-size:12.5px;margin-top:2px">${renderAniListMarkdown(r.text)}</div>
+              <button class="activity-action-btn ${r.isLiked ? "liked" : ""}" style="padding:2px 4px;margin-top:2px">♥ ${r.likeCount || 0}</button>
+            </div>
+          `;
+          wireMarkdownInteractions(row);
+          row.querySelector("b").addEventListener("click", () => openUserProfile(r.user.id, r.user.name));
+          row.querySelector("img").addEventListener("click", () => openUserProfile(r.user.id, r.user.name));
+          row.querySelector(".activity-action-btn").addEventListener("click", async (ev) => {
+            if (!activeToken()) return;
+            const res = await toggleReplyLike(r.id, activeToken()).catch(() => null);
+            if (res?.ToggleLikeV2) {
+              ev.currentTarget.classList.toggle("liked", !!res.ToggleLikeV2.isLiked);
+              ev.currentTarget.textContent = `♥ ${res.ToggleLikeV2.likeCount || 0}`;
+            }
+          });
+          box.appendChild(row);
+        }
+        if (activeToken()) {
+          const form = document.createElement("div");
+          form.style.cssText = "display:flex;gap:6px;margin-top:4px";
+          form.innerHTML = `<input class="modal-input" placeholder="Write a reply…" /><button class="btn-primary btn-sm">Reply</button>`;
+          form.querySelector("button").addEventListener("click", async () => {
+            const val = form.querySelector("input").value.trim();
+            if (!val) return;
+            const res = await postActivityReply(act.id, val, activeToken()).catch((e) => { toast(e.message); return null; });
+            if (res?.SaveActivityReply) drawReplies([...list, res.SaveActivityReply]);
+          });
+          box.appendChild(form);
+        }
+      };
+      drawReplies(replies);
     });
     wrap.appendChild(card);
   }
+
+  if (state.socialHasMore) {
+    const more = document.createElement("button");
+    more.className = "btn-ghost";
+    more.style.alignSelf = "center";
+    more.textContent = "Load More";
+    more.addEventListener("click", () => { state.socialPage++; renderSocial(container, true); });
+    wrap.appendChild(more);
+  }
 }
 
-function renderSearch(container) {
+async function renderUserProfileView(container, entry) {
+  container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading AniList profile…</div></div>`;
+  const user = entry.user || await fetchUserProfile(entry.userIdOrName, activeToken()).catch(() => null);
+  entry.user = user;
+  if (state.detailStack[state.detailStack.length - 1] !== entry) return;
+  if (!user) { container.innerHTML = `<div class="empty-state"><h3>User not found</h3></div>`; return; }
+
+  const stats = user.statistics?.anime || {};
+  const days = stats.minutesWatched ? (stats.minutesWatched / 1440).toFixed(1) : "0";
+  const isSelf = activeUser()?.id === user.id;
+  const isMutual = !!(user.isFollowing && user.isFollower);
+
+  container.innerHTML = `
+    <div class="detail-hero" style="min-height:230px">
+      ${user.bannerImage ? `<img class="detail-hero-bg" src="${esc(user.bannerImage)}" alt="" />` : ""}
+      <div class="detail-hero-grad"></div>
+      <img src="${esc(user.avatar?.large || user.avatar?.medium || "")}" style="position:relative;z-index:2;width:96px;height:96px;border-radius:50%;object-fit:cover;border:2px solid var(--accent)" />
+      <div class="detail-meta-col">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h1 class="detail-title" style="font-size:26px">${esc(user.name)}</h1>
+          ${isMutual ? `<span class="mutual-pill">Mutual</span>` : ""}
+        </div>
+        <div class="detail-subline">
+          <span><b>${stats.count || 0}</b> Anime</span>
+          <span><b>${days}</b> Days Watched</span>
+          <span><b>${stats.meanScore || 0}%</b> Mean Score</span>
+        </div>
+        ${!isSelf && activeToken() ? `
+          <div class="detail-actions">
+            <button id="up-follow-btn" class="${user.isFollowing ? "btn-ghost" : "btn-primary"} btn-sm">${user.isFollowing ? "✓ Following" : "+ Follow"}</button>
+          </div>
+        ` : ""}
+      </div>
+    </div>
+    <div class="cr-tabs" id="up-tabs">
+      <button class="cr-tab ${entry.activeTab === "watchlist" ? "active" : ""}" data-upt="watchlist">Watchlist</button>
+      <button class="cr-tab ${entry.activeTab === "following" ? "active" : ""}" data-upt="following">Following</button>
+      <button class="cr-tab ${entry.activeTab === "followers" ? "active" : ""}" data-upt="followers">Followers</button>
+    </div>
+    <div class="detail-body" id="up-body"></div>
+  `;
+
+  container.querySelector("#up-follow-btn")?.addEventListener("click", async () => {
+    const res = await toggleFollowUser(user.id, activeToken()).catch((e) => { toast(e.message); return null; });
+    if (res) { user.isFollowing = res.isFollowing; user.isFollower = res.isFollower; renderUserProfileView(container, entry); }
+  });
+  container.querySelectorAll("[data-upt]").forEach((b) => b.addEventListener("click", () => { entry.activeTab = b.dataset.upt; renderUserProfileView(container, entry); }));
+
+  const body = container.querySelector("#up-body");
+  if (entry.activeTab === "watchlist") {
+    body.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading watchlist…</div></div>`;
+    const lists = entry.lists || await fetchUserAnimeLists(user.id, activeToken()).catch(() => []);
+    entry.lists = lists;
+    if (entry.activeTab !== "watchlist") return;
+    if (!lists.length) { body.innerHTML = `<div class="empty-state"><div>No public anime lists.</div></div>`; return; }
+    const idx = Math.min(entry.listBucketIdx || 0, lists.length - 1);
+    body.innerHTML = `<div class="chip-bar" style="padding:0 0 12px" id="up-lbar"></div><div class="poster-grid" style="padding:0" id="up-lgrid"></div>`;
+    const lbar = body.querySelector("#up-lbar");
+    lists.forEach((b, bi) => {
+      const btn = document.createElement("button");
+      btn.className = `chip ${bi === idx ? "active" : ""}`;
+      btn.textContent = `${b.name} (${b.items.length})`;
+      btn.addEventListener("click", () => { entry.listBucketIdx = bi; renderUserProfileView(container, entry); });
+      lbar.appendChild(btn);
+    });
+    const lgrid = body.querySelector("#up-lgrid");
+    for (const a of lists[idx].items) lgrid.appendChild(createAnimeCard(a));
+  } else {
+    const isFollowers = entry.activeTab === "followers";
+    body.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading ${entry.activeTab}…</div></div>`;
+    const res = await fetchUserFollowList(user.id, isFollowers, 1, activeToken()).catch(() => ({ users: [] }));
+    if (entry.activeTab !== (isFollowers ? "followers" : "following")) return;
+    if (!res.users.length) { body.innerHTML = `<div class="empty-state"><div>Nobody here yet.</div></div>`; return; }
+    body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px" id="up-ugrid"></div>`;
+    const ug = body.querySelector("#up-ugrid");
+    for (const u of res.users) {
+      const row = document.createElement("div");
+      row.className = "user-row";
+      row.innerHTML = `
+        <div style="display:flex;align-items:center;gap:10px">
+          <img src="${esc(u.avatar?.medium || "")}" style="width:36px;height:36px;border-radius:50%;object-fit:cover" />
+          <b>${esc(u.name)}</b>
+        </div>
+        ${u.isFollowing && u.isFollower ? `<span class="mutual-pill">Mutual</span>` : ""}
+      `;
+      row.addEventListener("click", () => openUserProfile(u.id, u.name));
+      ug.appendChild(row);
+    }
+  }
+}
+
+// ============================================================================
+// Search + Embedded Browse Hub + Users + 3-Tap Hentai Pill + 429 Auto-Retry
+// ============================================================================
+function startSearchRateLimitCountdown(sec, container) {
+  if (state.searchRetryTimer) clearInterval(state.searchRetryTimer);
+  state.searchRetryCountdown = sec;
+  state.searchRetryTimer = setInterval(() => {
+    state.searchRetryCountdown--;
+    if (state.searchRetryCountdown <= 0) {
+      clearInterval(state.searchRetryTimer);
+      state.searchRetryTimer = null;
+      if (state.tab === "search" && state.searchQuery.trim()) runLiveSearch();
+    } else if (state.tab === "search") {
+      const el = $("search-cd-text");
+      if (el) el.textContent = `AniList API rate limits were triggered. Trying again in ${state.searchRetryCountdown}s…`;
+    }
+  }, 1000);
+}
+
+async function runLiveSearch() {
+  const q = state.searchQuery.trim();
+  if (!q) { state.searchResults = []; state.searchUsers = []; state.searchError = null; renderCurrentView(); return; }
+  state.searching = true;
+  state.searchError = null;
+  renderCurrentView();
+  try {
+    if (state.searchMode === "USERS") {
+      state.searchUsers = await searchAniListUsers(q, activeToken());
+    } else {
+      state.searchResults = await searchAniList(q, { allowAdult: canShowNsfw(), token: activeToken() });
+    }
+  } catch (e) {
+    state.searchError = e;
+    if (e instanceof AniListError && e.kind === "rate_limit" && e.retryAfterSec > 0) {
+      startSearchRateLimitCountdown(e.retryAfterSec);
+    }
+  } finally {
+    state.searching = false;
+    if (state.tab === "search" && state.detailStack.length === 0) renderCurrentView();
+  }
+}
+
+async function renderSearch(container) {
   container.innerHTML = "";
+  const modeBar = document.createElement("div");
+  modeBar.className = "chip-bar";
+  modeBar.innerHTML = `
+    <button class="chip ${state.searchMode === "ANIME" ? "active" : ""}" data-sm="ANIME">Anime</button>
+    <button class="chip ${state.searchMode === "USERS" ? "active" : ""}" data-sm="USERS">AniList Users</button>
+    ${state.searchMode === "ANIME" ? `<button class="chip ${state.searchDubOnly ? "teal-active" : ""}" id="s-dub-btn">Dubbed Only</button>` : ""}
+  `;
+  modeBar.querySelectorAll("[data-sm]").forEach((b) => b.addEventListener("click", () => {
+    state.searchMode = b.dataset.sm;
+    if (state.searchQuery.trim()) runLiveSearch();
+    else renderSearch(container);
+  }));
+  modeBar.querySelector("#s-dub-btn")?.addEventListener("click", () => {
+    state.searchDubOnly = !state.searchDubOnly;
+    renderSearch(container);
+  });
+  container.appendChild(modeBar);
+
   if (state.searching) {
-    container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Searching AniList for “${esc(state.searchQuery)}”…</div></div>`;
+    container.innerHTML += `<div class="shimmer-row" style="flex-wrap:wrap">${Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>`;
     return;
   }
+  if (state.searchError) {
+    const errBox = document.createElement("div");
+    errBox.className = "empty-state";
+    errBox.innerHTML = `
+      <h3>Search Unavailable</h3>
+      <div id="search-cd-text">${esc(state.searchError.message)}</div>
+      <button id="s-retry" class="btn-primary btn-sm">Try Again</button>
+    `;
+    errBox.querySelector("#s-retry").addEventListener("click", runLiveSearch);
+    container.appendChild(errBox);
+    return;
+  }
+
+  // Empty Query -> Embedded Browse Hub!
   if (!state.searchQuery.trim()) {
-    container.innerHTML = `<div class="empty-state"><h3>Search Anime on AniList</h3><div>Type in the search bar above (or press <b>Ctrl+K</b>).</div></div>`;
+    if (state.searchMode === "USERS") {
+      const em = document.createElement("div");
+      em.className = "empty-state";
+      em.innerHTML = `<h3>Search AniList Users</h3><div>Type a username in the search bar above to view profiles, watchlists, and mutuals.</div>`;
+      container.appendChild(em);
+      return;
+    }
+    const cbar = document.createElement("div");
+    cbar.className = "chip-bar";
+    cbar.style.paddingTop = "2px";
+    for (const c of SEARCH_BROWSE_CHIPS) {
+      const b = document.createElement("button");
+      b.className = `chip ${state.searchBrowseChip === c.id ? "active" : ""}`;
+      b.textContent = c.label;
+      b.addEventListener("click", () => { state.searchBrowseChip = c.id; renderSearch(container); });
+      cbar.appendChild(b);
+    }
+    if (canShowNsfw()) {
+      const hb = document.createElement("button");
+      hb.className = `chip hentai-chip ${state.searchBrowseChip === "hentai" ? "active" : ""}`;
+      hb.textContent = "Hentai";
+      hb.addEventListener("click", () => {
+        const now = Date.now();
+        if (now - state.hentaiTapTs > 4500) state.hentaiTapCount = 0;
+        state.hentaiTapCount++;
+        state.hentaiTapTs = now;
+        if (state.hentaiTapCount < 3) {
+          toast("Press this pill three times in a row to confirm that you want to see NSFW Anime suggestions.");
+          return;
+        }
+        state.hentaiTapCount = 0;
+        state.searchBrowseChip = "hentai";
+        renderSearch(container);
+      });
+      cbar.appendChild(hb);
+    }
+    container.appendChild(cbar);
+
+    const grid = document.createElement("div");
+    grid.className = "poster-grid";
+    grid.innerHTML = Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster" style="width:100%"></div>`).join("");
+    container.appendChild(grid);
+
+    const cacheKey = `${state.searchBrowseChip}:${canShowNsfw()}`;
+    let items = state.searchBrowseCache.get(cacheKey);
+    if (!items) {
+      try {
+        if (state.searchBrowseChip === "calendar") items = await fetchSimulcastCalendar(activeToken());
+        else if (state.searchBrowseChip === "hentai") items = await browseHentaiSuggestions(activeToken());
+        else if (state.searchBrowseChip === "for_you") {
+          const res = await fetchBrowsePage({ sort: "TRENDING_DESC" }, 1, canShowNsfw(), activeToken());
+          items = res.items;
+        } else {
+          const chipDef = SEARCH_BROWSE_CHIPS.find((c) => c.id === state.searchBrowseChip);
+          const res = await fetchBrowsePage(chipDef?.spec || { sort: "POPULARITY_DESC" }, 1, canShowNsfw(), activeToken());
+          items = res.items;
+        }
+        state.searchBrowseCache.set(cacheKey, items);
+      } catch (e) {
+        grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1"><div>${esc(e.message)}</div></div>`;
+        return;
+      }
+    }
+    if (state.tab !== "search" || state.searchQuery.trim() || state.detailStack.length > 0) return;
+    grid.innerHTML = "";
+    const filtered = state.searchDubOnly ? items.filter((a) => a.hasEnglishDub) : items;
+    for (const a of filtered) {
+      const cd = state.searchBrowseChip === "calendar" && a.nextAiring
+        ? `Ep ${a.nextAiring.episode} in ${fmtCountdown(a.nextAiring.airingAt)}`
+        : null;
+      grid.appendChild(createAnimeCard(a, { countdownLabel: cd, watched: isAnimeCompleted(a.id) }));
+    }
     return;
   }
-  if (!state.searchResults.length) {
-    container.innerHTML = `<div class="empty-state"><h3>No Anime Found</h3><div>Nothing matched “${esc(state.searchQuery)}”.</div></div>`;
+
+  if (state.searchMode === "USERS") {
+    if (!state.searchUsers.length) {
+      container.innerHTML += `<div class="empty-state"><h3>No Users Found</h3><div>No AniList user matched “${esc(state.searchQuery)}”.</div></div>`;
+      return;
+    }
+    const list = document.createElement("div");
+    list.style.cssText = "padding:12px 24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px";
+    for (const u of state.searchUsers) {
+      const row = document.createElement("div");
+      row.className = "user-row";
+      row.innerHTML = `
+        <div style="display:flex;align-items:center;gap:10px">
+          <img src="${esc(u.avatar?.medium || "")}" style="width:38px;height:38px;border-radius:50%;object-fit:cover" />
+          <div>
+            <div style="font-weight:800;font-size:13.5px">${esc(u.name)}</div>
+            <div style="font-size:11px;color:var(--muted)">${u.statistics?.anime?.count || 0} Anime · ★ ${u.statistics?.anime?.meanScore || 0}%</div>
+          </div>
+        </div>
+        ${u.isFollowing && u.isFollower ? `<span class="mutual-pill">Mutual</span>` : ""}
+      `;
+      row.addEventListener("click", () => openUserProfile(u.id, u.name));
+      list.appendChild(row);
+    }
+    container.appendChild(list);
+    return;
+  }
+
+  const filtered = state.searchDubOnly ? state.searchResults.filter((a) => a.hasEnglishDub) : state.searchResults;
+  if (!filtered.length) {
+    container.innerHTML += `<div class="empty-state"><h3>No Anime Found</h3><div>Nothing matched “${esc(state.searchQuery)}”.</div></div>`;
     return;
   }
   const grid = document.createElement("div");
   grid.className = "poster-grid";
-  for (const a of state.searchResults) grid.appendChild(createAnimeCard(a));
+  for (const a of filtered) grid.appendChild(createAnimeCard(a, { watched: isAnimeCompleted(a.id) }));
   container.appendChild(grid);
 }
 
+// ============================================================================
+// Account & Settings (Multi-Account AniList, NSFW, Tracking, Diagnostics, Updater)
+// ============================================================================
 function renderSettings(container) {
   const s = state.settings;
+  const acc = activeAniList();
+  const dlDone = state.downloads.filter((d) => d.state === "COMPLETE");
+  const dlBytes = dlDone.reduce((sum, d) => sum + (d.progress?.total || 0), 0);
+  const canUnlockNsfw = Boolean(acc?.user?.options?.displayAdultContent);
+
   container.innerHTML = `
     <div class="settings-wrap">
       <div class="card-panel">
-        <h3 class="panel-title">AniList Account &amp; Cloud Sync</h3>
+        <h3 class="panel-title">AniList Accounts &amp; Cloud Sync</h3>
         <div class="setting-row">
           <div>
-            <div class="setting-label">${state.anilist.token ? `Connected as ${esc(state.anilist.user?.name || "AniList User")}` : "Guest Mode (Local Storage)"}</div>
-            <div class="setting-sub">Sync your Watching/Completed lists, episode progress, and Social feed with AniList.</div>
+            <div class="setting-label">${acc ? `Active: ${esc(acc.user?.name || "AniList")}` : "Local Guest Mode"}</div>
+            <div class="setting-sub">Sync split lists, progress, ratings, and AniList Social.</div>
           </div>
+          <button id="btn-al-add" class="btn-primary btn-sm">+ Add AniList Account</button>
+        </div>
+        ${state.anilistAccounts.length ? `
+          <div class="modal-list">
+            ${state.anilistAccounts.map((a) => `
+              <div class="diag-row">
+                <span><b>${esc(a.user?.name || "AniList")}</b> ${String(a.id) === String(acc?.id) ? `<span style="color:var(--teal);font-size:11px;margin-left:6px">ACTIVE</span>` : ""}</span>
+                <div style="display:flex;gap:6px">
+                  ${String(a.id) !== String(acc?.id) ? `<button class="btn-ghost btn-sm" data-use-al="${esc(a.id)}">Use</button>` : `<button class="btn-ghost btn-sm" data-al-guest="1">Guest</button>`}
+                  <button class="btn-danger btn-sm" data-del-al="${esc(a.id)}">Remove</button>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+      </div>
+
+      <div class="card-panel">
+        <h3 class="panel-title">Anime Playback &amp; Subtitles</h3>
+        <div class="setting-row">
+          <div><div class="setting-label">Preferred Quality</div><div class="setting-sub">Prioritizes healthy Torrentio / Nyaa streams.</div></div>
+          <div class="seg-group">${["720p", "1080p", "4K"].map((q) => `<button class="seg-btn ${s.preferredQuality === q ? "active" : ""}" data-q="${q}">${q}</button>`).join("")}</div>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Preferred Audio Language</div><div class="setting-sub">Ranks Japanese Sub or English Dub / Dual-Audio first.</div></div>
+          <div class="seg-group">
+            <button class="seg-btn ${!s.preferDub ? "active" : ""}" data-dub="0">Japanese (Sub)</button>
+            <button class="seg-btn ${s.preferDub ? "active" : ""}" data-dub="1">English Dub</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Default Playback Speed</div><div class="setting-sub">Persisted across episodes and sessions.</div></div>
+          <div class="seg-group">${[0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => `<button class="seg-btn ${Math.abs((s.defaultSpeed || 1) - sp) < 0.05 ? "active" : ""}" data-sp="${sp}">${sp}×</button>`).join("")}</div>
+        </div>
+        <div class="setting-row">
+          <div><div class="setting-label">Subtitle Size</div><div class="setting-sub">Native libmpv ASS/SSA + SRT rendering.</div></div>
+          <div class="seg-group">${SUB_SIZES.map((sz) => `<button class="seg-btn ${Math.abs((s.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-ssz="${sz.scale}">${sz.label}</button>`).join("")}</div>
+        </div>
+        <div class="setting-row"><div><div class="setting-label">Black Fill Behind Subtitles</div></div><input id="set-subbg" type="checkbox" ${s.subBlackFill ? "checked" : ""} /></div>
+        <div class="setting-row"><div><div class="setting-label">Autoplay Next Episode</div></div><input id="set-autoplay" type="checkbox" ${s.autoplay ? "checked" : ""} /></div>
+        <div class="setting-row"><div><div class="setting-label">Auto-Skip Opening (AniSkip)</div></div><input id="set-autoskip" type="checkbox" ${s.autoSkipOp ? "checked" : ""} /></div>
+        <div class="setting-row"><div><div class="setting-label">Persistent Fullscreen Progress Bar</div></div><input id="set-pprog" type="checkbox" ${s.persistentProgress ? "checked" : ""} /></div>
+      </div>
+
+      <div class="card-panel">
+        <h3 class="panel-title">Tracking, Downloads &amp; NSFW</h3>
+        <div class="setting-row"><div><div class="setting-label">Report Progress / Mark Watched</div><div class="setting-sub">Auto-update local history and AniList on completion.</div></div><input id="set-rep" type="checkbox" ${s.reportProgress ? "checked" : ""} /></div>
+        <div class="setting-row">
+          <div><div class="setting-label">Track Watched at <span id="set-comp-lbl">${s.completionPct}%</span></div></div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <input id="set-comp" type="range" min="10" max="100" step="5" value="${s.completionPct}" style="width:120px;accent-color:var(--accent)" />
+            <div class="seg-group">${[50, 75, 80, 90, 95].map((p) => `<button class="seg-btn ${s.completionPct === p ? "active" : ""}" data-cp="${p}">${p}%</button>`).join("")}</div>
+          </div>
+        </div>
+        <div class="setting-row"><div><div class="setting-label">Remember Playback Position</div></div><input id="set-rem" type="checkbox" ${s.rememberPosition ? "checked" : ""} /></div>
+        <div class="setting-row"><div><div class="setting-label">Confirm Before Deleting Downloads</div><div class="setting-sub">${dlDone.length} offline episodes (${fmtBytes(dlBytes) || "0 MB"} used).</div></div><input id="set-confdl" type="checkbox" ${s.confirmDeleteDownloads ? "checked" : ""} /></div>
+        <div class="setting-row"><div><div class="setting-label">Hide NSFW Content</div><div class="setting-sub">${canUnlockNsfw ? "Adult content is allowed on your AniList account." : "Locked ON in Guest Mode or when AniList 18+ is disabled."}</div></div><input id="set-hnsfw" type="checkbox" ${!canUnlockNsfw || s.hideNsfw ? "checked" : ""} ${!canUnlockNsfw ? "disabled" : ""} /></div>
+        <div class="setting-row"><div><div class="setting-label">Do Not Track NSFW Anime</div><div class="setting-sub">Never record progress or list updates for 18+ titles.</div></div><input id="set-dntnsfw" type="checkbox" ${s.doNotTrackNsfw ? "checked" : ""} /></div>
+      </div>
+
+      <div class="card-panel">
+        <h3 class="panel-title">Diagnostics &amp; App Updates</h3>
+        <div class="setting-row">
+          <div><div class="setting-label">Service Health Diagnostics</div><div id="diag-status" class="setting-sub">Test AniList, ANI.ZIP, Torrentio, Nyaa, and AniSkip.</div></div>
           <div style="display:flex;gap:8px">
-            ${state.anilist.token
-              ? `<button id="btn-al-disconnect" class="btn-danger btn-sm">Disconnect</button>`
-              : `<button id="btn-al-connect" class="btn-primary btn-sm">Connect AniList</button>`}
+            <button id="btn-run-diag" class="btn-ghost btn-sm">Run Diagnostics</button>
+            <button id="btn-copy-diag" class="btn-ghost btn-sm hidden">Copy Log Dump</button>
           </div>
         </div>
-      </div>
-
-      <div class="card-panel">
-        <h3 class="panel-title">Anime Playback &amp; Audio</h3>
+        <div id="diag-results" class="modal-list hidden"></div>
+        <div class="acc-drop-div"></div>
         <div class="setting-row">
-          <div>
-            <div class="setting-label">Preferred Quality</div>
-            <div class="setting-sub">Prioritizes healthy Torrentio / Nyaa streams matching this resolution.</div>
-          </div>
-          <select id="set-quality" class="deck-pill">
-            ${["4K", "1080p", "720p", "480p"].map((q) => `<option value="${q}" ${s.preferredQuality === q ? "selected" : ""}>${q}</option>`).join("")}
-          </select>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">Prefer English Dub / Dual-Audio</div>
-            <div class="setting-sub">Ranks Dub &amp; Dual-Audio releases above Sub-only torrents.</div>
-          </div>
-          <input id="set-dub" type="checkbox" ${s.preferDub ? "checked" : ""} />
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">Autoplay Next Episode</div>
-            <div class="setting-sub">Counts down 8 seconds at the end of an episode.</div>
-          </div>
-          <input id="set-autoplay" type="checkbox" ${s.autoplay ? "checked" : ""} />
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">Auto-Skip Opening (AniSkip)</div>
-            <div class="setting-sub">Automatically skips verified OP timestamps.</div>
-          </div>
-          <input id="set-autoskip" type="checkbox" ${s.autoSkipOp ? "checked" : ""} />
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">Black Fill Behind Subtitles</div>
-            <div class="setting-sub">Full native libmpv ASS/SSA typesetting with optional backdrop.</div>
-          </div>
-          <input id="set-subbg" type="checkbox" ${s.subBlackFill ? "checked" : ""} />
-        </div>
-      </div>
-
-      <div class="card-panel">
-        <h3 class="panel-title">Keyboard Shortcuts</h3>
-        <div class="setting-sub" style="line-height:1.7">
-          <b>Space / K</b> Play/Pause · <b>Left / Right (J / L)</b> Seek ±10s · <b>Up / Down</b> Volume · <b>M</b> Mute · <b>F</b> Fullscreen · <b>Esc</b> Minimize / Exit Fullscreen · <b>Ctrl+K</b> Search · <b>Ctrl+B</b> Expand Right Sidebar
-        </div>
-      </div>
-
-      <div class="card-panel">
-        <h3 class="panel-title">App Updates</h3>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">Nanami Anime Desktop v${esc(state.appVersion)}</div>
-            <div id="update-status-text" class="setting-sub">Native libmpv (full .ass subtitles) + librqbit. SHA-256 verified updates.</div>
-          </div>
+          <div><div class="setting-label">Nanami Anime Desktop v${esc(state.appVersion)}</div><div id="update-status-text" class="setting-sub">Native libmpv (full .ass subtitles) + librqbit. SHA-256 verified updates.</div></div>
           <button id="btn-check-update" class="btn-ghost btn-sm">Check for Updates</button>
+        </div>
+        <div class="setting-sub" style="line-height:1.65;padding-top:4px">
+          <b>Shortcuts:</b> Space/K Play · J/L/Arrows Seek · Up/Down Volume · M Mute · F Fullscreen · Shift+N/P Next/Prev · S Skip OP/ED · C Subs · [/] Speed · Alt+Left Back · Ctrl+K Search · Ctrl+B Sidebar
         </div>
       </div>
     </div>
   `;
 
-  container.querySelector("#set-quality").addEventListener("change", (e) => { state.settings.preferredQuality = e.target.value; saveStore("settings", state.settings); });
-  container.querySelector("#set-dub").addEventListener("change", (e) => { state.settings.preferDub = e.target.checked; saveStore("settings", state.settings); });
-  container.querySelector("#set-autoplay").addEventListener("change", (e) => { state.settings.autoplay = e.target.checked; saveStore("settings", state.settings); });
-  container.querySelector("#set-autoskip").addEventListener("change", (e) => { state.settings.autoSkipOp = e.target.checked; saveStore("settings", state.settings); });
-  container.querySelector("#set-subbg").addEventListener("change", (e) => {
-    state.settings.subBlackFill = e.target.checked;
-    saveStore("settings", state.settings);
-    invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
+  container.querySelector("#btn-al-add").addEventListener("click", openAniListAuthModal);
+  container.querySelectorAll("[data-use-al]").forEach((b) => b.addEventListener("click", async () => {
+    state.activeAniListId = b.dataset.useAl; state.userLists = null;
+    await saveStore("activeAniListId", state.activeAniListId);
+    updateRailUI(); ensureUserListsLoaded(); renderSettings(container);
+  }));
+  container.querySelector("[data-al-guest]")?.addEventListener("click", async () => {
+    state.activeAniListId = null; state.userLists = null;
+    await saveStore("activeAniListId", null);
+    updateRailUI(); renderSettings(container);
   });
+  container.querySelectorAll("[data-del-al]").forEach((b) => b.addEventListener("click", async () => {
+    const id = b.dataset.delAl;
+    state.anilistAccounts = state.anilistAccounts.filter((a) => String(a.id) !== String(id));
+    if (String(state.activeAniListId) === String(id)) state.activeAniListId = state.anilistAccounts[0]?.id || null;
+    state.userLists = null;
+    await saveStore("anilistAccounts", state.anilistAccounts);
+    await saveStore("activeAniListId", state.activeAniListId);
+    updateRailUI(); renderSettings(container);
+    toast("Removed AniList account.");
+  }));
 
-  const conn = container.querySelector("#btn-al-connect");
-  if (conn) conn.addEventListener("click", openAniListAuthModal);
-  const disc = container.querySelector("#btn-al-disconnect");
-  if (disc) {
-    disc.addEventListener("click", async () => {
-      state.anilist = { token: null, user: null };
-      state.userLists = null;
-      await saveStore("anilist", state.anilist);
-      updateRailUI();
-      renderSettings(container);
-      toast("Disconnected AniList.");
-    });
-  }
+  container.querySelectorAll("[data-q]").forEach((b) => b.addEventListener("click", () => { s.preferredQuality = b.dataset.q; saveStore("settings", s); renderSettings(container); }));
+  container.querySelectorAll("[data-dub]").forEach((b) => b.addEventListener("click", () => { s.preferDub = b.dataset.dub === "1"; saveStore("settings", s); renderSettings(container); }));
+  container.querySelectorAll("[data-sp]").forEach((b) => b.addEventListener("click", () => { s.defaultSpeed = parseFloat(b.dataset.sp); saveStore("settings", s); renderSettings(container); }));
+  container.querySelectorAll("[data-ssz]").forEach((b) => b.addEventListener("click", () => {
+    s.subScale = parseFloat(b.dataset.ssz); saveStore("settings", s);
+    invoke("mpv_set_sub_style", { scale: s.subScale, blackFill: s.subBlackFill }).catch(() => {});
+    renderSettings(container);
+  }));
+  container.querySelector("#set-subbg").addEventListener("change", (e) => { s.subBlackFill = e.target.checked; saveStore("settings", s); invoke("mpv_set_sub_style", { scale: s.subScale, blackFill: s.subBlackFill }).catch(() => {}); });
+  container.querySelector("#set-autoplay").addEventListener("change", (e) => { s.autoplay = e.target.checked; saveStore("settings", s); });
+  container.querySelector("#set-autoskip").addEventListener("change", (e) => { s.autoSkipOp = e.target.checked; saveStore("settings", s); });
+  container.querySelector("#set-pprog").addEventListener("change", (e) => { s.persistentProgress = e.target.checked; saveStore("settings", s); });
+  container.querySelector("#set-rep").addEventListener("change", (e) => { s.reportProgress = e.target.checked; saveStore("settings", s); });
+  container.querySelector("#set-rem").addEventListener("change", (e) => { s.rememberPosition = e.target.checked; saveStore("settings", s); });
+  container.querySelector("#set-confdl").addEventListener("change", (e) => { s.confirmDeleteDownloads = e.target.checked; saveStore("settings", s); });
+  container.querySelector("#set-hnsfw").addEventListener("change", (e) => { s.hideNsfw = e.target.checked; saveStore("settings", s); state.homeCache.clear(); });
+  container.querySelector("#set-dntnsfw").addEventListener("change", (e) => { s.doNotTrackNsfw = e.target.checked; saveStore("settings", s); });
+  container.querySelector("#set-comp").addEventListener("input", (e) => { s.completionPct = parseInt(e.target.value, 10); container.querySelector("#set-comp-lbl").textContent = `${s.completionPct}%`; saveStore("settings", s); });
+  container.querySelectorAll("[data-cp]").forEach((b) => b.addEventListener("click", () => { s.completionPct = parseInt(b.dataset.cp, 10); saveStore("settings", s); renderSettings(container); }));
+
+  let lastDiag = "";
+  container.querySelector("#btn-run-diag").addEventListener("click", async () => {
+    const st = container.querySelector("#diag-status");
+    const box = container.querySelector("#diag-results");
+    const cp = container.querySelector("#btn-copy-diag");
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="diag-row">Running checks…</div>`;
+    const res = await runAnimeDiagnostics((i, tot, m) => { st.textContent = `[${i}/${tot}] ${m}`; });
+    box.innerHTML = res.map((r) => `<div class="diag-row"><span>${esc(r.name)}</span><span style="color:${r.ok ? "var(--green)" : "#ff8e85"};font-weight:700">${r.ok ? `OK (${r.ms}ms)` : esc(r.detail)}</span></div>`).join("");
+    lastDiag = [`Nanami Anime Desktop v${state.appVersion} Diagnostics (${new Date().toISOString()})`, `AniList: ${activeUser() ? "Connected (redacted)" : "Guest"}`, `Vault: ${dlDone.length} items (${fmtBytes(dlBytes) || "0 MB"})`, ...res.map((r) => `- ${r.name}: ${r.ok ? `OK (${r.ms}ms)` : `FAIL (${r.detail})`}`)].join("\n");
+    cp.classList.remove("hidden");
+  });
+  container.querySelector("#btn-copy-diag").addEventListener("click", () => { if (lastDiag) navigator.clipboard?.writeText(lastDiag).then(() => toast("Copied diagnostic log dump!")); });
 
   container.querySelector("#btn-check-update").addEventListener("click", async () => {
     const lbl = container.querySelector("#update-status-text");
@@ -821,9 +2193,7 @@ function renderSettings(container) {
             { label: "Install Now", cls: "btn-primary", onClick: async () => { closeModal(); toast("Downloading & verifying…"); await invoke("install_app_update", { expectedSha256: res.sha256 }).catch((e) => toast(`Update failed: ${e}`)); } },
           ],
         });
-      } else {
-        lbl.textContent = `You're up to date (v${res.currentVersion}).`;
-      }
+      } else lbl.textContent = `You're up to date (v${res.currentVersion}).`;
     } catch (e) { lbl.textContent = `Could not check updates: ${e}`; }
   });
 }
@@ -849,11 +2219,15 @@ function openAniListAuthModal() {
           if (!raw) { toast("Please paste your AniList token."); return; }
           try {
             const viewer = await fetchAniListViewer(raw);
-            state.anilist = { token: raw, user: viewer };
+            const acc = { id: viewer.id, token: raw, user: viewer };
+            state.anilistAccounts = [...state.anilistAccounts.filter((a) => String(a.id) !== String(viewer.id)), acc];
+            state.activeAniListId = viewer.id;
             state.userLists = null;
-            await saveStore("anilist", state.anilist);
+            await saveStore("anilistAccounts", state.anilistAccounts);
+            await saveStore("activeAniListId", viewer.id);
             closeModal();
             updateRailUI();
+            await ensureUserListsLoaded(true);
             renderCurrentView();
             toast(`Connected to AniList as ${viewer.name}!`);
           } catch (e) { toast(`Invalid token: ${e.message}`); }
@@ -863,38 +2237,14 @@ function openAniListAuthModal() {
   });
 }
 
-function openListStatusModal(anime, onDone) {
-  const cur = (anime.mediaListEntry || state.localSaved[anime.id])?.status || null;
-  openModal({
-    title: `My List · ${anime.title}`,
-    html: `<div class="modal-list">${LIST_TABS.map((t) => `
-      <button class="modal-option ${cur === t.id ? "selected" : ""}" data-status="${t.id}">
-        <span>${t.label}</span><span>${cur === t.id ? "✓" : ""}</span>
-      </button>`).join("")}</div>`,
-    onMount(root) {
-      root.querySelectorAll("[data-status]").forEach((b) => b.addEventListener("click", async () => {
-        const st = b.dataset.status;
-        state.localSaved[anime.id] = { anime, status: st, progress: anime.mediaListEntry?.progress || 0, updatedAt: Date.now() };
-        saveStore("localSaved", state.localSaved);
-        if (state.anilist.token) {
-          await saveAniListEntry(anime.id, { status: st }, state.anilist.token).catch(() => {});
-          state.userLists = null;
-        }
-        closeModal();
-        toast(`Saved to ${LIST_TABS.find((t) => t.id === st)?.label}`);
-        onDone();
-      }));
-    },
-  });
-}
-
 async function toggleEpisodeWatched(anime, epNum, watched) {
+  if (state.settings.doNotTrackNsfw && anime.isAdult) return;
   const pk = progressKey(anime.id, epNum);
   if (watched) {
     state.progress[pk] = { animeId: anime.id, epNum, position: 1, duration: 1, completed: true, updatedAt: Date.now(), anime };
-    if (state.anilist.token) {
+    if (activeToken()) {
       const status = anime.episodesCount && epNum >= anime.episodesCount ? "COMPLETED" : "CURRENT";
-      saveAniListEntry(anime.id, { status, progress: epNum }, state.anilist.token).catch(() => {});
+      saveAniListEntry(anime.id, { status, progress: epNum }, activeToken()).catch(() => {});
       state.userLists = null;
     }
   } else {
@@ -905,6 +2255,8 @@ async function toggleEpisodeWatched(anime, epNum, watched) {
 
 async function queueAnimeDownload(anime, mapping, ep, silent = false) {
   try {
+    state.vaultMeta[`al${anime.id}`] = { anime, mapping };
+    saveStore("vaultMeta", state.vaultMeta);
     const sources = await findAnimeSources(anime, mapping, ep.number, state.settings.preferDub, state.settings.preferredQuality);
     if (!sources.length) { if (!silent) toast("No downloadable sources found."); return; }
     const best = sources[0];
@@ -940,12 +2292,25 @@ async function queueAnimeDownload(anime, mapping, ep, silent = false) {
 }
 
 // ============================================================================
-// Playback Engine (Native libmpv with full ASS/SSA + librqbit + AniSkip)
+// Playback Engine (4s Advisory, Auto-Failover, Source Memory, OpenSubtitles, AniSkip)
 // ============================================================================
+function showOpeningAdvisory(anime) {
+  const p = state.player;
+  if (p.advisoryTimer) clearTimeout(p.advisoryTimer);
+  const adv = deriveAnimeAdvisory(anime);
+  const strip = $("watch-advisory-strip");
+  strip.innerHTML = `<span class="advisory-badge ${adv.level === "mature" ? "mature" : ""}">RATED ${esc(adv.badge)}</span><span>${esc(adv.summary)}</span>`;
+  strip.classList.remove("hidden");
+  syncMpvRect(true);
+  p.advisoryTimer = setTimeout(() => { strip.classList.add("hidden"); syncMpvRect(true); }, 3800);
+}
+
 async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   const p = state.player;
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
+  if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
+  $("watch-advisory-strip").classList.add("hidden");
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
 
@@ -960,12 +2325,19 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   p.sources = [];
   p.selectedSource = null;
   p.sourceIdx = 0;
+  p.attemptedIndices = new Set();
   p.torrentId = null;
   p.segments = [];
+  p.extSubs = [];
+  p.activeExtSubUrl = null;
   p.errorText = null;
+  p.prebufferPct = 0;
   p.loadingText = `Finding fastest ${state.settings.preferDub ? "Dub" : "Sub"} source…`;
   p.loadingSub = "";
-  p.mpv = { ...p.mpv, ready: false, position: 0, duration: 0, buffered: 0, eof: false, paused: false };
+  p.mpv = { ...p.mpv, ready: false, position: 0, duration: 0, buffered: 0, eof: false, paused: false, speed: state.settings.defaultSpeed || 1.0 };
+  $("btn-player-speed").textContent = `${p.mpv.speed}×`;
+  $("btn-player-subdub").textContent = state.settings.preferDub ? "DUB" : "SUB";
+  $("btn-player-fit").textContent = (state.settings.videoFit || "fit")[0].toUpperCase() + (state.settings.videoFit || "fit").slice(1);
 
   updateWatchOverlayUI();
   renderWatchDrawer();
@@ -977,6 +2349,7 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
 
   if (offline && offline.filePath) {
     p.offlinePath = offline.filePath;
+    $("btn-player-sources").textContent = "Downloaded";
     p.loadingText = "Opening saved offline episode…";
     updateWatchOverlayUI();
     await loadIntoMpv(offline.filePath);
@@ -990,6 +2363,9 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
       renderSeekbarSegments();
     }
   });
+  findAnimeSubtitles(anime, mapping, ep.number).then((subs) => {
+    if (state.player.anime?.id === anime.id && state.player.episode?.number === ep.number) p.extSubs = subs;
+  });
 
   try {
     const sources = await findAnimeSources(anime, mapping, ep.number, state.settings.preferDub, state.settings.preferredQuality);
@@ -1000,21 +2376,37 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
       updateWatchOverlayUI();
       return;
     }
-    await openSourceAtIndex(0);
+    const mem = state.sourceMemory[`${anime.id}:${state.settings.preferDub ? "dub" : "sub"}`];
+    let startIdx = 0;
+    if (mem?.infoHash) {
+      const i = sources.findIndex((s) => s.infoHash && s.infoHash.toLowerCase() === mem.infoHash);
+      if (i >= 0) startIdx = i;
+    }
+    await openSourceAtIndex(startIdx);
   } catch (e) {
     p.errorText = e.message || "Could not reach anime sources.";
     updateWatchOverlayUI();
   }
 }
 
-async function openSourceAtIndex(idx) {
+async function openSourceAtIndex(idx, userPicked = false) {
   const p = state.player;
   const src = p.sources[idx];
   if (!src) return;
   p.sourceIdx = idx;
   p.selectedSource = src;
+  p.attemptedIndices.add(idx);
   p.errorText = null;
+  p.prebufferPct = 5;
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
+
+  if (userPicked && p.anime) {
+    state.sourceMemory[`${p.anime.id}:${state.settings.preferDub ? "dub" : "sub"}`] = {
+      infoHash: src.infoHash ? src.infoHash.toLowerCase() : null,
+      quality: streamQuality(src) || null,
+    };
+    saveStore("sourceMemory", state.sourceMemory);
+  }
 
   const q = streamQuality(src) || "";
   $("btn-player-sources").textContent = q ? `Source ${idx + 1} · ${q}` : `Source ${idx + 1}`;
@@ -1028,7 +2420,7 @@ async function openSourceAtIndex(idx) {
     } else {
       const magnet = streamMagnet(src);
       if (!magnet) throw new Error("Invalid torrent source.");
-      p.loadingText = "Resolving Nyaa / DHT peers…";
+      p.loadingText = "Connecting to anime stream…";
       p.loadingSub = `Source ${idx + 1} of ${p.sources.length}`;
       updateWatchOverlayUI();
       const info = await invoke("torrent_start_stream", {
@@ -1047,13 +2439,26 @@ async function openSourceAtIndex(idx) {
         if (!p.active || p.torrentId == null) return;
         const st = await invoke("torrent_stream_stats", { torrentId: p.torrentId }).catch(() => null);
         if (st && !p.mpv.ready) {
+          p.prebufferPct = Math.min(99, Math.round(st.percent || 0));
           p.loadingSub = `${st.percent.toFixed(1)}% • ${st.downloadSpeedMbps.toFixed(1)} Mbps • ${st.peers} peers`;
           $("video-status-sub").textContent = p.loadingSub;
+          $("video-prebuffer-wrap").classList.remove("hidden");
+          $("video-prebuffer-fill").style.width = `${p.prebufferPct}%`;
         }
       }, 1000);
       await loadIntoMpv(info.streamUrl);
     }
   } catch (e) {
+    if (p.attemptedIndices.size < 4) {
+      const nextIdx = p.sources.findIndex((_, i) => !p.attemptedIndices.has(i));
+      if (nextIdx >= 0) {
+        p.loadingText = "Trying next source…";
+        p.loadingSub = "";
+        updateWatchOverlayUI();
+        setTimeout(() => { if (p.active) openSourceAtIndex(nextIdx); }, 650);
+        return;
+      }
+    }
     p.errorText = String(e);
     updateWatchOverlayUI();
   }
@@ -1063,8 +2468,9 @@ async function loadIntoMpv(urlOrPath) {
   const p = state.player;
   const pk = progressKey(p.anime.id, p.episode.number);
   const prev = state.progress[pk];
-  const resumeSec = prev && !prev.completed && prev.position >= 5 ? prev.position : 0;
+  const resumeSec = state.settings.rememberPosition && prev && !prev.completed && prev.position >= 5 ? prev.position : 0;
   await invoke("mpv_load", { url: urlOrPath, startSeconds: resumeSec });
+  await invoke("mpv_set_speed", { speed: state.settings.defaultSpeed || 1.0 }).catch(() => {});
   await invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
   await invoke("mpv_set_video_fit", { mode: state.settings.videoFit }).catch(() => {});
   await syncMpvRect(true);
@@ -1074,6 +2480,8 @@ async function closePlayer() {
   const p = state.player;
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
+  if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
+  if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
   p.active = false;
   p.minimized = false;
   if (p.fullscreen) { p.fullscreen = false; await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {}); }
@@ -1092,12 +2500,35 @@ function minimizePlayer(mini) {
   requestAnimationFrame(() => syncMpvRect(true));
 }
 
+function pulseFullscreenDeck() {
+  const p = state.player;
+  const overlay = $("watch-overlay");
+  overlay.classList.remove("deck-autohidden");
+  $("fullscreen-thin-progress").classList.add("hidden");
+  if (p.fsHideTimer) clearTimeout(p.fsHideTimer);
+  if (p.fullscreen && !p.mpv.paused) {
+    p.fsHideTimer = setTimeout(() => {
+      if (state.player.fullscreen && !state.player.mpv.paused) {
+        overlay.classList.add("deck-autohidden");
+        if (state.settings.persistentProgress) $("fullscreen-thin-progress").classList.remove("hidden");
+        syncMpvRect(true);
+      }
+    }, 3500);
+  }
+  syncMpvRect(true);
+}
+
 async function toggleFullscreen(force) {
   const p = state.player;
   const next = typeof force === "boolean" ? force : !p.fullscreen;
   p.fullscreen = next;
   await invoke("window_set_fullscreen", { fullscreen: next }).catch(() => {});
   updateWatchOverlayUI();
+  if (next) pulseFullscreenDeck();
+  else {
+    $("watch-overlay").classList.remove("deck-autohidden");
+    $("fullscreen-thin-progress").classList.add("hidden");
+  }
   setTimeout(() => syncMpvRect(true), 80);
 }
 
@@ -1124,17 +2555,28 @@ function handleMpvStateUpdate(snap) {
     p.loadingText = "";
     p.errorText = null;
     updateWatchOverlayUI();
+    showOpeningAdvisory(p.anime);
+    // Auto-select preferred audio language on dual-audio MKVs!
+    const tracks = snap.audioTracks || [];
+    if (tracks.length >= 2) {
+      const want = state.settings.preferDub ? /^en/i : /^(ja|jp)/i;
+      const match = tracks.find((t) => want.test(t.lang || "") || want.test(t.title || ""));
+      if (match && !match.selected) invoke("mpv_set_audio_track", { id: match.id }).catch(() => {});
+    }
     syncMpvRect(true);
   }
 
   $("time-current").textContent = fmtTime(snap.position);
-  $("time-duration").textContent = fmtTime(snap.duration);
+  $("time-duration").textContent = p.showRemaining && snap.duration > 0
+    ? `-${fmtTime(Math.max(0, snap.duration - snap.position))}`
+    : fmtTime(snap.duration);
   const pct = snap.duration > 0 ? Math.min(100, (snap.position / snap.duration) * 100) : 0;
   const bufPct = snap.duration > 0 ? Math.min(100, (snap.buffered / snap.duration) * 100) : 0;
   $("seekbar-progress").style.width = `${pct}%`;
   $("seekbar-buffered").style.width = `${bufPct}%`;
   $("seekbar-thumb").style.left = `${pct}%`;
   $("mini-progress-bar").style.width = `${pct}%`;
+  $("fullscreen-thin-fill").style.width = `${pct}%`;
 
   const playSvg = snap.paused ? `<path d="M8 5v14l11-7z"/>` : `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
   $("ic-play-pause").innerHTML = playSvg;
@@ -1157,12 +2599,8 @@ function handleMpvStateUpdate(snap) {
       p.nextTimer = setInterval(() => {
         if (!p.active || p.nextCountdown == null) { clearNextCountdown(); return; }
         p.nextCountdown--;
-        if (p.nextCountdown <= 0) {
-          clearNextCountdown();
-          startAnimePlayback(p.anime, nextEp.number, p.mapping);
-        } else {
-          updateContextBanner();
-        }
+        if (p.nextCountdown <= 0) { clearNextCountdown(); startAnimePlayback(p.anime, nextEp.number, p.mapping); }
+        else updateContextBanner();
       }, 1000);
     }
   }
@@ -1170,8 +2608,10 @@ function handleMpvStateUpdate(snap) {
 
 let lastPersistAt = 0;
 function recordPlaybackProgress(posSec, durSec) {
-  const now = Date.now();
   const p = state.player;
+  if (state.settings.doNotTrackNsfw && p.anime?.isAdult) return;
+  if (!state.settings.reportProgress && !state.settings.rememberPosition) return;
+  const now = Date.now();
   const completed = posSec >= durSec * (state.settings.completionPct / 100);
   if (!completed && now - lastPersistAt < 4000) return;
   lastPersistAt = now;
@@ -1181,11 +2621,12 @@ function recordPlaybackProgress(posSec, durSec) {
   const wasCompleted = !!prev?.completed;
   state.progress[pk] = {
     animeId: p.anime.id, epNum: p.episode.number, position: posSec, duration: durSec,
-    completed: wasCompleted || completed, updatedAt: now, anime: p.anime,
+    completed: state.settings.reportProgress ? (wasCompleted || completed) : wasCompleted,
+    updatedAt: now, anime: p.anime,
   };
-  if (completed && !wasCompleted && state.anilist.token) {
+  if (state.settings.reportProgress && completed && !wasCompleted && activeToken()) {
     const status = p.anime.episodesCount && p.episode.number >= p.anime.episodesCount ? "COMPLETED" : "CURRENT";
-    saveAniListEntry(p.anime.id, { status, progress: p.episode.number }, state.anilist.token).catch(() => {});
+    saveAniListEntry(p.anime.id, { status, progress: p.episode.number }, activeToken()).catch(() => {});
     state.userLists = null;
   }
   saveStore("progress", state.progress);
@@ -1195,7 +2636,7 @@ function updateWatchOverlayUI() {
   const p = state.player;
   $("watch-overlay").classList.toggle("hidden", !p.active || p.minimized);
   $("watch-overlay").classList.toggle("fullscreen-mode", p.fullscreen);
-  $("right-rail").classList.toggle("hidden", p.active && p.fullscreen && !p.minimized);
+  $("left-rail").classList.toggle("hidden", p.active && p.fullscreen && !p.minimized);
   $("topbar").classList.toggle("hidden", p.active && !p.minimized);
   $("miniplayer").classList.toggle("hidden", !p.active || !p.minimized);
   $("app").classList.toggle("has-miniplayer", p.active && p.minimized);
@@ -1207,6 +2648,7 @@ function updateWatchOverlayUI() {
     $("video-status-text").textContent = p.errorText || p.loadingText || "Buffering…";
     $("video-status-sub").textContent = p.errorText ? "Try another source or switch Sub/Dub." : (p.loadingSub || "");
     $("video-status-layer").querySelector(".spinner").classList.toggle("hidden", !!p.errorText);
+    $("video-prebuffer-wrap").classList.toggle("hidden", !!p.errorText || p.prebufferPct <= 0);
     $("video-error-actions").classList.toggle("hidden", !p.errorText);
   }
 
@@ -1220,7 +2662,7 @@ function updateWatchOverlayUI() {
     $("watch-subtitle").textContent = sub;
     $("mini-subtitle").textContent = sub;
   }
-  requestAnimationFrame(() => syncMpvRect());
+  requestAnimationFrame(() => syncMpvRect(true));
 }
 
 function updateContextBanner() {
@@ -1271,22 +2713,42 @@ function renderWatchDrawer() {
   const p = state.player;
   const host = $("watch-drawer-content");
   if (!p.anime) { host.innerHTML = ""; return; }
+  const adv = deriveAnimeAdvisory(p.anime);
+  const metaLine = [
+    p.anime.averageScore ? `★ ${p.anime.averageScore}%` : null,
+    p.anime.format,
+    formatSeasonLabel(p.anime.season, p.anime.seasonYear),
+    adv.badge,
+  ].filter(Boolean).join(" · ");
+  const entry = getAnimeListEntry(p.anime.id);
+  const watchedUpTo = entry?.progress || 0;
+
   host.innerHTML = `
-    <div style="font-size:15px;font-weight:800">${esc(p.anime.title)}</div>
+    <div style="font-size:15.5px;font-weight:800">${esc(p.anime.title)}</div>
+    <div style="font-size:11.5px;color:var(--muted)">${esc(metaLine)}</div>
+    <div style="display:flex;gap:6px">
+      <button id="dw-series-btn" class="btn-ghost btn-sm" style="flex:1">Series Page</button>
+      <button id="dw-list-btn" class="btn-ghost btn-sm" style="flex:1">${entry?.status ? "✓ Edit List" : "+ My List"}</button>
+    </div>
+    ${p.anime.genres?.length ? `<div style="display:flex;gap:5px;flex-wrap:wrap">${p.anime.genres.slice(0, 4).map((g) => `<span class="chip" style="padding:3px 8px;font-size:11px">${esc(g)}</span>`).join("")}</div>` : ""}
     <div style="font-size:12px;color:var(--muted);line-height:1.45">${esc(p.anime.overview || "")}</div>
     <div style="font-size:13px;font-weight:800;color:var(--accent);margin-top:4px">Episodes (${p.mapping?.episodes?.length || 0})</div>
   `;
+  host.querySelector("#dw-series-btn").addEventListener("click", () => { minimizePlayer(true); openAnimeDetail(p.anime); });
+  host.querySelector("#dw-list-btn").addEventListener("click", () => openFullListEditorModal(p.anime, renderWatchDrawer));
+
   for (const ep of (p.mapping?.episodes || [])) {
     const isNow = p.episode?.number === ep.number;
+    const isWatched = ep.number <= watchedUpTo || !!state.progress[progressKey(p.anime.id, ep.number)]?.completed;
     const row = document.createElement("div");
     row.className = `drawer-ep ${isNow ? "now" : ""}`;
     row.innerHTML = `
       <div class="drawer-ep-thumb">
         <img src="${esc(ep.thumbnail || p.anime.banner || p.anime.poster || "")}" loading="lazy" alt="" />
-        ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
+        ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : (isWatched ? `<span class="ep-watched-tl" style="width:16px;height:16px;font-size:10px">✓</span>` : "")}
       </div>
       <div style="flex:1;min-width:0">
-        <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">${ep.number}. ${esc(ep.title)}</div>
+        <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">E${ep.number} · ${esc(ep.title)}</div>
         <div style="font-size:11px;color:var(--muted);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(ep.overview || "")}</div>
       </div>
     `;
@@ -1296,7 +2758,7 @@ function renderWatchDrawer() {
 }
 
 // ============================================================================
-// Modals (Sources, Audio, Subtitles)
+// Modals (Sources, Audio, Subtitles + Style + OpenSubtitles, Playback Options)
 // ============================================================================
 function openModal({ title, html, actions = [], onMount = null }) {
   const root = $("modal-root");
@@ -1324,23 +2786,23 @@ function openSourcesModal() {
   const p = state.player;
   openModal({
     title: "Anime Video Sources",
-    html: `<div class="modal-list">${p.sources.length ? p.sources.slice(0, 14).map((s, i) => {
-      const q = streamQuality(s) || "HD";
-      const seeds = streamSeeds(s);
-      const dub = streamIsDub(s) ? "Dual/Dub" : "Sub";
-      const firstLine = String(s.title || s.name || "").split("\n")[0].slice(0, 70);
-      return `<button class="modal-option ${i === p.sourceIdx ? "selected" : ""}" data-idx="${i}">
-        <div><div style="font-weight:700">Source ${i + 1} · ${esc(q)} · ${dub} · ${seeds} peers</div><div style="font-size:11.5px;color:var(--muted)">${esc(firstLine)}</div></div>
-        <span>${i === p.sourceIdx ? "✓" : ""}</span>
-      </button>`;
-    }).join("") : `<div style="color:var(--muted);font-size:13px">No sources loaded yet.</div>`}</div>`,
+    html: `<div class="modal-list">
+      ${p.offlinePath ? `<button class="modal-option ${!p.selectedSource ? "selected" : ""}" id="src-off"><div><div style="font-weight:700">Saved on Device</div><div style="font-size:11.5px;color:var(--teal)">Offline file</div></div><span>${!p.selectedSource ? "✓" : ""}</span></button>` : ""}
+      ${p.sources.length ? p.sources.slice(0, 14).map((s, i) => {
+        const q = streamQuality(s) || "HD";
+        const seeds = streamSeeds(s);
+        const dub = streamIsDub(s) ? "Dual/Dub" : "Sub";
+        const firstLine = String(s.title || s.name || "").split("\n")[0].slice(0, 70);
+        return `<button class="modal-option ${i === p.sourceIdx && p.selectedSource ? "selected" : ""}" data-idx="${i}">
+          <div><div style="font-weight:700">Source ${i + 1} · ${esc(q)} · ${dub} · ${seeds} peers</div><div style="font-size:11.5px;color:var(--muted)">${esc(firstLine)}</div></div>
+          <span>${i === p.sourceIdx && p.selectedSource ? "✓" : ""}</span>
+        </button>`;
+      }).join("") : `<div style="color:var(--muted);font-size:13px">No online sources loaded yet.</div>`}
+    </div>`,
     actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
     onMount(root) {
-      root.querySelectorAll("[data-idx]").forEach((b) => b.addEventListener("click", () => {
-        const i = parseInt(b.dataset.idx, 10);
-        closeModal();
-        openSourceAtIndex(i);
-      }));
+      root.querySelector("#src-off")?.addEventListener("click", () => { closeModal(); if (p.offlinePath) { p.selectedSource = null; loadIntoMpv(p.offlinePath); } });
+      root.querySelectorAll("[data-idx]").forEach((b) => b.addEventListener("click", () => { closeModal(); openSourceAtIndex(parseInt(b.dataset.idx, 10), true); }));
     },
   });
 }
@@ -1356,31 +2818,69 @@ function openAudioModal() {
       </button>`).join("") : `<div style="color:var(--muted);font-size:13px">Audio tracks appear once playback starts.</div>`}</div>`,
     actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
     onMount(root) {
-      root.querySelectorAll("[data-aid]").forEach((b) => b.addEventListener("click", () => {
-        invoke("mpv_set_audio_track", { id: parseInt(b.dataset.aid, 10) }).catch(() => {});
-        closeModal();
-      }));
+      root.querySelectorAll("[data-aid]").forEach((b) => b.addEventListener("click", () => { invoke("mpv_set_audio_track", { id: parseInt(b.dataset.aid, 10) }).catch(() => {}); closeModal(); }));
     },
   });
 }
 
 function openSubsModal() {
-  const embedded = state.player.mpv.subTracks || [];
+  const p = state.player;
+  const embedded = p.mpv.subTracks || [];
+  const ext = p.extSubs || [];
   openModal({
-    title: "Subtitles (Native libmpv ASS / SRT)",
-    html: `<div class="modal-list">
-      <button class="modal-option ${embedded.every((t) => !t.selected) ? "selected" : ""}" data-sid="0"><span>Off</span><span>${embedded.every((t) => !t.selected) ? "✓" : ""}</span></button>
-      ${embedded.map((t) => `<button class="modal-option ${t.selected ? "selected" : ""}" data-sid="${t.id}">
-        <span>${esc([t.title, t.lang?.toUpperCase(), t.external ? "External" : "Embedded"].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
-        <span>${t.selected ? "✓" : ""}</span>
-      </button>`).join("")}
-    </div>`,
+    title: "Subtitles & Appearance (libmpv ASS / SRT)",
+    html: `
+      <div class="setting-row" style="margin-bottom:10px">
+        <span style="font-size:12.5px;font-weight:700">Size</span>
+        <div class="seg-group">${SUB_SIZES.map((sz) => `<button class="seg-btn ${Math.abs((state.settings.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-pssz="${sz.scale}">${sz.label}</button>`).join("")}</div>
+      </div>
+      <div class="setting-row" style="margin-bottom:12px">
+        <span style="font-size:12.5px;font-weight:700">Black Fill Behind Subtitles</span>
+        <input id="p-subbg" type="checkbox" ${state.settings.subBlackFill ? "checked" : ""} />
+      </div>
+      <div class="modal-list">
+        <button class="modal-option ${embedded.every((t) => !t.selected) && !p.activeExtSubUrl ? "selected" : ""}" data-sid="0"><span>Off</span><span>${embedded.every((t) => !t.selected) && !p.activeExtSubUrl ? "✓" : ""}</span></button>
+        ${embedded.map((t) => `<button class="modal-option ${t.selected ? "selected" : ""}" data-sid="${t.id}">
+          <span>${esc([t.title, t.lang?.toUpperCase(), t.external ? "External" : "Embedded"].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
+          <span>${t.selected ? "✓" : ""}</span>
+        </button>`).join("")}
+        ${ext.length ? `<div style="font-size:11.5px;color:var(--accent);font-weight:800;margin-top:8px">OpenSubtitles Online</div>` : ""}
+        ${ext.slice(0, 12).map((s, i) => `<button class="modal-option ${p.activeExtSubUrl === s.url ? "selected" : ""}" data-ext="${i}"><span>${esc((s.lang || "EN").toUpperCase())} (Cloud #${i + 1})</span><span>${p.activeExtSubUrl === s.url ? "✓" : "+"}</span></button>`).join("")}
+      </div>
+    `,
     actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
     onMount(root) {
-      root.querySelectorAll("[data-sid]").forEach((b) => b.addEventListener("click", () => {
-        invoke("mpv_set_sub_track", { id: parseInt(b.dataset.sid, 10) }).catch(() => {});
-        closeModal();
+      root.querySelectorAll("[data-pssz]").forEach((b) => b.addEventListener("click", () => {
+        state.settings.subScale = parseFloat(b.dataset.pssz); saveStore("settings", state.settings);
+        invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
+        openSubsModal();
       }));
+      root.querySelector("#p-subbg").addEventListener("change", (e) => {
+        state.settings.subBlackFill = e.target.checked; saveStore("settings", state.settings);
+        invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
+      });
+      root.querySelectorAll("[data-sid]").forEach((b) => b.addEventListener("click", () => { p.activeExtSubUrl = null; invoke("mpv_set_sub_track", { id: parseInt(b.dataset.sid, 10) }).catch(() => {}); closeModal(); }));
+      root.querySelectorAll("[data-ext]").forEach((b) => b.addEventListener("click", () => { const s = ext[parseInt(b.dataset.ext, 10)]; if (s?.url) { p.activeExtSubUrl = s.url; invoke("mpv_add_external_sub", { url: s.url }).catch(() => {}); } closeModal(); }));
+    },
+  });
+}
+
+function openPlaybackOptionsModal() {
+  const s = state.settings;
+  openModal({
+    title: "Playback Options",
+    html: `
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="setting-row"><span class="setting-label">Autoplay Next Episode</span><input id="po-auto" type="checkbox" ${s.autoplay ? "checked" : ""} /></div>
+        <div class="setting-row"><span class="setting-label">Auto-Skip Openings (AniSkip)</span><input id="po-skip" type="checkbox" ${s.autoSkipOp ? "checked" : ""} /></div>
+        <div class="setting-row"><span class="setting-label">Persistent Fullscreen Progress Bar</span><input id="po-prog" type="checkbox" ${s.persistentProgress ? "checked" : ""} /></div>
+      </div>
+    `,
+    actions: [{ label: "Done", cls: "btn-primary", onClick: closeModal }],
+    onMount(root) {
+      root.querySelector("#po-auto").addEventListener("change", (e) => { s.autoplay = e.target.checked; saveStore("settings", s); });
+      root.querySelector("#po-skip").addEventListener("change", (e) => { s.autoSkipOp = e.target.checked; saveStore("settings", s); });
+      root.querySelector("#po-prog").addEventListener("change", (e) => { s.persistentProgress = e.target.checked; saveStore("settings", s); });
     },
   });
 }
@@ -1396,9 +2896,13 @@ function renderCurrentView() {
   if (state.tab === "home") renderHome(container);
   else if (state.tab === "list") renderMyLists(container);
   else if (state.tab === "downloads") renderDownloads(container);
-  else if (state.tab === "social") renderSocial(container);
+  else if (state.tab === "social") renderSocial(container, false);
   else if (state.tab === "search") renderSearch(container);
   else if (state.tab === "settings") renderSettings(container);
+}
+
+function navigateBack() {
+  if (state.detailStack.length > 0) { state.detailStack.pop(); renderCurrentView(); }
 }
 
 async function init() {
@@ -1407,13 +2911,21 @@ async function init() {
     invoke("get_app_version").catch(() => "1.0.0"),
   ]);
   state.appVersion = version;
-  if (savedStore.anilist) state.anilist = savedStore.anilist;
   if (savedStore.localSaved) state.localSaved = savedStore.localSaved;
   if (savedStore.progress) state.progress = savedStore.progress;
+  if (savedStore.vaultMeta) state.vaultMeta = savedStore.vaultMeta;
+  if (savedStore.sourceMemory) state.sourceMemory = savedStore.sourceMemory;
   if (savedStore.settings) state.settings = { ...state.settings, ...savedStore.settings };
+  if (Array.isArray(savedStore.anilistAccounts)) state.anilistAccounts = savedStore.anilistAccounts;
+  else if (savedStore.anilist?.token && savedStore.anilist?.user) {
+    state.anilistAccounts = [{ id: savedStore.anilist.user.id, token: savedStore.anilist.token, user: savedStore.anilist.user }];
+    state.activeAniListId = savedStore.anilist.user.id;
+  }
+  if (savedStore.activeAniListId !== undefined) state.activeAniListId = savedStore.activeAniListId;
 
   await refreshDownloads();
   setInterval(refreshDownloads, 4000);
+  if (activeToken()) ensureUserListsLoaded();
 
   $("btn-rail-toggle").addEventListener("click", () => {
     state.settings.railExpanded = !state.settings.railExpanded;
@@ -1430,9 +2942,24 @@ async function init() {
     });
   });
 
-  $("btn-back").addEventListener("click", () => { if (state.detailStack.length) { state.detailStack.pop(); renderCurrentView(); } });
+  $("btn-back").addEventListener("click", navigateBack);
   $("brand-lockup").addEventListener("click", () => { state.tab = "home"; state.detailStack = []; renderCurrentView(); });
-  $("btn-account-chip").addEventListener("click", () => { state.tab = "settings"; state.detailStack = []; renderCurrentView(); });
+  $("btn-refresh-view").addEventListener("click", () => {
+    if (state.tab === "home" && state.detailStack.length === 0) {
+      state.homeCache.delete(state.homeFilter);
+      renderHome($("view-container"), true);
+      toast("Refreshed catalog");
+    } else if (state.tab === "list") {
+      state.userLists = null;
+      renderMyLists($("view-container"));
+    } else {
+      renderCurrentView();
+    }
+  });
+  $("btn-account-chip").addEventListener("click", (e) => { e.stopPropagation(); toggleAccountDropdown(); });
+  document.addEventListener("click", (e) => {
+    if (!$("account-dropdown").classList.contains("hidden") && !e.target.closest(".account-menu-wrap")) toggleAccountDropdown(false);
+  });
 
   let searchTimer = null;
   const searchInput = $("global-search-input");
@@ -1446,16 +2973,9 @@ async function init() {
       state.detailStack = [];
       if (state.player.active && !state.player.minimized) minimizePlayer(true);
     }
-    searchTimer = setTimeout(async () => {
-      if (!state.searchQuery.trim()) { state.searchResults = []; renderCurrentView(); return; }
-      state.searching = true;
-      renderCurrentView();
-      state.searchResults = await searchAniList(state.searchQuery, state.anilist.token).catch(() => []);
-      state.searching = false;
-      renderCurrentView();
-    }, 380);
+    searchTimer = setTimeout(runLiveSearch, 420);
   });
-  clearBtn.addEventListener("click", () => { searchInput.value = ""; state.searchQuery = ""; state.searchResults = []; clearBtn.classList.add("hidden"); renderCurrentView(); });
+  clearBtn.addEventListener("click", () => { searchInput.value = ""; state.searchQuery = ""; state.searchResults = []; state.searchUsers = []; state.searchError = null; clearBtn.classList.add("hidden"); renderCurrentView(); });
 
   // Player Controls
   $("btn-player-minimize").addEventListener("click", () => minimizePlayer(true));
@@ -1476,13 +2996,18 @@ async function init() {
   $("btn-player-sources").addEventListener("click", openSourcesModal);
   $("btn-player-audio").addEventListener("click", openAudioModal);
   $("btn-player-subs").addEventListener("click", openSubsModal);
+  $("btn-player-opts").addEventListener("click", openPlaybackOptionsModal);
   const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
-  $("btn-player-speed").addEventListener("click", () => {
+  const stepSpeed = (delta) => {
     const cur = state.player.mpv.speed || 1.0;
-    const next = speeds[(speeds.findIndex((s) => Math.abs(s - cur) < 0.05) + 1) % speeds.length];
+    const idx = Math.max(0, speeds.findIndex((s) => Math.abs(s - cur) < 0.05));
+    const next = speeds[(idx + delta + speeds.length) % speeds.length];
+    state.settings.defaultSpeed = next;
+    saveStore("settings", state.settings);
     $("btn-player-speed").textContent = `${next}×`;
     invoke("mpv_set_speed", { speed: next }).catch(() => {});
-  });
+  };
+  $("btn-player-speed").addEventListener("click", () => stepSpeed(1));
   const fits = ["fit", "crop", "stretch"];
   $("btn-player-fit").addEventListener("click", () => {
     const next = fits[(fits.indexOf(state.settings.videoFit) + 1) % fits.length];
@@ -1495,14 +3020,29 @@ async function init() {
   $("btn-player-fullscreen").addEventListener("click", () => toggleFullscreen());
   $("btn-video-retry").addEventListener("click", () => openSourceAtIndex(state.player.sourceIdx));
   $("btn-video-pick-source").addEventListener("click", openSourcesModal);
+  $("time-duration").addEventListener("click", () => {
+    state.player.showRemaining = !state.player.showRemaining;
+    const s = state.player.mpv;
+    $("time-duration").textContent = state.player.showRemaining && s.duration > 0 ? `-${fmtTime(Math.max(0, s.duration - s.position))}` : fmtTime(s.duration);
+  });
 
   const track = $("seekbar-track");
+  const preview = $("seekbar-preview");
   const seekFromEvent = (e) => {
     if (!state.player.mpv.duration) return;
     const r = track.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     invoke("mpv_seek", { seconds: frac * state.player.mpv.duration }).catch(() => {});
   };
+  track.addEventListener("mousemove", (e) => {
+    if (!state.player.mpv.duration) return;
+    const r = track.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    preview.textContent = fmtTime(frac * state.player.mpv.duration);
+    preview.style.left = `${frac * 100}%`;
+    preview.classList.remove("hidden");
+  });
+  track.addEventListener("mouseleave", () => preview.classList.add("hidden"));
   track.addEventListener("mousedown", (e) => {
     seekFromEvent(e);
     const onMove = (ev) => seekFromEvent(ev);
@@ -1510,13 +3050,14 @@ async function init() {
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   });
+  $("watch-overlay").addEventListener("mousemove", () => { if (state.player.fullscreen) pulseFullscreenDeck(); });
 
   $("mini-expand-area").addEventListener("click", () => minimizePlayer(false));
   $("mini-play-btn").addEventListener("click", () => invoke("mpv_toggle_pause").catch(() => {}));
   $("mini-close-btn").addEventListener("click", closePlayer);
 
   await listen("mpv:state", (ev) => handleMpvStateUpdate(ev.payload));
-  await listen("mpv:video-click", () => { if (state.player.minimized) minimizePlayer(false); else invoke("mpv_toggle_pause").catch(() => {}); });
+  await listen("mpv:video-click", () => { if (state.player.minimized) minimizePlayer(false); else { invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); } });
   await listen("mpv:video-dblclick", () => { if (!state.player.minimized) toggleFullscreen(); });
   await listen("mpv:video-wheel", (ev) => {
     const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + Number(ev.payload || 0)));
@@ -1533,22 +3074,31 @@ async function init() {
     const inInput = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); searchInput.focus(); searchInput.select(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); $("btn-rail-toggle").click(); return; }
+    if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); navigateBack(); return; }
     if (inInput) return;
     if (e.key === "Escape") {
+      if (!$("lightbox-root").classList.contains("hidden")) { $("lightbox-root").click(); return; }
       if (!$("modal-root").classList.contains("hidden")) closeModal();
       else if (state.player.active && state.player.fullscreen) toggleFullscreen(false);
       else if (state.player.active && !state.player.minimized) minimizePlayer(true);
-      else if (state.detailStack.length) { state.detailStack.pop(); renderCurrentView(); }
+      else navigateBack();
       return;
     }
     if (!state.player.active || state.player.minimized) return;
-    if (e.key === " " || e.key.toLowerCase() === "k") { e.preventDefault(); invoke("mpv_toggle_pause").catch(() => {}); }
-    else if (e.key === "ArrowLeft" || e.key.toLowerCase() === "j") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}); }
-    else if (e.key === "ArrowRight" || e.key.toLowerCase() === "l") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: 10 }).catch(() => {}); }
+    const k = e.key.toLowerCase();
+    if (e.key === " " || k === "k") { e.preventDefault(); invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); }
+    else if (e.key === "ArrowLeft" || k === "j") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}); }
+    else if (e.key === "ArrowRight" || k === "l") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: 10 }).catch(() => {}); }
     else if (e.key === "ArrowUp") { e.preventDefault(); const v = Math.min(150, (state.player.mpv.volume || 100) + 5); $("volume-slider").value = String(Math.round(v)); invoke("mpv_set_volume", { volume: v }).catch(() => {}); }
     else if (e.key === "ArrowDown") { e.preventDefault(); const v = Math.max(0, (state.player.mpv.volume || 100) - 5); $("volume-slider").value = String(Math.round(v)); invoke("mpv_set_volume", { volume: v }).catch(() => {}); }
-    else if (e.key.toLowerCase() === "m") { invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}); }
-    else if (e.key.toLowerCase() === "f") { toggleFullscreen(); }
+    else if (k === "m") { invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}); }
+    else if (k === "f") { toggleFullscreen(); }
+    else if (e.shiftKey && k === "n") { const n = getAdjacentEpisode(1); if (n) startAnimePlayback(state.player.anime, n.number, state.player.mapping); }
+    else if (e.shiftKey && k === "p") { const pr = getAdjacentEpisode(-1); if (pr) startAnimePlayback(state.player.anime, pr.number, state.player.mapping); }
+    else if (k === "s") { const seg = state.player.segments.find((x) => state.player.mpv.position >= x.start && state.player.mpv.position < x.end); if (seg) invoke("mpv_seek", { seconds: seg.end }).catch(() => {}); }
+    else if (k === "c") { openSubsModal(); }
+    else if (e.key === "]") { stepSpeed(1); }
+    else if (e.key === "[") { stepSpeed(-1); }
   });
 
   renderCurrentView();
