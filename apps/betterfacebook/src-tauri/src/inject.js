@@ -1149,18 +1149,6 @@
     );
   }
 
-  function isSinglePostOrPhotoPage(auth) {
-    if (auth ?? isAuthScreen()) return false;
-    const p = location.pathname;
-    return (
-      p.startsWith('/photo') ||
-      p.includes('/photos/') ||
-      p.includes('/posts/') ||
-      p.startsWith('/permalink.php') ||
-      p.includes('/videos/')
-    );
-  }
-
   function currentRouteKey(auth = isAuthScreen()) {
     if (auth) return 'auth';
     const p = location.pathname;
@@ -1735,7 +1723,7 @@
         }
       }
 
-      /* Notifications & Wide Single-Post / Photo Pages (Flatten Nested Scroll) */
+      /* Notifications Page (Widen Card & Flatten Nested Scroll) */
       html[data-bf-notifs="1"] [data-bf-notif-card="1"] {
         width: 100% !important;
         max-width: min(880px, calc(100% - 32px)) !important;
@@ -1750,66 +1738,6 @@
         max-height: none !important;
         overflow-y: visible !important;
         overflow-x: clip !important;
-      }
-      html[data-bf-shell="1"]:not([data-bf-modal="1"]) [data-bf-wide-anc="1"] {
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
-        height: auto !important;
-        max-height: none !important;
-        overflow-x: clip !important;
-        overflow-y: visible !important;
-      }
-      html[data-bf-shell="1"] [data-bf-wide-split="1"] {
-        display: grid !important;
-        grid-template-columns: minmax(0, 1.35fr) minmax(340px, 440px) !important;
-        gap: 20px !important;
-        align-items: start !important;
-        width: 100% !important;
-        max-width: min(1400px, calc(100% - 32px)) !important;
-        margin: 16px auto !important;
-        box-sizing: border-box !important;
-      }
-      html[data-bf-shell="1"] [data-bf-wide-media="1"] {
-        grid-column: 1 !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
-        position: sticky !important;
-        top: 16px !important;
-      }
-      html[data-bf-shell="1"] [data-bf-wide-comments="1"] {
-        grid-column: 2 !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
-        height: auto !important;
-        max-height: none !important;
-        overflow-y: visible !important;
-      }
-      html[data-bf-shell="1"] [data-bf-wide-side="1"] {
-        grid-column: 1 / -1 !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
-      }
-      html[data-bf-shell="1"] [data-bf-wide-hero-wrap="1"] {
-        width: 100% !important;
-        max-width: 100% !important;
-        height: auto !important;
-      }
-      html[data-bf-shell="1"] img[data-bf-wide-hero-img="1"] {
-        max-width: 100% !important;
-        max-height: calc(100vh - 36px) !important;
-        width: auto !important;
-        height: auto !important;
-        object-fit: contain !important;
-        margin-inline: auto !important;
-        display: block !important;
-      }
-      html[data-bf-shell="1"] video[data-bf-wide-hero-img="1"] {
-        max-width: 100% !important;
-        max-height: calc(100vh - 36px) !important;
       }
 
       /* Keep the account control independent of Facebook's sign-in layout. */
@@ -2649,7 +2577,6 @@
     const scanRoot = document.querySelector('[id^="mount_"]') || document.body || main;
     for (const el of scanRoot.querySelectorAll('div, aside, section')) {
       if (
-        el.hasAttribute('data-bf-wide-media') ||
         el.closest(`${MODAL}, [role="navigation"], [data-bf-masthead="1"], [data-bf-chat-dock="1"], [data-bf-toast-notif="1"]`)
       ) {
         continue;
@@ -2950,7 +2877,7 @@
 
   window.addEventListener('resize', () => {
     scheduleMasonryLayout(false);
-    if (isMessengerPage() || isNotificationsPage() || isSinglePostOrPhotoPage()) scheduleScan();
+    if (isMessengerPage() || isNotificationsPage()) scheduleScan();
   });
 
   window.addEventListener(
@@ -4505,195 +4432,52 @@
       });
   }
 
-  function clearSplitWideTags() {
-    document
-      .querySelectorAll(
-        '[data-bf-wide-anc], [data-bf-wide-split], [data-bf-wide-media], [data-bf-wide-comments], [data-bf-wide-side], [data-bf-wide-hero-wrap], [data-bf-wide-hero-img]'
-      )
-      .forEach((el) => {
-        el.removeAttribute('data-bf-wide-anc');
-        el.removeAttribute('data-bf-wide-split');
-        el.removeAttribute('data-bf-wide-media');
-        el.removeAttribute('data-bf-wide-comments');
-        el.removeAttribute('data-bf-wide-side');
-        el.removeAttribute('data-bf-wide-hero-wrap');
-        el.removeAttribute('data-bf-wide-hero-img');
-      });
-  }
-
-  function clearWideScreenTags() {
-    clearNotifLayoutTags();
-    clearSplitWideTags();
-  }
-
   function syncWideScreenLayout(auth = isAuthScreen()) {
     const vw = window.innerWidth || 0;
     const main = document.querySelector('[role="main"]');
-    if (auth || !main || vw < 920) {
-      clearWideScreenTags();
+    if (auth || !main || vw < 920 || !isNotificationsPage(auth)) {
+      clearNotifLayoutTags();
       return;
     }
 
-    if (isNotificationsPage(auth)) {
-      clearSplitWideTags();
-      const cards = new Set();
-      const scrollers = new Set();
-      for (const h of main.querySelectorAll('h1, h2, h3, [role="heading"]')) {
-        if (normalizeNotifText(h.textContent) !== 'Notifications') continue;
-        let cur = h.parentElement;
-        let guard = 0;
-        while (cur && cur !== main && guard++ < 10) {
-          const r = cur.getBoundingClientRect();
-          if (r.width >= 420 && r.width <= 960) {
-            cards.add(cur);
-          }
-          cur = cur.parentElement;
+    const cards = new Set();
+    const scrollers = new Set();
+    for (const h of main.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+      if (normalizeNotifText(h.textContent) !== 'Notifications') continue;
+      let cur = h.parentElement;
+      let guard = 0;
+      while (cur && cur !== main && guard++ < 10) {
+        const r = cur.getBoundingClientRect();
+        if (r.width >= 420 && r.width <= 960) {
+          cards.add(cur);
         }
-        break;
+        cur = cur.parentElement;
       }
-      for (const el of main.querySelectorAll('div')) {
-        if (el.matches(`${MODAL}, [role="menu"], [role="listbox"], [role="tablist"]`) || el.closest(`${MODAL}, [role="menu"], [role="listbox"]`)) {
-          continue;
+      break;
+    }
+    for (const el of main.querySelectorAll('div')) {
+      if (el.matches(`${MODAL}, [role="menu"], [role="listbox"], [role="tablist"]`) || el.closest(`${MODAL}, [role="menu"], [role="listbox"]`)) {
+        continue;
+      }
+      try {
+        const cs = getComputedStyle(el);
+        if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') {
+          scrollers.add(el);
         }
-        try {
-          const cs = getComputedStyle(el);
-          if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') {
-            scrollers.add(el);
-          }
-        } catch {}
-      }
-      document.querySelectorAll('[data-bf-notif-card]').forEach((el) => {
-        if (!cards.has(el)) el.removeAttribute('data-bf-notif-card');
-      });
-      document.querySelectorAll('[data-bf-notif-scroll]').forEach((el) => {
-        if (!scrollers.has(el)) el.removeAttribute('data-bf-notif-scroll');
-      });
-      for (const el of cards) {
-        if (!el.hasAttribute('data-bf-notif-card')) el.setAttribute('data-bf-notif-card', '1');
-      }
-      for (const el of scrollers) {
-        if (!el.hasAttribute('data-bf-notif-scroll')) el.setAttribute('data-bf-notif-scroll', '1');
-      }
-      return;
+      } catch {}
     }
-
-    clearNotifLayoutTags();
-
-    if (!isSinglePostOrPhotoPage(auth)) {
-      clearSplitWideTags();
-      return;
-    }
-
-    // If Facebook already opened a wide theater dialog, don't alter [role="main"] behind it.
-    for (const dlg of document.querySelectorAll(MODAL)) {
-      const dr = dlg.getBoundingClientRect();
-      if (dr.width >= 860 && dr.height >= 400 && dlg.querySelector('img, video')) {
-        clearSplitWideTags();
-        return;
-      }
-    }
-
-    let mediaEl = null;
-    let bestArea = 0;
-    for (const candidate of main.querySelectorAll('img[src], video')) {
-      if (candidate.closest('[data-ad-rendering-role="profile_name"], form, [role="dialog"], [role="navigation"]')) continue;
-      const r = candidate.getBoundingClientRect();
-      if (r.width < 220 || r.height < 160) continue;
-      const area = r.width * r.height;
-      if (area > bestArea) {
-        bestArea = area;
-        mediaEl = candidate;
-      }
-    }
-
-    const commentsEl =
-      main.querySelector('[aria-label*="Write a comment" i], [aria-label*="Leave a comment" i], [aria-label*="Reply" i]') ||
-      main.querySelector('[contenteditable="true"][role="textbox"], form:not([role="search"])') ||
-      null;
-
-    if (!mediaEl || !commentsEl) {
-      clearSplitWideTags();
-      return;
-    }
-
-    const lca = lowestCommonAncestor([mediaEl, commentsEl], main);
-    if (!lca || lca === main) {
-      clearSplitWideTags();
-      return;
-    }
-
-    let mediaBranch = null;
-    let commentsBranch = null;
-    for (const ch of lca.children) {
-      if (ch.contains(mediaEl)) mediaBranch = ch;
-      if (ch.contains(commentsEl)) commentsBranch = ch;
-    }
-    if (!mediaBranch || !commentsBranch || mediaBranch === commentsBranch) {
-      clearSplitWideTags();
-      return;
-    }
-
-    const mr = mediaBranch.getBoundingClientRect();
-    const cr = commentsBranch.getBoundingClientRect();
-    // Already side-by-side naturally
-    if (!lca.hasAttribute('data-bf-wide-split') && Math.abs(mr.top - cr.top) < 80 && mr.right <= cr.left + 24) {
-      clearSplitWideTags();
-      return;
-    }
-
-    const ancs = new Set();
-    for (let anc = lca; anc && anc !== document.body; anc = anc.parentElement) {
-      ancs.add(anc);
-      if (anc === main) break;
-    }
-    const sides = new Set();
-    for (const ch of lca.children) {
-      if (ch !== mediaBranch && ch !== commentsBranch) sides.add(ch);
-    }
-    const heroWraps = new Set();
-    if (mediaEl.tagName === 'IMG') {
-      for (let w = mediaEl.parentElement; w && w !== mediaBranch; w = w.parentElement) {
-        if (!w.querySelector('[data-ad-rendering-role="profile_name"]')) {
-          heroWraps.add(w);
-        }
-      }
-    }
-
-    document.querySelectorAll('[data-bf-wide-anc]').forEach((el) => {
-      if (!ancs.has(el)) el.removeAttribute('data-bf-wide-anc');
+    document.querySelectorAll('[data-bf-notif-card]').forEach((el) => {
+      if (!cards.has(el)) el.removeAttribute('data-bf-notif-card');
     });
-    document.querySelectorAll('[data-bf-wide-split]').forEach((el) => {
-      if (el !== lca) el.removeAttribute('data-bf-wide-split');
+    document.querySelectorAll('[data-bf-notif-scroll]').forEach((el) => {
+      if (!scrollers.has(el)) el.removeAttribute('data-bf-notif-scroll');
     });
-    document.querySelectorAll('[data-bf-wide-media]').forEach((el) => {
-      if (el !== mediaBranch) el.removeAttribute('data-bf-wide-media');
-    });
-    document.querySelectorAll('[data-bf-wide-comments]').forEach((el) => {
-      if (el !== commentsBranch) el.removeAttribute('data-bf-wide-comments');
-    });
-    document.querySelectorAll('[data-bf-wide-side]').forEach((el) => {
-      if (!sides.has(el)) el.removeAttribute('data-bf-wide-side');
-    });
-    document.querySelectorAll('[data-bf-wide-hero-wrap]').forEach((el) => {
-      if (!heroWraps.has(el)) el.removeAttribute('data-bf-wide-hero-wrap');
-    });
-    document.querySelectorAll('[data-bf-wide-hero-img]').forEach((el) => {
-      if (el !== mediaEl) el.removeAttribute('data-bf-wide-hero-img');
-    });
-
-    for (const el of ancs) {
-      if (!el.hasAttribute('data-bf-wide-anc')) el.setAttribute('data-bf-wide-anc', '1');
+    for (const el of cards) {
+      if (!el.hasAttribute('data-bf-notif-card')) el.setAttribute('data-bf-notif-card', '1');
     }
-    if (!lca.hasAttribute('data-bf-wide-split')) lca.setAttribute('data-bf-wide-split', '1');
-    if (!mediaBranch.hasAttribute('data-bf-wide-media')) mediaBranch.setAttribute('data-bf-wide-media', '1');
-    if (!commentsBranch.hasAttribute('data-bf-wide-comments')) commentsBranch.setAttribute('data-bf-wide-comments', '1');
-    for (const el of sides) {
-      if (!el.hasAttribute('data-bf-wide-side')) el.setAttribute('data-bf-wide-side', '1');
+    for (const el of scrollers) {
+      if (!el.hasAttribute('data-bf-notif-scroll')) el.setAttribute('data-bf-notif-scroll', '1');
     }
-    for (const el of heroWraps) {
-      if (!el.hasAttribute('data-bf-wide-hero-wrap')) el.setAttribute('data-bf-wide-hero-wrap', '1');
-    }
-    if (!mediaEl.hasAttribute('data-bf-wide-hero-img')) mediaEl.setAttribute('data-bf-wide-hero-img', '1');
   }
 
   let scanTimer = 0;
