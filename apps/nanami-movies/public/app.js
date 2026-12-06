@@ -6,9 +6,13 @@ import {
   findSubtitles,
   findIntroSegments,
   detectMultiEpisodeCoverage,
+  detectBestMultiEpisodeCoverage,
+  buildEpisodeCardGroups,
+  getCachedSeasonCoverages,
+  getCachedCoverageForFile,
+  resolveSeasonEpisodeGroups,
   resolveNextEpisode,
   resolvePrevEpisode,
-  partStartSec,
   streamQuality,
   streamMagnet,
   streamDedupKey,
@@ -565,8 +569,12 @@ async function renderDetail(container, entry) {
     const dlUnwatched = document.createElement("button");
     dlUnwatched.className = "btn-ghost btn-sm";
     dlUnwatched.textContent = "⬇ Download Unwatched (5)";
+    let currentGroups = buildEpisodeCardGroups(seasonEps, getCachedSeasonCoverages(title.imdbId, activeSeason) || new Map());
     dlUnwatched.addEventListener("click", async () => {
-      const unwatched = seasonEps.filter((e) => e.available && !state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed).slice(0, 5);
+      const unwatched = currentGroups
+        .filter((g) => g.episodes.some((e) => e.available) && !g.episodes.every((e) => state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed))
+        .slice(0, 5)
+        .map((g) => g.playEpisode);
       if (!unwatched.length) { toast("No unwatched episodes left in this season!"); return; }
       toast(`Queueing ${unwatched.length} episode(s)…`);
       for (const ep of unwatched) await queueEpisodeDownload(title, ep, true);
@@ -577,47 +585,87 @@ async function renderDetail(container, entry) {
 
     const grid = document.createElement("div");
     grid.className = "episode-grid";
-    for (const ep of seasonEps) {
-      const pk = progressKey(title.refKey, ep.season, ep.episode);
-      const prog = state.progress[pk];
-      const watched = !!prog?.completed;
-      const dlKey = `${title.imdbId}_s${ep.season}_e${ep.episode}`;
-      const dl = state.downloads.find((d) =>
-        d.key === dlKey || (d.seriesId === title.imdbId && d.season === ep.season && d.state === "COMPLETE" && (d.coveredEpisodes || []).includes(ep.episode))
-      );
-      const card = document.createElement("div");
-      card.className = `episode-card ${watched ? "watched" : ""}`;
-      card.innerHTML = `
-        <div class="ep-thumb-col">
+    const renderEpisodeCards = (groups) => {
+      currentGroups = groups;
+      grid.innerHTML = "";
+      for (const group of groups) {
+        const anchor = group.playEpisode;
+        const eps = group.episodes;
+        const isCombined = eps.length >= 2;
+        const allWatched = eps.every((e) => !!state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed);
+        const dlKey = `${title.imdbId}_s${anchor.season}_e${anchor.episode}`;
+        const epNums = new Set(eps.map((e) => e.episode));
+        const dl = state.downloads.find((d) =>
+          d.key === dlKey || (d.seriesId === title.imdbId && d.season === anchor.season && (
+            epNums.has(d.episode) || (d.coveredEpisodes || []).some((n) => epNums.has(n))
+          ))
+        );
+        const card = document.createElement("div");
+        card.className = `episode-card ${isCombined ? "combined" : ""} ${allWatched ? "watched" : ""}`;
+        const dlLabel = dl?.state === "COMPLETE"
+          ? "✓ Saved"
+          : dl?.state === "DOWNLOADING"
+            ? (dl.message || "Downloading…")
+            : "⬇ Download";
+        const watchLabel = isCombined
+          ? (allWatched ? "Unwatch Both" : "Mark Both Watched")
+          : (allWatched ? "Unwatch" : "Mark Watched");
+
+        const thumbsHtml = eps.map((ep, idx) => `
           <div class="ep-thumb">
             <img src="${esc(ep.thumbnail || title.backdrop || title.poster || "")}" loading="lazy" alt="" />
+            ${idx === 0 && isCombined ? `<span class="ep-combo-pill">${eps.length}-in-1</span>` : ""}
             <span class="ep-num-tag">E${ep.episode}</span>
-            ${watched ? `<div class="poster-badge-check" style="width:20px;height:20px;font-size:11px;top:4px;right:4px">✓</div>` : ""}
+            ${idx === 0 && allWatched ? `<div class="poster-badge-check" style="width:20px;height:20px;font-size:11px;top:4px;right:4px">✓</div>` : ""}
           </div>
-        </div>
-        <div class="ep-info-col">
-          <div class="ep-title">${ep.episode}. ${esc(ep.title)}</div>
-          <div class="ep-desc">${esc(ep.overview || "Tap to stream this episode.")}</div>
-          <div class="ep-actions-row">
-            <button class="btn-ghost btn-sm ep-dl-btn">${dl?.state === "COMPLETE" ? "✓ Saved" : dl?.state === "DOWNLOADING" ? (dl.message || "Downloading…") : "⬇ Save"}</button>
-            <button class="btn-ghost btn-sm ep-watch-btn">${watched ? "Unwatch" : "Mark Watched"}</button>
+        `).join("");
+
+        const textsHtml = isCombined
+          ? `<div class="ep-combo-header">${esc(group.coverage?.cardEpisodesBadge || `${eps.length}-in-1 · ${eps.map((e) => `E${e.episode}`).join(" + ")}`)}</div>` +
+            eps.map((ep, idx) => `
+              ${idx > 0 ? `<div class="ep-combo-divider"></div>` : ""}
+              <div class="ep-title">${ep.episode}. ${esc(ep.title)}</div>
+              <div class="ep-desc">${esc(ep.overview || "Click to stream.")}</div>
+            `).join("")
+          : `<div class="ep-title">${anchor.episode}. ${esc(anchor.title)}</div>
+             <div class="ep-desc">${esc(anchor.overview || "Click to stream this episode.")}</div>`;
+
+        card.innerHTML = `
+          <div class="ep-thumb-col">
+            ${thumbsHtml}
+            <button class="btn-ghost btn-sm ep-dl-btn" style="width:100%">${esc(dlLabel)}</button>
           </div>
-        </div>
-      `;
-      card.addEventListener("click", () => startPlayback(title, ep));
-      card.querySelector(".ep-dl-btn").addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (dl?.state === "COMPLETE") { startPlayback(title, ep); return; }
-        queueEpisodeDownload(title, ep);
-      });
-      card.querySelector(".ep-watch-btn").addEventListener("click", async (e) => {
-        e.stopPropagation();
-        await toggleEpisodeWatched(title, ep, !watched);
-        renderDetail(container, entry);
-      });
-      grid.appendChild(card);
-    }
+          <div class="ep-info-col">
+            ${textsHtml}
+            <div class="ep-actions-row">
+              <button class="btn-ghost btn-sm ep-watch-btn">${esc(watchLabel)}</button>
+            </div>
+          </div>
+        `;
+        card.addEventListener("click", () => startPlayback(title, anchor));
+        card.querySelector(".ep-dl-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (dl?.state === "COMPLETE") { startPlayback(title, anchor); return; }
+          queueEpisodeDownload(title, anchor);
+        });
+        card.querySelector(".ep-watch-btn").addEventListener("click", async (e) => {
+          e.stopPropagation();
+          for (const ep of eps) {
+            await toggleEpisodeWatched(title, ep, !allWatched);
+          }
+          renderEpisodeCards(currentGroups);
+        });
+        grid.appendChild(card);
+      }
+    };
+    renderEpisodeCards(currentGroups);
     body.appendChild(grid);
+
+    resolveSeasonEpisodeGroups(title, activeSeason, seasonEps, state.settings.preferredQuality, state.downloads, (updated) => {
+      if (state.detailStack[state.detailStack.length - 1] !== entry) return;
+      if ((entry.chosenSeason ?? activeSeason) !== activeSeason) return;
+      renderEpisodeCards(updated);
+    });
   }
 }
 
@@ -1005,7 +1053,7 @@ async function queueEpisodeDownload(title, ep, silent = false) {
     if (!sources.length) { if (!silent) toast("No downloadable sources found."); return; }
     const best = sources[0];
     const seasonEps = ep ? (title.episodes || []).filter((e) => e.season === ep.season) : [];
-    const cov = ep ? detectMultiEpisodeCoverage(best, ep, seasonEps) : null;
+    const cov = ep ? detectBestMultiEpisodeCoverage(sources, ep, seasonEps) : null;
     const key = ep ? `${title.imdbId}_s${ep.season}_e${ep.episode}` : `${title.imdbId}_movie`;
     const item = {
       key,
@@ -1020,7 +1068,7 @@ async function queueEpisodeDownload(title, ep, silent = false) {
       message: "Starting…",
       filePath: null,
       progress: null,
-      coveredEpisodes: cov?.isMultiEpisode ? cov.fileEpisodes : [],
+      coveredEpisodes: cov?.isMultiEpisode ? cov.episodes : [],
       segmentLabel: cov?.segmentLabel || null,
       sourceKey: streamDedupKey(best),
       requestedAt: Date.now(),
@@ -1138,7 +1186,13 @@ async function openSourceAtIndex(idx) {
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
 
   const seasonEps = p.episode ? (p.title.episodes || []).filter((e) => e.season === p.episode.season) : [];
-  p.coverage = p.episode ? detectMultiEpisodeCoverage(src, p.episode, seasonEps) : null;
+  let cov = p.episode ? detectMultiEpisodeCoverage(src, p.episode, seasonEps) : null;
+  if (cov && !cov.segmentLabel && p.episode) {
+    cov = getCachedCoverageForFile(p.title.imdbId, p.episode.season, cov.fileEpisodes)
+      || detectBestMultiEpisodeCoverage(p.sources, p.episode, seasonEps)
+      || cov;
+  }
+  p.coverage = cov;
   renderWatchDrawer();
 
   const qual = streamQuality(src) || "";
@@ -1265,17 +1319,7 @@ function handleMpvStateUpdate(snap) {
   $("ic-play-pause").innerHTML = playSvg;
   $("mini-play-icon").innerHTML = playSvg;
 
-  // Live 2-in-1 Part 1 -> Part 2 updates!
-  if (p.coverage && p.coverage.isMultiEpisode && snap.duration > 0) {
-    const partIdx = p.coverage.activePartIndex(snap.position, snap.duration);
-    if (partIdx !== p.lastSavedPartIdx) {
-      p.lastSavedPartIdx = partIdx;
-      updateWatchTitlesAndParts();
-      renderWatchDrawer();
-    }
-  }
-
-  // Contextual banners: Up Next / Skip Intro / Jump to Part 2
+  // Contextual banners: Up Next / Skip Intro (zero mid-video part timing!)
   updateContextBanner();
 
   // Auto-skip intro if enabled
@@ -1323,6 +1367,9 @@ function recordPlaybackProgress(posSec, durSec) {
   const pk = progressKey(p.title.refKey, p.episode?.season, p.episode?.episode);
   const prev = state.progress[pk];
   const wasCompleted = !!prev?.completed;
+  const coveredList = p.coverage && p.coverage.isMultiEpisode && p.episode ? p.coverage.episodes : [];
+  const anchorIsCovered = !coveredList.length || (p.episode && coveredList.includes(p.episode.episode));
+
   state.progress[pk] = {
     refKey: p.title.refKey,
     kind: p.title.kind,
@@ -1331,20 +1378,19 @@ function recordPlaybackProgress(posSec, durSec) {
     episode: p.episode?.episode ?? null,
     position: posSec,
     duration: durSec,
-    completed: wasCompleted || completed,
+    completed: anchorIsCovered ? (wasCompleted || completed) : wasCompleted,
     updatedAt: now,
     title: p.title.title,
     poster: p.title.poster,
   };
 
-  if (completed && !wasCompleted && state.simkl.token) {
-    simklMarkWatched(state.simkl.token, p.title.imdbId, p.title.kind === "SERIES", p.episode?.season, p.episode?.episode).catch(() => {});
-  }
-
-  // Per-part 2-in-1 completion sync!
-  if (p.coverage && p.coverage.isMultiEpisode && p.episode) {
-    const doneNums = p.coverage.completedEpisodesAt(posSec, durSec, state.settings.completionPct);
-    for (const epNum of doneNums) {
+  if (!coveredList.length) {
+    if (completed && !wasCompleted && state.simkl.token) {
+      simklMarkWatched(state.simkl.token, p.title.imdbId, p.title.kind === "SERIES", p.episode?.season, p.episode?.episode).catch(() => {});
+    }
+  } else if (completed) {
+    // Mark ALL paired episodes watched ONLY after normal full completion (~90%)!
+    for (const epNum of coveredList) {
       const k2 = progressKey(p.title.refKey, p.episode.season, epNum);
       if (!state.progress[k2]?.completed) {
         state.progress[k2] = {
@@ -1363,6 +1409,7 @@ function recordPlaybackProgress(posSec, durSec) {
         if (state.simkl.token) simklMarkWatched(state.simkl.token, p.title.imdbId, true, p.episode.season, epNum).catch(() => {});
       }
     }
+    if (!anchorIsCovered) delete state.progress[pk];
   }
   saveStore("progress", state.progress);
 }
@@ -1409,31 +1456,13 @@ function updateWatchTitlesAndParts() {
 
   let sub = p.title.year || "Movie";
   if (p.coverage && p.coverage.isMultiEpisode) {
-    sub = p.mpv.duration > 0 ? p.coverage.liveNowLabel(p.mpv.position, p.mpv.duration) : p.coverage.badgeLabel;
+    sub = p.coverage.combinedTitleLabel;
   } else if (p.episode) {
     sub = `S${p.episode.season}:E${p.episode.episode} · ${p.episode.title}`;
   }
   $("watch-subtitle").textContent = sub;
   $("mini-subtitle").textContent = sub;
-
-  const partsRow = $("watch-parts-row");
-  if (p.coverage && p.coverage.isMultiEpisode && p.mpv.duration >= 600) {
-    const activeIdx = p.coverage.activePartIndex(p.mpv.position, p.mpv.duration);
-    partsRow.classList.remove("hidden");
-    partsRow.innerHTML = "";
-    p.coverage.parts.forEach((part, idx) => {
-      const start = partStartSec(p.mpv.duration, idx, p.coverage.parts.length);
-      const b = document.createElement("button");
-      b.className = `part-pill ${idx === activeIdx ? "active" : ""}`;
-      b.textContent = part.title
-        ? `Part ${part.partNumber}: ${part.title} · ${fmtTime(start)}`
-        : `Part ${part.partNumber} · E${part.episodeNumber} · ${fmtTime(start)}`;
-      b.addEventListener("click", () => invoke("mpv_seek", { seconds: start }).catch(() => {}));
-      partsRow.appendChild(b);
-    });
-  } else {
-    partsRow.classList.add("hidden");
-  }
+  $("watch-parts-row").classList.add("hidden");
 }
 
 function updateContextBanner() {
@@ -1465,31 +1494,6 @@ function updateContextBanner() {
     `;
     banner.querySelector("#ctx-skip-seg").addEventListener("click", () => invoke("mpv_seek", { seconds: activeSeg.end }).catch(() => {}));
     return;
-  }
-
-  if (p.coverage && p.coverage.isMultiEpisode && p.episode && !p.dismissedPartPrompt && p.mpv.duration >= 600) {
-    const reqIdx = p.coverage.partIndexOf(p.episode.episode) || 0;
-    const targetStart = partStartSec(p.mpv.duration, reqIdx, p.coverage.parts.length);
-    if (reqIdx > 0 && p.mpv.position + 15 < targetStart) {
-      banner.classList.remove("hidden");
-      banner.innerHTML = `
-        <div><b>${p.coverage.parts.length}-in-1 Episode (${p.coverage.rangeLabel})</b> · S${p.episode.season}:E${p.episode.episode} starts around ${fmtTime(targetStart)}</div>
-        <div style="display:flex;gap:8px">
-          <button class="btn-primary btn-sm" id="ctx-jump-part">Jump to Part ${reqIdx + 1}</button>
-          <button class="btn-ghost btn-sm" id="ctx-dismiss-part">✕</button>
-        </div>
-      `;
-      banner.querySelector("#ctx-jump-part").addEventListener("click", () => {
-        p.dismissedPartPrompt = true;
-        invoke("mpv_seek", { seconds: targetStart }).catch(() => {});
-        updateContextBanner();
-      });
-      banner.querySelector("#ctx-dismiss-part").addEventListener("click", () => {
-        p.dismissedPartPrompt = true;
-        updateContextBanner();
-      });
-      return;
-    }
   }
 
   banner.classList.add("hidden");
@@ -1527,43 +1531,58 @@ function renderWatchDrawer() {
   if (p.title.kind === "SERIES" && p.title.episodes.length) {
     const season = p.episode?.season ?? 1;
     const eps = p.title.episodes.filter((e) => e.season === season && e.available);
-    const activePartEp = p.coverage?.isMultiEpisode && p.mpv.duration > 0
-      ? p.coverage.activePart(p.mpv.position, p.mpv.duration)?.episodeNumber
-      : null;
+    const cached = getCachedSeasonCoverages(p.title.imdbId, season) || new Map();
+    const groups = buildEpisodeCardGroups(eps, cached);
 
     const heading = document.createElement("div");
     heading.style.cssText = "font-size:13px;font-weight:800;color:var(--accent);margin-top:6px";
-    heading.textContent = `Season ${season} (${eps.length} Episodes)`;
+    heading.textContent = `Season ${season} (${groups.length} Episodes)`;
     host.appendChild(heading);
 
-    for (const ep of eps) {
-      const partInFile = p.coverage?.isMultiEpisode && p.coverage.season === ep.season
-        ? p.coverage.parts.find((pt) => pt.episodeNumber === ep.episode)
-        : null;
-      const isNow = activePartEp != null && p.coverage?.season === ep.season
-        ? ep.episode === activePartEp
-        : p.episode?.id === ep.id;
-      const isCompanion = !isNow && !!partInFile;
-
+    for (const group of groups) {
+      const cardEps = group.episodes;
+      const isCombined = cardEps.length >= 2;
+      const isNow = p.episode && (
+        group.playEpisode.id === p.episode.id ||
+        (p.coverage?.isMultiEpisode && group.coverage?.fileEpisodes?.join(",") === p.coverage.fileEpisodes.join(","))
+      );
       const row = document.createElement("div");
-      row.className = `drawer-ep ${isNow ? "now" : isCompanion ? "companion" : ""}`;
-      row.innerHTML = `
-        <div class="drawer-ep-thumb">
-          <img src="${esc(ep.thumbnail || p.title.backdrop || p.title.poster || "")}" loading="lazy" alt="" />
-          ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : isCompanion ? `<span class="drawer-ep-badge part">PART ${partInFile.partNumber}</span>` : ""}
-        </div>
-        <div style="flex:1;min-width:0">
-          <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(ep.overview || "")}</div>
-        </div>
-      `;
+      row.className = `drawer-ep ${isNow ? "now" : ""}`;
+      if (isCombined) {
+        row.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0">
+            ${cardEps.map((ep, idx) => `
+              <div class="drawer-ep-thumb">
+                <img src="${esc(ep.thumbnail || p.title.backdrop || p.title.poster || "")}" loading="lazy" alt="" />
+                <span class="ep-num-tag">E${ep.episode}</span>
+                ${idx === 0 && isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
+              </div>
+            `).join("")}
+          </div>
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+            <div class="ep-combo-header">${esc(group.coverage?.cardEpisodesBadge || `${cardEps.length}-in-1`)}</div>
+            ${cardEps.map((ep, idx) => `
+              ${idx > 0 ? `<div class="ep-combo-divider"></div>` : ""}
+              <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
+              <div style="font-size:11px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(ep.overview || "")}</div>
+            `).join("")}
+          </div>
+        `;
+      } else {
+        const ep = cardEps[0];
+        row.innerHTML = `
+          <div class="drawer-ep-thumb">
+            <img src="${esc(ep.thumbnail || p.title.backdrop || p.title.poster || "")}" loading="lazy" alt="" />
+            ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
+          </div>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(ep.overview || "")}</div>
+          </div>
+        `;
+      }
       row.addEventListener("click", () => {
-        if (isNow) return;
-        if (isCompanion && partInFile && p.mpv.duration > 0) {
-          invoke("mpv_seek", { seconds: partStartSec(p.mpv.duration, partInFile.partNumber - 1, p.coverage.parts.length) }).catch(() => {});
-        } else {
-          startPlayback(p.title, ep);
-        }
+        if (!isNow) startPlayback(p.title, group.playEpisode);
       });
       host.appendChild(row);
     }

@@ -192,57 +192,53 @@ function matchSeasonEpisodeByTitle(segText, sameSeason, used) {
 function buildParts(fileEps, segmentLabel, sameSeason) {
   const byNum = new Map(sameSeason.map((e) => [e.episode, e]));
   const pieces = segmentLabel ? segmentLabel.split(SEG_SPLIT_RE).map((s) => s.trim()).filter(Boolean) : [];
+  if (pieces.length === fileEps.length) {
+    const used = new Set();
+    return pieces.map((piece, idx) => {
+      const matched = matchSeasonEpisodeByTitle(piece, sameSeason, used);
+      const epNum = matched ? matched.episode : fileEps[idx];
+      used.add(epNum);
+      return { partNumber: idx + 1, episodeNumber: epNum, title: matched?.title || piece };
+    });
+  }
   return fileEps.map((epNum, idx) => {
     const meta = byNum.get(epNum);
     const metaTitle = meta && meta.title && meta.title.toLowerCase() !== `episode ${epNum}` ? meta.title : null;
-    const title = metaTitle || (pieces.length === fileEps.length ? pieces[idx] : null);
-    return { partNumber: idx + 1, episodeNumber: epNum, title };
+    return { partNumber: idx + 1, episodeNumber: epNum, title: metaTitle };
   });
 }
 
 function wrapCoverage(season, fileEpisodes, parts, segmentLabel) {
+  const episodes = [...new Set(parts.map((p) => p.episodeNumber))];
+  const firstEpisode = Math.min(...fileEpisodes);
+  const lastEpisode = Math.max(...fileEpisodes);
+  const rangeLabel = `S${season}:E${firstEpisode}-E${lastEpisode}`;
+  const badgeLabel = `${parts.length}-in-1 · ${rangeLabel}`;
+  const cardEpisodesBadge = episodes.length >= 2
+    ? `${episodes.length}-in-1 · ${episodes.map((n) => `E${n}`).join(" + ")}`
+    : rangeLabel;
+  const named = parts
+    .map((p) => (p.title && p.title.toLowerCase() !== `episode ${p.episodeNumber}` ? p.title : null))
+    .filter(Boolean);
+  const combinedTitleLabel = named.length >= 2
+    ? `${parts.length}-in-1 · ${named.join(" & ")}`
+    : segmentLabel
+      ? `${parts.length}-in-1 · ${segmentLabel}`
+      : badgeLabel;
+
   return {
     season,
     fileEpisodes,
     parts,
     segmentLabel,
     isMultiEpisode: parts.length >= 2,
-    episodes: [...new Set(parts.map((p) => p.episodeNumber))],
-    firstEpisode: Math.min(...fileEpisodes),
-    lastEpisode: Math.max(...fileEpisodes),
-    rangeLabel: `S${season}:E${Math.min(...fileEpisodes)}-E${Math.max(...fileEpisodes)}`,
-    badgeLabel: `${parts.length}-in-1 · S${season}:E${Math.min(...fileEpisodes)}-E${Math.max(...fileEpisodes)}`,
-    partIndexOf(epNum) {
-      const i = parts.findIndex((p) => p.episodeNumber === epNum);
-      if (i >= 0) return i;
-      const j = fileEpisodes.indexOf(epNum);
-      return j >= 0 ? j : null;
-    },
-    activePartIndex(posSec, durSec) {
-      if (parts.length <= 1 || durSec <= 0) return 0;
-      return Math.max(0, Math.min(parts.length - 1, Math.floor((Math.max(0, posSec) / durSec) * parts.length)));
-    },
-    activePart(posSec, durSec) {
-      return parts[this.activePartIndex(posSec, durSec)] || parts[0];
-    },
-    liveNowLabel(posSec, durSec) {
-      const part = this.activePart(posSec, durSec);
-      if (part && part.title) return `${parts.length}-in-1 · Part ${part.partNumber}: ${part.title}`;
-      if (part) return `${parts.length}-in-1 · Part ${part.partNumber} (S${season}:E${part.episodeNumber})`;
-      return this.badgeLabel;
-    },
-    completedEpisodesAt(posSec, durSec, pct = 90) {
-      if (parts.length < 2 || durSec <= 0 || posSec <= 0) return [];
-      const ratio = Math.max(10, Math.min(100, pct)) / 100;
-      const partLen = durSec / parts.length;
-      const done = [];
-      parts.forEach((p, idx) => {
-        const perPartEnd = partLen * idx + partLen * ratio;
-        const req = idx === parts.length - 1 ? Math.min(perPartEnd, durSec * ratio) : perPartEnd;
-        if (posSec >= req) done.push(p.episodeNumber);
-      });
-      return [...new Set(done)];
-    },
+    episodes,
+    firstEpisode,
+    lastEpisode,
+    rangeLabel,
+    badgeLabel,
+    cardEpisodesBadge,
+    combinedTitleLabel,
   };
 }
 
@@ -346,9 +342,182 @@ export function resolvePrevEpisode(episodes, current, coverage) {
   return null;
 }
 
-export function partStartSec(durSec, partIndex, totalParts) {
-  if (durSec <= 0 || totalParts <= 1 || partIndex <= 0) return 0;
-  return (durSec * Math.min(partIndex, totalParts - 1)) / totalParts;
+export function detectBestMultiEpisodeCoverage(sources, episode, seasonEpisodes = []) {
+  if (!sources || !sources.length) return null;
+  const topCov = detectMultiEpisodeCoverage(sources[0], episode, seasonEpisodes);
+  if (!topCov) return null;
+  if (topCov.segmentLabel) return topCov;
+  for (const alt of sources.slice(1, 7)) {
+    const altCov = detectMultiEpisodeCoverage(alt, episode, seasonEpisodes);
+    if (altCov && altCov.segmentLabel && altCov.fileEpisodes.join(",") === topCov.fileEpisodes.join(",")) {
+      return altCov;
+    }
+  }
+  return topCov;
+}
+
+export function buildEpisodeCardGroups(seasonEpisodes, anchorCoverages = new Map()) {
+  const sorted = [...seasonEpisodes].sort((a, b) => a.episode - b.episode);
+  if (!sorted.length) return [];
+  if (!anchorCoverages || anchorCoverages.size === 0) {
+    return sorted.map((ep) => ({ id: ep.id, playEpisode: ep, episodes: [ep], coverage: null, isCombined: false }));
+  }
+  const byNum = new Map(sorted.map((e) => [e.episode, e]));
+  const used = new Set();
+  const slotted = [];
+  const seenFileKeys = new Set();
+  const ordered = [...anchorCoverages.entries()].sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+
+  for (const cov of ordered) {
+    if (!cov || !cov.isMultiEpisode) continue;
+    const fk = cov.fileEpisodes.join(",");
+    if (seenFileKeys.has(fk)) continue;
+    seenFileKeys.add(fk);
+    const anchorEp = cov.fileEpisodes.map((n) => byNum.get(n)).find(Boolean);
+    if (!anchorEp) continue;
+    const eps = cov.episodes.map((n) => byNum.get(n)).filter((e) => e && !used.has(e.episode));
+    if (eps.length >= 2) {
+      eps.forEach((e) => used.add(e.episode));
+      slotted.push({
+        slot: cov.firstEpisode,
+        group: {
+          id: eps.map((e) => e.id).join("+"),
+          playEpisode: anchorEp,
+          episodes: eps,
+          coverage: cov,
+          isCombined: true,
+        },
+      });
+    }
+  }
+  for (const ep of sorted) {
+    if (!used.has(ep.episode)) {
+      used.add(ep.episode);
+      slotted.push({
+        slot: ep.episode,
+        group: { id: ep.id, playEpisode: ep, episodes: [ep], coverage: null, isCombined: false },
+      });
+    }
+  }
+  return slotted.sort((a, b) => a.slot - b.slot).map((x) => x.group);
+}
+
+const seasonPairingCache = new Map();
+
+export function getCachedSeasonCoverages(imdbId, season) {
+  return seasonPairingCache.get(`${imdbId}:${season}`) || null;
+}
+
+export function getCachedCoverageForFile(imdbId, season, fileEpisodes) {
+  const map = seasonPairingCache.get(`${imdbId}:${season}`);
+  if (!map) return null;
+  const fk = fileEpisodes.join(",");
+  for (const cov of map.values()) {
+    if (cov.fileEpisodes.join(",") === fk) return cov;
+  }
+  return map.get(fileEpisodes[0]) || null;
+}
+
+export async function resolveSeasonEpisodeGroups(title, season, seasonEpisodes, preferredQuality, downloads, onUpdate) {
+  const sorted = seasonEpisodes.filter((e) => e.season === season).sort((a, b) => a.episode - b.episode);
+  if (sorted.length < 2 || season <= 0) {
+    const plain = buildEpisodeCardGroups(sorted, new Map());
+    onUpdate?.(plain);
+    return plain;
+  }
+  const cacheKey = `${title.imdbId}:${season}`;
+  const offline = new Map();
+  const byNum = new Map(sorted.map((e) => [e.episode, e]));
+  for (const d of (downloads || [])) {
+    if (d.seriesId === title.imdbId && d.season === season && Array.isArray(d.coveredEpisodes) && d.coveredEpisodes.length >= 2) {
+      const covered = [...new Set(d.coveredEpisodes)];
+      const parts = covered.map((num, idx) => ({
+        partNumber: idx + 1,
+        episodeNumber: num,
+        title: byNum.get(num)?.title || null,
+      }));
+      const start = d.episode || Math.min(...covered);
+      const fileEps = Array.from({ length: covered.length }, (_, i) => start + i);
+      offline.set(start, wrapCoverage(season, fileEps, parts, d.segmentLabel || null));
+    }
+  }
+
+  if (seasonPairingCache.has(cacheKey)) {
+    const merged = new Map([...offline, ...seasonPairingCache.get(cacheKey)]);
+    const groups = buildEpisodeCardGroups(sorted, merged);
+    onUpdate?.(groups);
+    return groups;
+  }
+
+  const working = new Map(offline);
+  if (working.size > 0) onUpdate?.(buildEpisodeCardGroups(sorted, working));
+
+  const probe = async (ep) => {
+    try {
+      const srcs = await findSources(title, ep, preferredQuality);
+      return detectBestMultiEpisodeCoverage(srcs, ep, sorted);
+    } catch {
+      return null;
+    }
+  };
+
+  const firstAvail = sorted.find((e) => e.available) || sorted[0];
+  const cov1 = await probe(firstAvail);
+  if (!cov1 || !cov1.isMultiEpisode) {
+    if (working.size === 0) seasonPairingCache.set(cacheKey, new Map());
+    const groups = buildEpisodeCardGroups(sorted, working);
+    onUpdate?.(groups);
+    return groups;
+  }
+
+  working.set(cov1.firstEpisode, cov1);
+  onUpdate?.(buildEpisodeCardGroups(sorted, working));
+
+  const step = Math.max(2, Math.min(3, cov1.fileEpisodes.length));
+  const maxEp = Math.max(...sorted.map((e) => e.episode));
+  const probed = new Set([firstAvail.episode]);
+  const anchors = [];
+  for (let c = cov1.lastEpisode + 1; c <= maxEp; c += step) {
+    const ep = byNum.get(c);
+    if (ep && ep.available) anchors.push(ep);
+  }
+
+  for (let i = 0; i < anchors.length; i += 4) {
+    const wave = anchors.slice(i, i + 4);
+    const res = await Promise.all(wave.map(async (a) => [a.episode, await probe(a)]));
+    let changed = false;
+    for (const [epNum, cov] of res) {
+      probed.add(epNum);
+      if (cov && cov.isMultiEpisode) {
+        const prev = working.get(cov.firstEpisode);
+        if (!prev || (!prev.segmentLabel && cov.segmentLabel)) {
+          working.set(cov.firstEpisode, cov);
+          changed = true;
+        }
+      }
+    }
+    if (changed) onUpdate?.(buildEpisodeCardGroups(sorted, working));
+  }
+
+  const coveredSlots = new Set([...working.values()].flatMap((c) => c.fileEpisodes));
+  const gaps = sorted.filter((e) => e.available && !coveredSlots.has(e.episode) && !probed.has(e.episode)).slice(0, 16);
+  for (let i = 0; i < gaps.length; i += 4) {
+    const wave = gaps.slice(i, i + 4);
+    const res = await Promise.all(wave.map(async (a) => [a.episode, await probe(a)]));
+    let changed = false;
+    for (const [, cov] of res) {
+      if (cov && cov.isMultiEpisode && !working.has(cov.firstEpisode)) {
+        working.set(cov.firstEpisode, cov);
+        changed = true;
+      }
+    }
+    if (changed) onUpdate?.(buildEpisodeCardGroups(sorted, working));
+  }
+
+  seasonPairingCache.set(cacheKey, new Map(working));
+  const finalGroups = buildEpisodeCardGroups(sorted, working);
+  onUpdate?.(finalGroups);
+  return finalGroups;
 }
 
 // ============================================================================
