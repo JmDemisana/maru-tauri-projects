@@ -1,20 +1,22 @@
-# BetterFacebook 1.0.3
+# BetterFacebook 1.0.4
 
 A clean, lightweight, multi-account **Facebook & Messenger** desktop client for Windows built with Tauri v2 and WebView2.
 
-## What's New in 1.0.3
+## What's New in 1.0.4
 
-- **Single-Post & Notification Permalink Layout Fix**: Removed the forced 2-column grid splitter on single-post and photo permalink pages so posts opened from Notifications keep Facebook's native centered card layout, full-bleed photo framing, and intact author/comment structure (while keeping the widened, flat-scroll `/notifications` page intact).
+- **Windowed & Split-Screen Support**: Lowered minimum window size to `520x480` (default `1240x780`) for clean half-monitor Windows Snap across 100%, 125%, and 150% DPI scaling. Raised Home Masonry breakpoints (`880px` for 2 columns, `1300px` for 3 columns) with synced startup cover thresholds, kept `/notifications` flat-scrollable down to `320px`, added debounced resize re-sync for Profile/Group sticky layouts and Messenger panes, and made the E2EE helper bar and media viewer margins responsive.
+- **Collapsible Sidebar (`64px` Compact Icon Rail)**: Automatically collapses below `1020px` width to give split-screen Facebook `+140px` more room, and can be toggled manually anytime via the rail **Collapse / Expand** button, `Ctrl+B`, or **Compact Sidebar** in Settings. Includes compact corner unread badges, tooltips, and quick Menu search.
+- **Built-in In-App Updater**: Quietly checks `betterfacebook-latest/update.json` on launch (plus manual checks in **Settings & Preferences -> App Updates** and the system tray), shows a subtle update indicator and banner when a newer release is available, verifies the installer's SHA-256 checksum in Rust, flushes WebView2 cleanly to preserve Messenger E2EE storage, runs the silent update, and relaunches automatically.
 
 ## Also Included Since 1.0.1
 
-- **UI Consistency & Light Mode Polish**: Unified Light and Dark design tokens across the left rail, Menu sheet, loading covers, and injected overlays (`Done`, `Switch Account`, `Remove`, `Log Out`, active Masonry segment pill, toasts, auth switcher, and the E2EE helper bar), single visual indicator per shell control, matched Messenger icon stroke weight, zero white sidebar flash on startup with persisted theme sync, and theme-aware CSS context menu and viewer close controls.
-- **Native Windows Notifications & Cleaner Non-Messenger Pages**: Routes alerts through native WebView2 Windows notifications while hiding duplicate in-page toast cards and non-Messenger floating chat docks/popups.
-- **Profile, Group & Friends Layout Fixes**: Snaps floating Group and Profile sub-headers to the top, clamps sticky Profile side columns and stuck side cards into the top gap, and clean-loads `/friends*` routes so the Friends sidebar always hydrates reliably.
+- **Single-Post & Notification Permalink Fix**: Restored Facebook's native centered single-post card layout when opening posts or photos from Notifications.
+- **UI Consistency & Light Mode Polish**: Unified Light and Dark tokens across the shell, loading covers, and injected overlays, single visual indicator per control, matched Messenger icon stroke weight, zero white sidebar flash on startup, and theme-aware CSS context menu and viewer close controls.
+- **Native Windows Notifications & Layout Fixes**: Routes alerts through native WebView2 notifications while hiding duplicate in-page toast cards and non-Messenger floating chats, plus Group/Profile sticky header fixes and clean `/friends*` route loading.
 
 ## Core Highlights
 
-- **iPad-Inspired Native Sidebar & Adaptive Theme**: Permanent `204px` navigation rail (`Home`, `Messenger`, `Notifications`, `Friends`, `Video`, `Groups`, `Marketplace`, `Post`, and profile `Menu`) with live unread counters and automatic Meta Dark / Light theme synchronization.
+- **iPad-Inspired Native Sidebar & Adaptive Theme**: Collapsible `204px` / `64px` navigation rail (`Home`, `Messenger`, `Notifications`, `Friends`, `Video`, `Groups`, `Marketplace`, `Post`, and profile `Menu`) with live unread counters and automatic Meta Dark / Light theme synchronization.
 - **1 / 2 / 3 Column Gap-Filling Masonry Feed**: Instant multi-column Home Feed layout with scroll-virtualization height-locking, boosted sentinel lookahead, synchronous scroll anchoring, and aligned Stories tray.
 - **Unblocked End-to-End Encrypted Messenger**: Full support for encrypted personal chats and Facebook's 6-digit Secure Storage PIN persistence, native WebView2 Client Hints parity, pinned origin stability, and cache-only **Repair Encrypted Chats** recovery.
 - **4-Layer Ad & Clutter Filtering**: Blocks Sponsored posts, Right Rail promos, Reels trays, Friend Request notifications, People You May Know, and unfollowed Suggested Pages/Groups while keeping friend-shared posts intact.
@@ -22,5 +24,5 @@ A clean, lightweight, multi-account **Facebook & Messenger** desktop client for 
 
 ## Installers
 
-- **Windows x64 NSIS Setup**: `BetterFacebook_1.0.3_x64-setup.exe` (recommended)
-- **Windows x64 MSI**: `BetterFacebook_1.0.3_x64_en-US.msi`
+- **Windows x64 NSIS Setup**: `BetterFacebook_1.0.4_x64-setup.exe` (recommended)
+- **Windows x64 MSI**: `BetterFacebook_1.0.4_x64_en-US.msi`
