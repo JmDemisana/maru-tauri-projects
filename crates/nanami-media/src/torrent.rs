@@ -108,7 +108,7 @@ impl TorrentEngine {
         opts.fastresume = false;
         opts.persistence = None;
 
-        let session = Session::new_with_options(self.cache_dir.clone(), opts)
+        let session = Session::new_with_opts(self.cache_dir.clone(), opts)
             .await
             .map_err(|e| format!("Could not start torrent engine: {e}"))?;
         let api = Api::new(session.clone(), None);
