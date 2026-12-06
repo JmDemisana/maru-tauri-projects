@@ -116,9 +116,9 @@
   let booted = false;
   let receivedSettings = false;
 
-  const FRIEND_REQ_TYPE_RE = /^(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_accepted|friend_request_accepted)$/i;
-  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_accepted|friend_request_accepted)\b/i;
-  const FRIEND_REQ_TEXT_RE = /(?:\bsent you a friend request\b|\b(?:accepted|approved|confirmed|responded to) your friend request\b|\byou(?:'re|’re| are) now friends with\b|\byou and .+ are now friends\b|\byou have (?:\d+|a new|an?) friend requests?\b|\bpending friend request\b|\bview friend requests?\b|\bwants? to be your friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
+  const FRIEND_REQ_TYPE_RE = /^(?:friend|friend_request|friendship_request|friend_add|friending_request|jewel_friend_request|friend_confirmed|friend_accepted|friend_request_accepted)$/i;
+  const FRIEND_REQ_HREF_RE = /\/friends\/requests(?:[/?#]|$)|[?&]notif_t=(?:friend|friend_request|friendship_request|friend_add|friending_request|jewel_friend_request|friend_confirmed|friend_accepted|friend_request_accepted)\b/i;
+  const FRIEND_REQ_TEXT_RE = /(?:\bsent you (?:a )?friend requests?\b|\b(?:accepted|approved|confirmed|responded to) (?:your|.+?['’]s) friend request\b|\byou(?:'re|’re| are) now friends with\b|\byou and .+ are now friends\b|\byou have (?:\d+|a new|an?) (?:pending )?friend requests?\b|\b(?:\d+\s+)?new friend requests?\b|\bfriend request from\b|\bpending friend requests?\b|\bview friend requests?\b|\bwants? to be your friend\b|\badded you as a friend\b|\bnagpadala(?:\s+sa\s+iyo)?\s+ng\s+friend request\b|\b(?:tinanggap|kinumpirma)\b.*\bfriend request\b|\bmay\s+(?:bagong\s+)?friend request\s+ka\b)/i;
   const COMMENT_OR_POST_CONTEXT_RE = /\b(?:commented on|replied to|mentioned you|tagged you|shared (?:a|your)|reacted to|posted in|wrote on)\b/i;
 
   // ── 0. Native WebView2 Notification Integration (Facebook & Messenger) ────
@@ -4125,8 +4125,11 @@
     if (auth) return [];
     const roots = [];
     if (isNotificationsPage(auth)) {
-      const main = document.querySelector('[role="main"]');
-      if (main) roots.push(main);
+      const visibleMain = getVisibleMain();
+      if (visibleMain) roots.push(visibleMain);
+      for (const m of document.querySelectorAll('[role="main"]')) {
+        if (!roots.includes(m)) roots.push(m);
+      }
     }
     for (const dlg of document.querySelectorAll('[role="dialog"]')) {
       if (isNotificationsDialog(dlg) && !roots.includes(dlg)) roots.push(dlg);
@@ -4197,9 +4200,18 @@
       const parent = cur.parentElement;
       if (isNotifListBoundary(parent, cur)) break;
       if (hasCardVisualAndText(cur)) {
-        if (parentAddsRowActions(parent, cur)) {
-          cur = parent;
+        // Walk up to 3 levels to include sibling Confirm / Delete / More Options button containers.
+        let wrapper = cur;
+        for (let up = 0; up < 3 && wrapper.parentElement && wrapper.parentElement !== root; up++) {
+          const p = wrapper.parentElement;
+          if (isNotifListBoundary(p, wrapper)) break;
+          if (parentAddsRowActions(p, wrapper)) {
+            wrapper = p;
+          } else {
+            break;
+          }
         }
+        cur = wrapper;
         break;
       }
       cur = parent;
@@ -4213,7 +4225,7 @@
     if (FRIEND_REQ_TYPE_RE.test(nt)) return true;
     if (
       typeof obj.tracking === 'string' &&
-      /"(?:notif_type|notif_t)"\s*:\s*"(?:friend_request|friendship_request|friend_add|friending_request|friend_confirmed|friend_request_accepted)"/i.test(obj.tracking)
+      /"(?:notif_type|notif_t)"\s*:\s*"(?:friend|friend_request|friendship_request|friend_add|friending_request|jewel_friend_request|friend_confirmed|friend_accepted|friend_request_accepted)"/i.test(obj.tracking)
     ) {
       return true;
     }
@@ -4262,6 +4274,7 @@
   }
 
   function isFriendRequestNotificationRow(row) {
+    if (row.querySelector('h1, [role="tablist"]')) return false;
     let hasConfirm = false;
     let hasDelete = false;
     for (const btn of row.querySelectorAll('button, [role="button"]')) {
@@ -4270,16 +4283,15 @@
       else if (NOTIF_DELETE_BTN_RE.test(label)) hasDelete = true;
     }
 
-    let hasFriendsLink = false;
+    // On /notifications (and Notifications popover), only friend request rows carry Confirm + Delete.
+    const text = normalizeNotifText(row.textContent);
+    if (hasConfirm && hasDelete && text.length < 420) {
+      return true;
+    }
+
     for (const a of row.querySelectorAll('a[href]')) {
       const href = a.getAttribute('href') || '';
       if (FRIEND_REQ_HREF_RE.test(href)) return true;
-      if (/\/friends(?:[/?#]|$)/i.test(href)) hasFriendsLink = true;
-    }
-
-    const text = normalizeNotifText(row.textContent);
-    if (hasConfirm && hasDelete && (hasFriendsLink || /\bfriend\b/i.test(text) || hasFriendRequestRelayProp(row))) {
-      return true;
     }
 
     if (hasFriendRequestRelayProp(row)) return true;
@@ -4294,23 +4306,54 @@
     return false;
   }
 
+  const OTHER_NOTIF_HEADING_RE = /^(?:new|earlier|today|yesterday|this week|notifications|all|unread|bago|mas maaga)$/i;
+
+  function hasOtherNotifSectionHeading(box, ignoreNode) {
+    for (const el of box.querySelectorAll('h1, h2, h3, h4, [role="heading"], span[dir="auto"]')) {
+      if (el === ignoreNode || ignoreNode.contains(el)) continue;
+      if (el.childElementCount > 0) continue;
+      const t = normalizeNotifText(el.textContent);
+      if (t.length > 0 && t.length <= 24 && OTHER_NOTIF_HEADING_RE.test(t)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function hideFriendRequestsSubSection(root) {
-    for (const h of root.querySelectorAll('h2, h3, h4, span[dir="auto"]')) {
-      if (normalizeNotifText(h.textContent).toLowerCase() !== 'friend requests') continue;
+    for (const h of root.querySelectorAll('h2, h3, h4, [role="heading"], span[dir="auto"]')) {
+      const hTxt = normalizeNotifText(h.textContent).toLowerCase();
+      if (hTxt !== 'friend requests' && hTxt !== 'mga friend request') continue;
       if (h.closest('[data-bf-hidden="friend-request-notif"], [role="navigation"]')) continue;
+      let bestBox = null;
       let box = h.parentElement;
-      for (let up = 0; up < 5 && box && box !== root; up++, box = box.parentElement) {
-        if (box.querySelector('h1, [role="tablist"]')) break;
-        const hasSeeAll = !!box.querySelector('a[href*="/friends/requests"]');
-        const hasOtherNotifHeadings = Array.from(box.querySelectorAll('h2, h3, h4')).some((oh) => {
-          const t = normalizeNotifText(oh.textContent).toLowerCase();
-          return t === 'new' || t === 'earlier' || t === 'today' || t === 'notifications';
-        });
-        if (hasOtherNotifHeadings) break;
-        if (hasSeeAll) {
-          box.setAttribute('data-bf-hidden', 'friend-request-notif');
-          break;
+      for (let up = 0; up < 10 && box && box !== root; up++, box = box.parentElement) {
+        if (box.querySelector('h1, [role="tablist"], [role="navigation"]')) break;
+        if (hasOtherNotifSectionHeading(box, h)) break;
+        const hasSeeAll =
+          !!box.querySelector('a[href*="/friends"]') ||
+          Array.from(box.querySelectorAll('a, button, [role="button"], [role="link"]')).some(
+            (el) => /^(?:see all|tingnan lahat)$/i.test(normalizeNotifText(el.textContent))
+          );
+        const hasConfirmBtn = Array.from(box.querySelectorAll('button, [role="button"]')).some((b) =>
+          NOTIF_CONFIRM_BTN_RE.test(normalizeNotifText(b.textContent || b.getAttribute('aria-label')))
+        );
+        // Stop climbing if this container already mixes in non-friend-request notification rows.
+        const childRows = box.querySelectorAll('[role="listitem"], [role="row"]');
+        let hasRegularNotif = false;
+        for (const cr of childRows) {
+          if (normalizeNotifText(cr.textContent).length >= 15 && !isFriendRequestNotificationRow(cr)) {
+            hasRegularNotif = true;
+            break;
+          }
         }
+        if (hasRegularNotif) break;
+        if (hasSeeAll || hasConfirmBtn) {
+          bestBox = box;
+        }
+      }
+      if (bestBox) {
+        bestBox.setAttribute('data-bf-hidden', 'friend-request-notif');
       }
     }
   }
@@ -4323,10 +4366,10 @@
       if (!isNotifDialog && !isNotificationsPage()) continue;
       hideFriendRequestsSubSection(root);
       for (const el of root.querySelectorAll('[role="listitem"], [role="row"], [role="gridcell"], a[href], button, [role="button"]')) {
-        if (el.closest('h1, h2, [role="tablist"], [role="navigation"]')) continue;
+        if (el.closest('h1, h2, [role="tablist"], [role="navigation"], [data-bf-hidden="friend-request-notif"]')) continue;
         if (el.matches('button, [role="button"]')) {
           const t = normalizeNotifText(el.textContent || el.getAttribute('aria-label'));
-          if (!NOTIF_CONFIRM_BTN_RE.test(t)) continue;
+          if (!NOTIF_CONFIRM_BTN_RE.test(t) && !NOTIF_DELETE_BTN_RE.test(t)) continue;
         }
         const row = resolveNotificationRow(el, root);
         if (row && !row.closest('[role="navigation"]')) rows.add(row);
@@ -4334,9 +4377,10 @@
     }
 
     for (const row of rows) {
+      if (row.closest('[data-bf-hidden="friend-request-notif"]')) continue;
       const norm = normalizeNotifText(row.textContent);
       if (norm.length < 15) continue;
-      const sig = `${norm.slice(0, 160)}|${row.querySelectorAll('button, [role="button"]').length}`;
+      const sig = `${norm.slice(0, 160)}|${row.querySelectorAll('button, [role="button"]').length}|${row.querySelectorAll('a[href]').length}`;
       if (row.dataset.bfNotifSig === sig) continue;
       row.dataset.bfNotifSig = sig;
       if (isFriendRequestNotificationRow(row)) {
@@ -4458,7 +4502,7 @@
 
   function syncWideScreenLayout(auth = isAuthScreen()) {
     const vw = window.innerWidth || 0;
-    const main = document.querySelector('[role="main"]');
+    const main = getVisibleMain();
     if (auth || !main || vw < 320 || !isNotificationsPage(auth)) {
       clearNotifLayoutTags();
       return;
@@ -4661,7 +4705,9 @@
     if (
       location.href !== lastUrl ||
       (isHomeFeedPage(lastAuth) && !watchedFeedEl?.isConnected) ||
-      (isNotificationsPage(lastAuth) && cfg.hideFriendRequestNotifs && !watchedNotifRoot?.isConnected)
+      (isNotificationsPage(lastAuth) &&
+        cfg.hideFriendRequestNotifs &&
+        (!watchedNotifRoot?.isConnected || watchedNotifRoot !== getVisibleMain()))
     ) {
       scheduleScan();
     }
@@ -4683,7 +4729,7 @@
       try {
         syncDockedNotifsRail(curAuth);
         if (!curAuth && cfg.hideFriendRequestNotifs && isNotificationsPage(curAuth)) {
-          sweepFriendRequestNotifications();
+          syncNotificationFilter(curAuth);
         }
         if (
           !curAuth &&
