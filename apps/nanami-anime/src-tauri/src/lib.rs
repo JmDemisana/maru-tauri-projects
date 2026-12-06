@@ -1,0 +1,355 @@
+use nanami_media::http::{proxy_fetch, HttpProxyRequest, HttpProxyResponse};
+use nanami_media::mpv::{MpvRect, MpvStateSnapshot, NativeMpvPlayer};
+use nanami_media::oauth::{start_loopback_callback, OAuthCallbackResult};
+use nanami_media::state::AppJsonStore;
+use nanami_media::torrent::{ActiveStreamInfo, ActiveStreamStats, DownloadItem, TorrentEngine};
+use nanami_media::updater::{
+    check_for_update, download_verified_installer, launch_installer_and_exit, AppUpdaterConfig,
+    UpdateCheckResult,
+};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri_plugin_opener::OpenerExt;
+
+struct AppRuntime {
+    mpv: Arc<NativeMpvPlayer>,
+    torrent: Arc<TorrentEngine>,
+    store: Arc<AppJsonStore>,
+    updater: AppUpdaterConfig,
+}
+
+#[tauri::command]
+async fn http_fetch(req: HttpProxyRequest) -> Result<HttpProxyResponse, String> {
+    proxy_fetch(req).await
+}
+
+#[tauri::command]
+fn mpv_load(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppRuntime>,
+    url: String,
+    start_seconds: Option<f64>,
+) -> Result<(), String> {
+    state
+        .mpv
+        .load_media(&app, &window, &url, start_seconds.unwrap_or(0.0))
+}
+
+#[tauri::command]
+fn mpv_stop(app: AppHandle, state: State<'_, AppRuntime>) -> Result<(), String> {
+    state.mpv.stop(&app)
+}
+
+#[tauri::command]
+fn mpv_set_rect(app: AppHandle, state: State<'_, AppRuntime>, rect: MpvRect) -> Result<(), String> {
+    state.mpv.set_rect(&app, rect)
+}
+
+#[tauri::command]
+fn mpv_set_pause(state: State<'_, AppRuntime>, paused: bool) -> Result<(), String> {
+    state.mpv.set_pause(paused)
+}
+
+#[tauri::command]
+fn mpv_toggle_pause(state: State<'_, AppRuntime>) -> Result<bool, String> {
+    state.mpv.toggle_pause()
+}
+
+#[tauri::command]
+fn mpv_seek(state: State<'_, AppRuntime>, seconds: f64) -> Result<(), String> {
+    state.mpv.seek_absolute(seconds)
+}
+
+#[tauri::command]
+fn mpv_seek_relative(state: State<'_, AppRuntime>, delta_seconds: f64) -> Result<(), String> {
+    state.mpv.seek_relative(delta_seconds)
+}
+
+#[tauri::command]
+fn mpv_set_volume(state: State<'_, AppRuntime>, volume: f64) -> Result<(), String> {
+    state.mpv.set_volume(volume)
+}
+
+#[tauri::command]
+fn mpv_set_mute(state: State<'_, AppRuntime>, muted: bool) -> Result<(), String> {
+    state.mpv.set_mute(muted)
+}
+
+#[tauri::command]
+fn mpv_set_speed(state: State<'_, AppRuntime>, speed: f64) -> Result<(), String> {
+    state.mpv.set_speed(speed)
+}
+
+#[tauri::command]
+fn mpv_set_audio_track(state: State<'_, AppRuntime>, id: i64) -> Result<(), String> {
+    state.mpv.set_audio_track(id)
+}
+
+#[tauri::command]
+fn mpv_set_sub_track(state: State<'_, AppRuntime>, id: i64) -> Result<(), String> {
+    state.mpv.set_sub_track(id)
+}
+
+#[tauri::command]
+fn mpv_add_external_sub(state: State<'_, AppRuntime>, url: String) -> Result<(), String> {
+    state.mpv.add_external_sub(&url)
+}
+
+#[tauri::command]
+fn mpv_set_sub_style(
+    state: State<'_, AppRuntime>,
+    scale: f64,
+    black_fill: bool,
+) -> Result<(), String> {
+    state.mpv.set_sub_style(scale, black_fill)
+}
+
+#[tauri::command]
+fn mpv_set_video_fit(state: State<'_, AppRuntime>, mode: String) -> Result<(), String> {
+    state.mpv.set_video_fit(&mode)
+}
+
+#[tauri::command]
+fn mpv_snapshot(state: State<'_, AppRuntime>) -> MpvStateSnapshot {
+    state.mpv.snapshot()
+}
+
+#[tauri::command]
+async fn torrent_start_stream(
+    state: State<'_, AppRuntime>,
+    magnet_uri: String,
+    file_idx: Option<usize>,
+    filename_hint: Option<String>,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> Result<ActiveStreamInfo, String> {
+    state
+        .torrent
+        .start_stream(magnet_uri, file_idx, filename_hint, season, episode)
+        .await
+}
+
+#[tauri::command]
+async fn torrent_stop_stream(state: State<'_, AppRuntime>) -> Result<(), String> {
+    state.torrent.stop_stream().await
+}
+
+#[tauri::command]
+async fn torrent_stream_stats(
+    state: State<'_, AppRuntime>,
+    torrent_id: usize,
+) -> Result<ActiveStreamStats, String> {
+    state.torrent.stream_stats(torrent_id).await
+}
+
+#[tauri::command]
+async fn vault_list_downloads(state: State<'_, AppRuntime>) -> Result<Vec<DownloadItem>, String> {
+    state.torrent.list_downloads().await
+}
+
+#[tauri::command]
+async fn vault_get_completed(
+    state: State<'_, AppRuntime>,
+    key: String,
+    series_id: String,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> Result<Option<DownloadItem>, String> {
+    state
+        .torrent
+        .get_completed_file(&key, &series_id, season, episode)
+        .await
+}
+
+#[tauri::command]
+async fn vault_start_download(
+    state: State<'_, AppRuntime>,
+    item: DownloadItem,
+    magnet_uri: Option<String>,
+    direct_url: Option<String>,
+    file_idx: Option<usize>,
+    filename_hint: Option<String>,
+) -> Result<DownloadItem, String> {
+    state
+        .torrent
+        .start_download(item, magnet_uri, direct_url, file_idx, filename_hint)
+        .await
+}
+
+#[tauri::command]
+async fn vault_delete_download(
+    state: State<'_, AppRuntime>,
+    key: String,
+) -> Result<bool, String> {
+    state.torrent.delete_download(&key).await
+}
+
+#[tauri::command]
+async fn vault_delete_series_downloads(
+    state: State<'_, AppRuntime>,
+    series_id: String,
+) -> Result<usize, String> {
+    state.torrent.delete_series_downloads(&series_id).await
+}
+
+#[tauri::command]
+fn store_get_all(state: State<'_, AppRuntime>) -> HashMap<String, Value> {
+    state.store.get_all()
+}
+
+#[tauri::command]
+fn store_set(state: State<'_, AppRuntime>, key: String, value: Value) -> Result<(), String> {
+    state.store.set(key, value)
+}
+
+#[tauri::command]
+fn store_remove(state: State<'_, AppRuntime>, key: String) -> Result<(), String> {
+    state.store.remove(&key)
+}
+
+#[tauri::command]
+async fn oauth_loopback_flow(
+    app: AppHandle,
+    authorize_url_template: String,
+    path: String,
+    preferred_port: Option<u16>,
+) -> Result<OAuthCallbackResult, String> {
+    let (redirect_uri, rx) = start_loopback_callback(&path, preferred_port, "Nanami Anime").await?;
+    let auth_url = authorize_url_template.replace("{REDIRECT_URI}", &redirect_uri);
+    app.opener()
+        .open_url(auth_url, None::<String>)
+        .map_err(|e| format!("Could not open browser: {e}"))?;
+    tokio::time::timeout(std::time::Duration::from_secs(240), rx)
+        .await
+        .map_err(|_| "Sign-in timed out. Please try again.".to_string())?
+        .map_err(|_| "Sign-in callback closed.".to_string())
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    app.opener()
+        .open_url(url, None::<String>)
+        .map_err(|e| format!("Could not open URL: {e}"))
+}
+
+#[tauri::command]
+fn window_set_fullscreen(window: WebviewWindow, fullscreen: bool) -> Result<bool, String> {
+    window
+        .set_fullscreen(fullscreen)
+        .map_err(|e| format!("Fullscreen error: {e}"))?;
+    Ok(fullscreen)
+}
+
+#[tauri::command]
+fn window_is_fullscreen(window: WebviewWindow) -> bool {
+    window.is_fullscreen().unwrap_or(false)
+}
+
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+async fn check_app_update(state: State<'_, AppRuntime>) -> Result<UpdateCheckResult, String> {
+    check_for_update(&state.updater).await
+}
+
+#[tauri::command]
+async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppRuntime>,
+    expected_sha256: String,
+) -> Result<(), String> {
+    let installer = download_verified_installer(&state.updater, &expected_sha256).await?;
+    let _ = state.mpv.stop(&app);
+    let _ = state.torrent.stop_stream().await;
+    launch_installer_and_exit(&installer)?;
+    app.exit(0);
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("nanami-anime-config"));
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("nanami-anime-data"));
+
+            let runtime = AppRuntime {
+                mpv: Arc::new(NativeMpvPlayer::new()),
+                torrent: Arc::new(TorrentEngine::new(data_dir)),
+                store: Arc::new(AppJsonStore::load(config_dir)),
+                updater: AppUpdaterConfig {
+                    app_name: "NanamiAnime".into(),
+                    current_version: env!("CARGO_PKG_VERSION").into(),
+                    latest_tag: "nanami-anime-desktop-latest".into(),
+                    exe_asset_name: "NanamiAnime-latest-x64-setup.exe".into(),
+                    repo: "JmDemisana/maru-tauri-projects".into(),
+                },
+            };
+            app.manage(runtime);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                let app = window.app_handle().clone();
+                if let Some(rt) = app.try_state::<AppRuntime>() {
+                    let _ = rt.mpv.stop(&app);
+                    let torrent = rt.torrent.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = torrent.stop_stream().await;
+                    });
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            http_fetch,
+            mpv_load,
+            mpv_stop,
+            mpv_set_rect,
+            mpv_set_pause,
+            mpv_toggle_pause,
+            mpv_seek,
+            mpv_seek_relative,
+            mpv_set_volume,
+            mpv_set_mute,
+            mpv_set_speed,
+            mpv_set_audio_track,
+            mpv_set_sub_track,
+            mpv_add_external_sub,
+            mpv_set_sub_style,
+            mpv_set_video_fit,
+            mpv_snapshot,
+            torrent_start_stream,
+            torrent_stop_stream,
+            torrent_stream_stats,
+            vault_list_downloads,
+            vault_get_completed,
+            vault_start_download,
+            vault_delete_download,
+            vault_delete_series_downloads,
+            store_get_all,
+            store_set,
+            store_remove,
+            oauth_loopback_flow,
+            open_external_url,
+            window_set_fullscreen,
+            window_is_fullscreen,
+            get_app_version,
+            check_app_update,
+            install_app_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Nanami Anime Desktop");
+}

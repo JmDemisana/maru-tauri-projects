@@ -16,6 +16,7 @@ members = [
     "apps/nami-desk/src-tauri",
     "apps/betterfacebook/src-tauri",
     "apps/nanami-movies/src-tauri",
+    "apps/nanami-anime/src-tauri",
 ]
 
 [workspace.dependencies]
