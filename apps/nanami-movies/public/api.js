@@ -45,24 +45,28 @@ export function isMatureTitle(title) {
 export function deriveMovieAdvisory(title) {
   const cert = String(title?.certification || "").trim().toUpperCase();
   const genres = (title?.genres || []).map((g) => g.toLowerCase());
+  const genreSet = new Set(genres);
+  const badge = cert
+    || (title?.explicitlyAdult ? "18+"
+      : (genreSet.has("horror") || genreSet.has("crime")) ? "16+"
+        : (genreSet.has("family") || genreSet.has("kids")) ? "PG"
+          : "13+");
   const warnings = [];
-  if (genres.some((g) => g.includes("horror"))) warnings.push("Horror");
-  if (genres.some((g) => g.includes("action") || g.includes("war") || g.includes("crime"))) warnings.push("Violence");
-  if (genres.some((g) => g.includes("thriller") || g.includes("mystery"))) warnings.push("Intense Themes");
-  if (genres.some((g) => g.includes("drama") || g.includes("romance"))) warnings.push("Mature Themes");
-  if (isMatureTitle(title)) {
-    return { badge: cert || "18+", level: "mature", summary: warnings.length ? warnings.slice(0, 3).join(", ") : "Mature Audiences Only" };
-  }
-  if (["TV-14", "PG-13", "16+", "15", "14+"].includes(cert)) {
-    return { badge: cert, level: "teen", summary: warnings.length ? warnings.slice(0, 3).join(", ") : "Parents Strongly Cautioned" };
-  }
-  if (["PG", "TV-PG"].includes(cert)) {
-    return { badge: cert, level: "pg", summary: warnings.length ? warnings.slice(0, 2).join(", ") : "Parental Guidance Suggested" };
-  }
-  if (["G", "TV-G", "TV-Y", "TV-Y7"].includes(cert)) {
-    return { badge: cert, level: "all", summary: "Suitable for General Audiences" };
-  }
-  return { badge: genres.some((g) => g.includes("horror") || g.includes("thriller")) ? "16+" : "13+", level: "teen", summary: warnings.slice(0, 3).join(", ") || "Viewer Discretion Advised" };
+  if (genreSet.has("horror")) warnings.push("Frightening Scenes");
+  if (genreSet.has("crime") || genreSet.has("war") || genreSet.has("thriller")) warnings.push("Violence");
+  else if (genreSet.has("action")) warnings.push("Action Violence");
+  if (genreSet.has("mystery") || genreSet.has("thriller")) warnings.push("Intense Themes");
+  if (genreSet.has("romance") && isMatureTitle(title)) warnings.push("Mature Themes");
+  if (isMatureTitle(title) && !warnings.length) warnings.push("Mature Themes, Language");
+  const isMature = isMatureTitle(title) || ["18+", "R", "NC-17", "TV-MA"].includes(badge);
+  const uniqueWarnings = [...new Set(warnings)].slice(0, 3);
+  return {
+    badge,
+    level: isMature ? "mature" : "standard",
+    isMature,
+    warnings: uniqueWarnings,
+    summary: uniqueWarnings.join(", "),
+  };
 }
 
 export function languageName(code) {
