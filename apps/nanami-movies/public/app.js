@@ -363,10 +363,10 @@ async function syncMpvRect(force = false) {
 // Navigation Rail, TopAppBar & Multi-Account SIMKL Dropdown (1:1 Android Parity)
 // ============================================================================
 function updateRailUI() {
-  const showChrome = state.detailStack.length === 0 && !(state.player.active && !state.player.minimized);
-  $("left-rail").classList.toggle("hidden", !showChrome);
+  const showRail = !(state.player.active && !state.player.minimized);
+  $("left-rail").classList.toggle("hidden", !showRail);
   document.querySelectorAll(".rail-item[data-tab]").forEach((btn) => {
-    btn.classList.toggle("active", state.detailStack.length === 0 && btn.dataset.tab === state.tab);
+    btn.classList.toggle("active", btn.dataset.tab === state.tab);
   });
 
   const acc = activeSimkl();
@@ -1027,6 +1027,8 @@ async function renderDetail(container, entry) {
     "English",
   ].filter(Boolean);
 
+  const isSeriesWithEps = title.kind === "SERIES" && seasons.length > 0;
+
   container.innerHTML = `
     <div class="detail-hero">
       <button id="det-back-btn" class="floating-back-btn" title="Back (Alt+Left)">${svgIcon("arrowBack", 20)}</button>
@@ -1045,52 +1047,66 @@ async function renderDetail(container, entry) {
       </div>
     </div>
 
-    <div class="detail-below-hero">
-      <div class="detail-cta-stack">
-        <button id="det-play-btn" class="btn-white detail-play-btn">
-          ${svgIcon("play", 24)}<span>${heroPlayTarget ? `${titleResume ? "Resume" : "Play"} S${heroPlayTarget.season}:E${heroPlayTarget.episode}` : (titleResume ? "Resume" : "Play")}</span>
-        </button>
-        ${title.kind === "MOVIE"
-          ? `<button id="det-dl-movie-btn" class="btn-elevated detail-dl-btn ${movieDlDone ? "done" : ""}">${movieDlHtml}</button>`
-          : `<button id="det-dl-unwatched-btn" class="btn-elevated detail-dl-btn">${svgIcon("download", 20)}<span>Download Unwatched</span></button>`}
+    <div class="detail-split">
+      <!-- LEFT COLUMN: Mobile Action Stack + Overview + Cast & Details -->
+      <div class="detail-left-col">
+        <div class="detail-below-hero">
+          <div class="detail-cta-stack">
+            <button id="det-play-btn" class="btn-white detail-play-btn">
+              ${svgIcon("play", 24)}<span>${heroPlayTarget ? `${titleResume ? "Resume" : "Play"} S${heroPlayTarget.season}:E${heroPlayTarget.episode}` : (titleResume ? "Resume" : "Play")}</span>
+            </button>
+            ${title.kind === "MOVIE"
+              ? `<button id="det-dl-movie-btn" class="btn-elevated detail-dl-btn ${movieDlDone ? "done" : ""}">${movieDlHtml}</button>`
+              : `<button id="det-dl-unwatched-btn" class="btn-elevated detail-dl-btn">${svgIcon("download", 20)}<span>Download Unwatched</span></button>`}
+          </div>
+
+          ${titleResume ? `
+            <div class="detail-resume-bar">
+              <div class="detail-resume-track"><div class="detail-resume-fill" style="width:${resumeFrac}%"></div></div>
+              <span class="detail-resume-text">${resumeRemMin > 0 ? `${resumeRemMin}m remaining` : "In progress"}</span>
+            </div>
+          ` : ""}
+
+          <p class="detail-overview ${entry.expandedOverview ? "" : "clamped"}" id="det-overview">${esc(title.overview || "")}</p>
+          ${(title.overview || "").length > 180 ? `<button id="det-more-btn" class="detail-more-btn">${entry.expandedOverview ? "Show less" : "More"}</button>` : ""}
+
+          <div class="detail-icon-actions">
+            <div class="detail-action-wrap">
+              <button id="det-list-btn" class="nx-action-icon ${savedEntry ? "active-red" : ""}">
+                ${svgIcon(savedEntry ? "check" : "add", 23)}
+                <span>${savedEntry ? esc(LIST_TABS.find((t) => t.id === savedEntry.status)?.label || "My List") : "My List"}</span>
+              </button>
+              <div id="det-status-menu" class="sort-menu hidden"></div>
+            </div>
+            <button id="det-rate-btn" class="nx-action-icon ${userRating > 0 ? "active-gold" : ""}">
+              ${svgIcon(userRating > 0 ? "star" : "starOutline", 23)}
+              <span>${userRating > 0 ? `Rated ${userRating}/10` : "Rate"}</span>
+            </button>
+            ${title.trailerId ? `
+              <button id="det-trailer-btn" class="nx-action-icon">
+                ${svgIcon("trailer", 23)}
+                <span>Trailer</span>
+              </button>
+            ` : ""}
+          </div>
+        </div>
+
+        <div class="cast-details-card">
+          ${title.cast?.length ? `<div><div class="cast-field-label">Cast</div><div class="cast-field-val">${esc(title.cast.join(", "))}</div></div>` : ""}
+          ${title.directors?.length ? `<div><div class="cast-field-label">Director</div><div class="cast-field-val">${esc(title.directors.join(", "))}</div></div>` : ""}
+          ${title.writers?.length ? `<div><div class="cast-field-label">Writers</div><div class="cast-field-val">${esc(title.writers.join(", "))}</div></div>` : ""}
+          ${title.genres?.length ? `<div><div class="cast-field-label">Genres</div><div class="cast-field-val">${esc(title.genres.join(", "))}</div></div>` : ""}
+          ${title.status ? `<div><div class="cast-field-label">Status</div><div class="cast-field-val">${esc(title.status)}</div></div>` : ""}
+          <div><div class="cast-field-label">Maturity Rating</div><div class="cast-field-val">${esc(advisory.badge)}${advisory.summary ? ` • ${esc(advisory.summary)}` : ""}</div></div>
+        </div>
       </div>
 
-      ${titleResume ? `
-        <div class="detail-resume-bar">
-          <div class="detail-resume-track"><div class="detail-resume-fill" style="width:${resumeFrac}%"></div></div>
-          <span class="detail-resume-text">${resumeRemMin > 0 ? `${resumeRemMin}m remaining` : "In progress"}</span>
-        </div>
-      ` : ""}
-
-      <p class="detail-overview ${entry.expandedOverview ? "" : "clamped"}" id="det-overview">${esc(title.overview || "")}</p>
-      ${(title.overview || "").length > 160 ? `<button id="det-more-btn" class="detail-more-btn">${entry.expandedOverview ? "Show less" : "More"}</button>` : ""}
-
-      ${title.cast?.length ? `<div class="detail-credits">Starring: ${esc(title.cast.slice(0, 4).join(", "))}</div>` : ""}
-      ${title.directors?.length ? `<div class="detail-credits">Director: ${esc(title.directors.slice(0, 2).join(", "))}</div>` : ""}
-
-      <div class="detail-icon-actions">
-        <div class="detail-action-wrap">
-          <button id="det-list-btn" class="nx-action-icon ${savedEntry ? "active-red" : ""}">
-            ${svgIcon(savedEntry ? "check" : "add", 23)}
-            <span>${savedEntry ? esc(LIST_TABS.find((t) => t.id === savedEntry.status)?.label || "My List") : "My List"}</span>
-          </button>
-          <div id="det-status-menu" class="sort-menu hidden"></div>
-        </div>
-        <button id="det-rate-btn" class="nx-action-icon ${userRating > 0 ? "active-gold" : ""}">
-          ${svgIcon(userRating > 0 ? "star" : "starOutline", 23)}
-          <span>${userRating > 0 ? `Rated ${userRating}/10` : "Rate"}</span>
-        </button>
-        ${title.trailerId ? `
-          <button id="det-trailer-btn" class="nx-action-icon">
-            ${svgIcon("trailer", 23)}
-            <span>Trailer</span>
-          </button>
-        ` : ""}
+      <!-- RIGHT COLUMN: Episodes / Sets (or More Like This for Movies) -->
+      <div class="detail-right-col">
+        ${isSeriesWithEps ? `<div class="nx-tabs-top" style="padding:0" id="det-tabs"></div>` : `<h3 class="detail-right-title">More Like This</h3>`}
+        <div id="detail-body"></div>
       </div>
     </div>
-
-    <div class="nx-tabs-top" id="det-tabs"></div>
-    <div class="detail-body" id="detail-body"></div>
   `;
 
   container.querySelector("#det-back-btn").addEventListener("click", navigateBack);
@@ -1152,12 +1168,12 @@ async function renderDetail(container, entry) {
   const renderTabsBar = () => {
     const inSetSeason = currentGroups.some((g) => g.isCombined);
     const tabs = [];
-    if (title.kind === "SERIES" && seasons.length) {
+    if (isSeriesWithEps) {
       tabs.push({ id: "episodes", label: `${inSetSeason ? "Sets" : "Episodes"} (${currentGroups.length})` });
     }
     tabs.push({ id: "related", label: "More Like This" });
-    tabs.push({ id: "cast", label: "Cast & Details" });
     if (!tabs.some((t) => t.id === entry.activeTab)) entry.activeTab = tabs[0].id;
+    if (!tabsEl) return;
     tabsEl.innerHTML = tabs.map((t) => `<button class="nx-tab-top ${entry.activeTab === t.id ? "active" : ""}" data-dtab="${t.id}">${esc(t.label)}</button>`).join("");
     tabsEl.querySelectorAll("[data-dtab]").forEach((b) => b.addEventListener("click", () => {
       entry.activeTab = b.dataset.dtab;
