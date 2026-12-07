@@ -909,10 +909,11 @@ async function renderDetail(container, entry) {
 
   const listEntry = anime.mediaListEntry || getAnimeListEntry(anime.id);
   const watchedUpTo = listEntry?.progress || 0;
-  const totalEps = mapping.episodes.length || anime.episodesCount || 1;
-  const nextEpNum = Math.min(totalEps, Math.max(1, watchedUpTo + 1));
-  const isMovieOrSingle = anime.format === "MOVIE" || anime.format === "MUSIC" || (totalEps === 1 && anime.format !== "TV");
-  const isUnreleased = anime.status === "NOT_YET_RELEASED";
+  const releasedEps = mapping.episodes || [];
+  const totalEps = releasedEps.length || anime.episodesCount || 1;
+  const nextEpNum = releasedEps.length > 0 ? Math.min(releasedEps[releasedEps.length - 1].number, Math.max(1, watchedUpTo + 1)) : 1;
+  const isMovieOrSingle = anime.format === "MOVIE" || anime.format === "MUSIC" || (releasedEps.length === 1 && anime.format !== "TV" && anime.status === "FINISHED");
+  const isUnreleased = anime.status === "NOT_YET_RELEASED" || releasedEps.length === 0;
   const advisory = deriveAnimeAdvisory(anime);
   const primaryCta = isUnreleased ? "Not Released Yet"
     : anime.format === "MOVIE" ? "Play Movie"
@@ -943,91 +944,94 @@ async function renderDetail(container, entry) {
   const allCharacters = anime.characters || [];
   const shownCharacters = entry.showAllCast ? allCharacters : allCharacters.slice(0, 6);
 
+  container.classList.add("detail-locked");
   container.innerHTML = `
-    <div class="detail-hero">
-      <button id="det-back-btn" class="floating-back-btn" title="Back (Alt+Left)">${svgIcon("arrowBack", 20)}</button>
-      <img class="detail-hero-bg" src="${esc(anime.banner || anime.poster || "")}" alt="" />
-      <div class="detail-hero-grad"></div>
-      <div class="detail-hero-row">
-        ${anime.poster ? `<img class="detail-poster" src="${esc(anime.poster)}" alt="" />` : ""}
-        <div class="detail-hero-meta">
-          <h1 class="detail-title">${esc(anime.title)}</h1>
-          <div class="detail-subline">${esc(metaParts.join("  •  "))}</div>
-          ${statusText ? `<div class="detail-status-line">${esc(statusText)}</div>` : ""}
+    <div class="detail-screen">
+      <div class="detail-hero">
+        <button id="det-back-btn" class="floating-back-btn" title="Back (Alt+Left)">${svgIcon("arrowBack", 20)}</button>
+        <img class="detail-hero-bg" src="${esc(anime.banner || anime.poster || "")}" alt="" />
+        <div class="detail-hero-grad"></div>
+        <div class="detail-hero-row">
+          ${anime.poster ? `<img class="detail-poster" src="${esc(anime.poster)}" alt="" />` : ""}
+          <div class="detail-hero-meta">
+            <h1 class="detail-title">${esc(anime.title)}</h1>
+            <div class="detail-subline">${esc(metaParts.join("  •  "))}</div>
+            ${statusText ? `<div class="detail-status-line">${esc(statusText)}</div>` : ""}
+          </div>
         </div>
       </div>
-    </div>
 
-    <div class="detail-split">
-      <!-- LEFT COLUMN: Mobile Action Stack + Overview + Cast -->
-      <div class="detail-left-col">
-        <div class="detail-below-hero">
-          <div class="detail-primary-row">
-            <button id="det-play-btn" class="btn-primary detail-play-btn" ${isUnreleased ? "disabled" : ""}>
-              ${svgIcon("play", 22)}<span>${esc(primaryCta)}</span>
-            </button>
-            ${isMovieOrSingle ? `
-              <button id="det-dl-single" class="detail-dl-square ${dl1Done ? "done" : ""}" title="${dl1Done ? "Remove Download" : "Download"}">
-                ${svgIcon(dl1Done ? "downloadDone" : (dl1 && (dl1.state === "DOWNLOADING" || dl1.state === "QUEUED") ? "close" : "download"), 20)}
+      <div class="detail-split">
+        <!-- LEFT COLUMN: Mobile Action Stack + Overview + Cast (Pinned while Episodes scroll!) -->
+        <div class="detail-left-col">
+          <div class="detail-below-hero">
+            <div class="detail-primary-row">
+              <button id="det-play-btn" class="btn-primary detail-play-btn" ${isUnreleased ? "disabled" : ""}>
+                ${svgIcon("play", 22)}<span>${esc(primaryCta)}</span>
+              </button>
+              ${isMovieOrSingle && !isUnreleased ? `
+                <button id="det-dl-single" class="detail-dl-square ${dl1Done ? "done" : ""}" title="${dl1Done ? "Remove Download" : "Download"}">
+                  ${svgIcon(dl1Done ? "downloadDone" : (dl1 && (dl1.state === "DOWNLOADING" || dl1.state === "QUEUED") ? "close" : "download"), 20)}
+                </button>
+              ` : ""}
+              <button id="det-list-btn" class="detail-list-btn ${statusLabel ? "in-list" : ""}">
+                ${svgIcon(statusLabel ? "bookmark" : "bookmarkBorder", 20)}
+                <span>${esc(statusLabel || "My List")}</span>
+              </button>
+            </div>
+
+            ${!isMovieOrSingle && !isUnreleased ? `
+              <button id="det-dl-unwatched" class="detail-dl-bar">
+                ${svgIcon("download", 18, "dl-ic")}
+                <span id="det-dl-unw-txt">Download Unwatched</span>
+                <span style="color:var(--muted);display:inline-flex">${svgIcon("arrowDropDown", 18)}</span>
               </button>
             ` : ""}
-            <button id="det-list-btn" class="detail-list-btn ${statusLabel ? "in-list" : ""}">
-              ${svgIcon(statusLabel ? "bookmark" : "bookmarkBorder", 20)}
-              <span>${esc(statusLabel || "My List")}</span>
-            </button>
+
+            ${anime.hasEnglishDub ? `
+              <div class="audio-split-row">
+                <button class="audio-split-btn ${!state.settings.preferDub ? "active" : ""}" id="det-sub-btn">Japanese (Sub)</button>
+                <button class="audio-split-btn ${state.settings.preferDub ? "active" : ""}" id="det-dub-btn">English Dub</button>
+              </div>
+            ` : ""}
+
+            ${relatedSeasons.length ? `
+              <div class="related-seasons-bar">
+                ${relatedSeasons.slice(0, 8).map((r, ri) => `
+                  <button class="rel-season-pill" data-rel-idx="${ri}">
+                    <span class="rel-season-tag">${relShortTag(r.relationType)}</span>
+                    <span>${esc(r.anime.title)}</span>
+                  </button>
+                `).join("")}
+              </div>
+            ` : ""}
           </div>
 
-          ${!isMovieOrSingle ? `
-            <button id="det-dl-unwatched" class="detail-dl-bar">
-              ${svgIcon("download", 18, "dl-ic")}
-              <span id="det-dl-unw-txt">Download Unwatched</span>
-              <span style="color:var(--muted);display:inline-flex">${svgIcon("arrowDropDown", 18)}</span>
-            </button>
-          ` : ""}
+          ${anime.genres?.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${anime.genres.map((g) => `<span class="tag-chip">${esc(g)}</span>`).join("")}</div>` : ""}
 
-          ${anime.hasEnglishDub ? `
-            <div class="audio-split-row">
-              <button class="audio-split-btn ${!state.settings.preferDub ? "active" : ""}" id="det-sub-btn">Japanese (Sub)</button>
-              <button class="audio-split-btn ${state.settings.preferDub ? "active" : ""}" id="det-dub-btn">English Dub</button>
+          <div class="advisory-card">
+            <div class="advisory-card-title">Content Advisory</div>
+            <div class="advisory-row">
+              <span class="advisory-badge ${badgeCls}">${esc(advisory.badge)}</span>
+              ${advisory.summary ? `<span>${esc(advisory.summary)}</span>` : ""}
             </div>
-          ` : ""}
-
-          ${relatedSeasons.length ? `
-            <div class="related-seasons-bar">
-              ${relatedSeasons.slice(0, 8).map((r, ri) => `
-                <button class="rel-season-pill" data-rel-idx="${ri}">
-                  <span class="rel-season-tag">${relShortTag(r.relationType)}</span>
-                  <span>${esc(r.anime.title)}</span>
-                </button>
-              `).join("")}
-            </div>
-          ` : ""}
-        </div>
-
-        ${anime.genres?.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap">${anime.genres.map((g) => `<span class="tag-chip">${esc(g)}</span>`).join("")}</div>` : ""}
-
-        <div class="advisory-card">
-          <div class="advisory-card-title">Content Advisory</div>
-          <div class="advisory-row">
-            <span class="advisory-badge ${badgeCls}">${esc(advisory.badge)}</span>
-            ${advisory.summary ? `<span>${esc(advisory.summary)}</span>` : ""}
           </div>
+
+          <div>
+            <h3 class="detail-section-title">Overview</h3>
+            <div id="ov-syn-text" style="font-size:13px;line-height:19.5px;color:#D0D3DC;${entry.expandedOverview ? "" : "display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden"}">${esc(anime.overview || "No synopsis available.")}</div>
+            ${(anime.overview || "").length > 240 ? `<button id="ov-syn-toggle" class="text-link-orange" style="padding:4px 0 0">${entry.expandedOverview ? "Show less" : "Read more"}</button>` : ""}
+          </div>
+
+          <div id="det-friends-host"></div>
+          <div id="det-cast-host"></div>
         </div>
 
-        <div>
-          <h3 class="detail-section-title">Overview</h3>
-          <div id="ov-syn-text" style="font-size:13px;line-height:19.5px;color:#D0D3DC;${entry.expandedOverview ? "" : "display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden"}">${esc(anime.overview || "No synopsis available.")}</div>
-          ${(anime.overview || "").length > 240 ? `<button id="ov-syn-toggle" class="text-link-orange" style="padding:4px 0 0">${entry.expandedOverview ? "Show less" : "Read more"}</button>` : ""}
+        <!-- RIGHT COLUMN: Only Episodes / More Like This scrolls independently! -->
+        <div class="detail-right-col">
+          ${!isMovieOrSingle ? `<div class="cr-tabs" style="padding:0;flex-shrink:0" id="det-tabs"></div>` : `<h3 class="detail-right-title" style="flex-shrink:0">More Like This</h3>`}
+          <div id="detail-right-body" class="detail-right-scroll"></div>
         </div>
-
-        <div id="det-friends-host"></div>
-        <div id="det-cast-host"></div>
-      </div>
-
-      <!-- RIGHT COLUMN: Episodes (or More Like This for Movies) -->
-      <div class="detail-right-col">
-        ${!isMovieOrSingle ? `<div class="cr-tabs" style="padding:0" id="det-tabs"></div>` : `<h3 class="detail-right-title">More Like This</h3>`}
-        <div id="detail-right-body"></div>
       </div>
     </div>
   `;
@@ -1163,7 +1167,7 @@ async function renderDetail(container, entry) {
   const moreLike = [
     ...(anime.relations || []).map((r) => r.anime),
     ...(anime.recommendations || []),
-  ].filter((a, i, arr) => a && arr.findIndex((x) => x.id === a.id) === i);
+  ].filter((a, i, arr) => a && (canShowNsfw() || !a.isAdult) && arr.findIndex((x) => x.id === a.id) === i);
 
   if (entry.activeTab !== "episodes" && entry.activeTab !== "related") {
     entry.activeTab = isMovieOrSingle ? "related" : "episodes";
@@ -1188,7 +1192,7 @@ async function renderDetail(container, entry) {
     rightBody.innerHTML = "";
     if (entry.activeTab === "related") {
       if (!moreLike.length) {
-        rightBody.innerHTML = `<div class="empty-state"><div>No related anime available.</div></div>`;
+        rightBody.innerHTML = `<div class="empty-state"><div>No related anime available yet.</div></div>`;
         return;
       }
       const grid = document.createElement("div");
@@ -1199,8 +1203,12 @@ async function renderDetail(container, entry) {
       return;
     }
 
-    // Episodes List filling Right Column
+    // Episodes List filling Right Column (Strictly Released Episodes Only!)
     const eps = mapping.episodes || [];
+    if (!eps.length) {
+      rightBody.innerHTML = `<div class="empty-state"><h3>No Released Episodes Yet</h3><div>Episodes will appear here as soon as they air.</div></div>`;
+      return;
+    }
     const CHUNK = 50;
     const numChunks = Math.ceil(eps.length / CHUNK);
     if (numChunks > 1) {
@@ -2488,7 +2496,7 @@ function renderSettings(container) {
           <h3 class="section-head-title">Streaming Preferences</h3>
         </div>
         <div class="choice-block">
-          <div class="choice-label"><span>Preferred Quality</span><span style="color:var(--muted);font-weight:500">Torrentio / Nyaa ranking</span></div>
+          <div class="choice-label"><span>Preferred Quality</span></div>
           <div class="choice-grid">${["720p", "1080p", "4K"].map((q) => `<button class="choice-tile ${s.preferredQuality === q ? "active" : ""}" data-q="${q}">${q}</button>`).join("")}</div>
         </div>
         <div class="card-divider"></div>
@@ -2506,7 +2514,7 @@ function renderSettings(container) {
         </div>
         <div class="card-divider"></div>
         <div class="choice-block">
-          <div class="choice-label"><span>Subtitle Size</span><span style="color:var(--muted);font-weight:500">libmpv ASS / SRT</span></div>
+          <div class="choice-label"><span>Subtitle Size</span></div>
           <div class="choice-grid">${SUB_SIZES.map((sz) => `<button class="choice-tile ${Math.abs((s.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-ssz="${sz.scale}">${sz.label}</button>`).join("")}</div>
         </div>
         <div class="card-divider"></div>
@@ -2531,7 +2539,7 @@ function renderSettings(container) {
         </div>
         <div class="card-divider"></div>
         <div class="setting-row">
-          <div><div class="setting-label">Auto-Skip Opening (AniSkip)</div></div>
+          <div><div class="setting-label">Auto-Skip Openings</div></div>
           ${renderSwitch("set-autoskip", s.autoSkipOp)}
         </div>
         <div class="card-divider"></div>
@@ -2542,8 +2550,8 @@ function renderSettings(container) {
         <div class="card-divider"></div>
         <div class="setting-row">
           <div>
-            <div class="setting-label">Report Progress / Mark Watched</div>
-            <div class="setting-sub">Auto-update local history and AniList on completion.</div>
+            <div class="setting-label">Mark Watched Automatically</div>
+            <div class="setting-sub">Saves watch history and syncs progress to AniList.</div>
           </div>
           ${renderSwitch("set-rep", s.reportProgress)}
         </div>
@@ -2560,11 +2568,11 @@ function renderSettings(container) {
         </div>
       </div>
 
-      <!-- 5. Private Offline Vault & About -->
+      <!-- 5. Downloads & About -->
       <div class="card-panel">
         <div class="section-head">
           <span class="section-head-ic teal">${svgIcon("cloudDownload", 20)}</span>
-          <h3 class="section-head-title">Private Offline Vault &amp; About</h3>
+          <h3 class="section-head-title">Downloads &amp; About</h3>
         </div>
         <div class="setting-row">
           <div>
@@ -2576,19 +2584,16 @@ function renderSettings(container) {
         <button id="btn-open-dl" class="btn-ghost btn-full">${svgIcon("cloudDownload", 16)}<span>Open Downloads</span></button>
         <div class="card-divider"></div>
         <div>
-          <div class="setting-label">Nanami Anime Desktop v${esc(state.appVersion)}</div>
-          <div id="update-status-text" class="setting-sub">Native libmpv (full .ass subtitles) + librqbit. SHA-256 verified updates.</div>
+          <div class="setting-label">Nanami Anime v${esc(state.appVersion)}</div>
+          <div id="update-status-text" class="setting-sub">Updates download and install automatically.</div>
           <div id="diag-status" class="setting-sub" style="margin-top:4px"></div>
         </div>
         <div class="btn-row-equal">
           <button id="btn-check-update" class="btn-primary">Check for Updates</button>
-          <button id="btn-run-diag" class="btn-ghost">Generate Log Dump</button>
+          <button id="btn-run-diag" class="btn-ghost">Check Connection</button>
         </div>
         <div id="diag-results" class="modal-list hidden"></div>
-        <button id="btn-copy-diag" class="btn-ghost btn-full hidden">Copy Diagnostic Log Dump</button>
-        <div class="setting-sub" style="line-height:1.6;padding-top:2px">
-          <b>Shortcuts:</b> Space/K Play · J/L/Arrows Seek · Up/Down Volume · M Mute · F Fullscreen · Shift+N/P Next/Prev · S Skip OP/ED · C Subs · [/] Speed · Alt+Left Back · Ctrl+K Search
-        </div>
+        <button id="btn-copy-diag" class="btn-ghost btn-full hidden">Copy Connection Report</button>
       </div>
     </div>
   `;
@@ -2649,32 +2654,32 @@ function renderSettings(container) {
     const box = container.querySelector("#diag-results");
     const cp = container.querySelector("#btn-copy-diag");
     box.classList.remove("hidden");
-    box.innerHTML = `<div class="diag-row">Running service checks…</div>`;
-    const res = await runAnimeDiagnostics((i, tot, m) => { st.textContent = `[${i}/${tot}] ${m}`; });
-    st.textContent = "Diagnostics complete.";
-    box.innerHTML = res.map((r) => `<div class="diag-row"><span>${esc(r.name)}</span><span style="color:${r.ok ? "var(--teal)" : "#FF8A80"};font-weight:700">${r.ok ? `OK (${r.ms}ms)` : esc(r.detail)}</span></div>`).join("");
-    lastDiag = [`Nanami Anime Desktop v${state.appVersion} Diagnostics (${new Date().toISOString()})`, `AniList: ${activeUser() ? "Connected (redacted)" : "Guest"}`, `Vault: ${dlDone.length} items (${fmtBytes(dlBytes) || "0 MB"})`, ...res.map((r) => `- ${r.name}: ${r.ok ? `OK (${r.ms}ms)` : `FAIL (${r.detail})`}`)].join("\n");
+    box.innerHTML = `<div class="diag-row">Checking services…</div>`;
+    const res = await runAnimeDiagnostics((i, tot, m) => { st.textContent = m; });
+    st.textContent = "Connection check finished.";
+    box.innerHTML = res.map((r) => `<div class="diag-row"><span>${esc(r.name)}</span><span style="color:${r.ok ? "var(--teal)" : "#FF8A80"};font-weight:700">${r.ok ? "Connected" : "Unavailable"}</span></div>`).join("");
+    lastDiag = [`Nanami Anime v${state.appVersion} Connection Report (${new Date().toISOString()})`, `AniList: ${activeUser() ? "Connected" : "Guest"}`, `Downloads: ${dlDone.length} episodes (${fmtBytes(dlBytes) || "0 MB"})`, ...res.map((r) => `- ${r.name}: ${r.ok ? `Connected (${r.ms}ms)` : "Unavailable"}`)].join("\n");
     cp.classList.remove("hidden");
   });
-  container.querySelector("#btn-copy-diag").addEventListener("click", () => { if (lastDiag) navigator.clipboard?.writeText(lastDiag).then(() => toast("Copied diagnostic log dump!")); });
+  container.querySelector("#btn-copy-diag").addEventListener("click", () => { if (lastDiag) navigator.clipboard?.writeText(lastDiag).then(() => toast("Copied connection report!")); });
 
   container.querySelector("#btn-check-update").addEventListener("click", async () => {
     const lbl = container.querySelector("#update-status-text");
-    lbl.textContent = "Checking GitHub Releases…";
+    lbl.textContent = "Checking for updates…";
     try {
       const res = await invoke("check_app_update");
       if (res.hasUpdate) {
         lbl.innerHTML = `Update available: <b>v${esc(res.latestVersion)}</b>!`;
         openModal({
           title: `Update to v${res.latestVersion}?`,
-          html: `<p style="margin:0;color:var(--muted);font-size:13.5px">Verified SHA-256 installer (${fmtBytes(res.exeSize)}).</p>`,
+          html: `<p style="margin:0;color:var(--muted);font-size:13.5px">A new version is ready to download and install (${fmtBytes(res.exeSize)}).</p>`,
           actions: [
             { label: "Later", cls: "btn-ghost", onClick: closeModal },
-            { label: "Install Now", cls: "btn-primary", onClick: async () => { closeModal(); toast("Downloading & verifying…"); await invoke("install_app_update", { expectedSha256: res.sha256 }).catch((e) => toast(`Update failed: ${e}`)); } },
+            { label: "Install Now", cls: "btn-primary", onClick: async () => { closeModal(); toast("Downloading update…"); await invoke("install_app_update", { expectedSha256: res.sha256 }).catch((e) => toast(`Update failed: ${e}`)); } },
           ],
         });
       } else lbl.textContent = `You're up to date (v${res.currentVersion}).`;
-    } catch (e) { lbl.textContent = `Could not check updates: ${e}`; }
+    } catch { lbl.textContent = "Couldn't check for updates right now."; }
   });
 }
 
@@ -2741,7 +2746,7 @@ function openAniListAuthModal(clearCookies = false) {
       }
       if (res?.error) throw new Error(res.error);
       if (!res?.code || !String(res.state || "").endsWith(`_${nonce}`)) {
-        throw new Error("Invalid OAuth callback state.");
+        throw new Error("Sign-in couldn't be verified. Please try again.");
       }
       const token = await exchangeAniListCode(res.code);
       await completeAniListToken(token);
@@ -2756,14 +2761,14 @@ function openAniListAuthModal(clearCookies = false) {
     title: "Connect AniList Account",
     html: `
       <p style="margin:0 0 12px;color:var(--muted);font-size:13px;line-height:1.5">
-        Sync your watchlists, episode progress, ratings, and AniList Social automatically with one click.
+        Sync your watchlists, episode progress, ratings, and AniList Social automatically.
       </p>
       <div style="display:flex;flex-direction:column;gap:8px">
         <button id="al-btn-inapp" class="btn-primary btn-full">${svgIcon("accountCircle", 18)}<span>Sign In In-App</span></button>
-        <button id="al-btn-browser" class="btn-teal btn-full">${svgIcon("playCircleOutline", 18)}<span>Continue in Browser (Auto Handoff)</span></button>
+        <button id="al-btn-browser" class="btn-teal btn-full">${svgIcon("playCircleOutline", 18)}<span>Continue in Browser</span></button>
       </div>
       <div style="margin-top:12px;text-align:center">
-        <button id="al-manual-toggle" class="text-link-orange" style="color:var(--muted);font-size:11.5px;font-weight:600">Having trouble? Paste token manually</button>
+        <button id="al-manual-toggle" class="text-link-orange" style="color:var(--muted);font-size:11.5px;font-weight:600">Sign in with access token instead</button>
       </div>
       <div id="al-manual-box" class="hidden" style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
         <input id="al-token-input" class="modal-input" type="password" placeholder="Paste AniList access token…" />
@@ -2925,7 +2930,7 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
     if (p.anime?.id !== anime.id || p.episode?.number !== ep.number) return;
     p.sources = sources;
     if (!sources.length) {
-      p.errorText = "No playable sources found on Torrentio or Nyaa for this episode.";
+      p.errorText = "No playable streams found for this episode right now.";
       updateWatchOverlayUI();
       return;
     }
@@ -2936,8 +2941,8 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
       if (i >= 0) startIdx = i;
     }
     await openSourceAtIndex(startIdx);
-  } catch (e) {
-    p.errorText = e.message || "Could not reach anime sources.";
+  } catch {
+    p.errorText = "Couldn't load streams right now. Please try again.";
     updateWatchOverlayUI();
   }
 }
@@ -2967,14 +2972,15 @@ async function openSourceAtIndex(idx, userPicked = false) {
 
   try {
     if (src.url && src.url.startsWith("https://")) {
-      p.loadingText = "Connecting to stream…";
+      p.loadingText = "Loading video…";
+      p.loadingSub = "";
       updateWatchOverlayUI();
       await loadIntoMpv(src.url);
     } else {
       const magnet = streamMagnet(src);
-      if (!magnet) throw new Error("Invalid torrent source.");
-      p.loadingText = "Connecting to anime stream…";
-      p.loadingSub = `Source ${idx + 1} of ${p.sources.length}`;
+      if (!magnet) throw new Error("This source isn't available right now.");
+      p.loadingText = "Loading video…";
+      p.loadingSub = `Source ${idx + 1}`;
       updateWatchOverlayUI();
       const info = await invoke("torrent_start_stream", {
         magnetUri: magnet,
@@ -2985,15 +2991,15 @@ async function openSourceAtIndex(idx, userPicked = false) {
       });
       if (p.selectedSource !== src || !p.active) return;
       p.torrentId = info.torrentId;
-      p.loadingText = "Buffering in native libmpv…";
-      p.loadingSub = info.fileName;
+      p.loadingText = "Loading video…";
+      p.loadingSub = "Preparing playback…";
       updateWatchOverlayUI();
       p.statsInterval = setInterval(async () => {
         if (!p.active || p.torrentId == null) return;
         const st = await invoke("torrent_stream_stats", { torrentId: p.torrentId }).catch(() => null);
         if (st && !p.mpv.ready) {
           p.prebufferPct = Math.min(99, Math.round(st.percent || 0));
-          p.loadingSub = `${st.percent.toFixed(1)}% • ${st.downloadSpeedMbps.toFixed(1)} Mbps • ${st.peers} peers`;
+          p.loadingSub = p.prebufferPct > 0 ? `Loading… ${p.prebufferPct}%` : "Preparing playback…";
           $("video-status-sub").textContent = p.loadingSub;
           $("video-prebuffer-wrap").classList.remove("hidden");
           $("video-prebuffer-fill").style.width = `${p.prebufferPct}%`;
@@ -3001,18 +3007,18 @@ async function openSourceAtIndex(idx, userPicked = false) {
       }, 1000);
       await loadIntoMpv(info.streamUrl);
     }
-  } catch (e) {
+  } catch {
     if (p.attemptedIndices.size < 4) {
       const nextIdx = p.sources.findIndex((_, i) => !p.attemptedIndices.has(i));
       if (nextIdx >= 0) {
-        p.loadingText = "Trying next source…";
+        p.loadingText = "Trying another source…";
         p.loadingSub = "";
         updateWatchOverlayUI();
         setTimeout(() => { if (p.active) openSourceAtIndex(nextIdx); }, 650);
         return;
       }
     }
-    p.errorText = String(e);
+    p.errorText = "Couldn't start playback. Try another source or switch Sub/Dub.";
     updateWatchOverlayUI();
   }
 }
@@ -3409,8 +3415,8 @@ function openPlayerSheet(focusSection = null) {
         <div class="sheet-section" id="ps-sec-options">
           <div class="sheet-sec-label">Playback Options</div>
           <div class="setting-row"><span class="setting-label">Autoplay Next Episode</span>${renderSwitch("ps-auto", s.autoplay)}</div>
-          <div class="setting-row"><span class="setting-label">Auto-Skip Opening (AniSkip)</span>${renderSwitch("ps-skip", s.autoSkipOp)}</div>
-          <div class="setting-row"><span class="setting-label">Persistent Fullscreen Progress Bar</span>${renderSwitch("ps-prog", s.persistentProgress)}</div>
+          <div class="setting-row"><span class="setting-label">Auto-Skip Openings</span>${renderSwitch("ps-skip", s.autoSkipOp)}</div>
+          <div class="setting-row"><span class="setting-label">Persistent Bottom Progress Bar</span>${renderSwitch("ps-prog", s.persistentProgress)}</div>
         </div>
 
         <div class="sheet-section" id="ps-sec-audio">
@@ -3418,7 +3424,7 @@ function openPlayerSheet(focusSection = null) {
           <div class="modal-list">
             ${audioTracks.length ? audioTracks.map((t) => `
               <button class="modal-option ${t.selected ? "selected" : ""}" data-ps-aid="${t.id}">
-                <span>${esc([t.title, t.lang?.toUpperCase(), t.codec].filter(Boolean).join(" · ") || `Track ${t.id}`)}</span>
+                <span>${esc([t.title, t.lang?.toUpperCase()].filter(Boolean).join(" · ") || `Audio ${t.id}`)}</span>
                 <span style="color:var(--accent);display:inline-flex">${t.selected ? svgIcon("check", 16) : ""}</span>
               </button>
             `).join("") : `<div style="color:var(--muted);font-size:12.5px">Audio tracks appear once playback starts.</div>`}
@@ -3426,7 +3432,7 @@ function openPlayerSheet(focusSection = null) {
         </div>
 
         <div class="sheet-section" id="ps-sec-subs">
-          <div class="sheet-sec-label">Subtitles &amp; Appearance (libmpv ASS / SRT)</div>
+          <div class="sheet-sec-label">Subtitles &amp; Appearance</div>
           <div class="choice-grid">${SUB_SIZES.map((sz) => `<button class="choice-tile ${Math.abs((s.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-ps-ssz="${sz.scale}">${sz.label}</button>`).join("")}</div>
           <div class="setting-row"><span class="setting-label">Black Fill Behind Subtitles</span>${renderSwitch("ps-subbg", s.subBlackFill)}</div>
           <div class="modal-list">
@@ -3436,14 +3442,14 @@ function openPlayerSheet(focusSection = null) {
             </button>
             ${subTracks.map((t) => `
               <button class="modal-option ${t.selected ? "selected" : ""}" data-ps-sid="${t.id}">
-                <span>${esc([t.title, t.lang?.toUpperCase(), t.external ? "External" : "Embedded"].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
+                <span>${esc([t.title, t.lang?.toUpperCase()].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
                 <span style="color:var(--accent);display:inline-flex">${t.selected ? svgIcon("check", 16) : ""}</span>
               </button>
             `).join("")}
-            ${extSubs.length ? `<div class="sheet-sec-label" style="margin-top:6px">OpenSubtitles Online</div>` : ""}
+            ${extSubs.length ? `<div class="sheet-sec-label" style="margin-top:6px">More Subtitles</div>` : ""}
             ${extSubs.slice(0, 12).map((sub, i) => `
               <button class="modal-option ${p.activeExtSubUrl === sub.url ? "selected" : ""}" data-ps-ext="${i}">
-                <span>${esc((sub.lang || "EN").toUpperCase())} (Cloud #${i + 1})</span>
+                <span>${esc((sub.lang || "EN").toUpperCase())} #${i + 1}</span>
                 <span style="color:var(--accent);display:inline-flex">${p.activeExtSubUrl === sub.url ? svgIcon("check", 16) : svgIcon("add", 16)}</span>
               </button>
             `).join("")}
@@ -3455,23 +3461,22 @@ function openPlayerSheet(focusSection = null) {
           <div class="modal-list">
             ${p.offlinePath ? `
               <button class="modal-option ${!p.selectedSource ? "selected" : ""}" id="ps-src-off">
-                <div><div style="font-weight:700">Saved on Device</div><div style="font-size:11.5px;color:var(--teal)">Offline file</div></div>
+                <div><div style="font-weight:700">Saved on Device</div><div style="font-size:11.5px;color:var(--teal)">Ready offline</div></div>
                 <span style="color:var(--accent);display:inline-flex">${!p.selectedSource ? svgIcon("check", 16) : ""}</span>
               </button>
             ` : ""}
             ${p.sources.length ? p.sources.slice(0, 14).map((src, i) => {
               const q = streamQuality(src) || "HD";
-              const seeds = streamSeeds(src);
-              const dub = streamIsDub(src) ? "Dual/Dub" : "Sub";
-              const firstLine = String(src.title || src.name || "").split("\n")[0].slice(0, 70);
+              const dub = streamIsDub(src) ? "English Dub" : "Subtitled";
+              const subTags = [i === 0 ? "Recommended" : null, dub].filter(Boolean).join(" · ");
               const sel = i === p.sourceIdx && p.selectedSource;
               return `
                 <button class="modal-option ${sel ? "selected" : ""}" data-ps-src="${i}">
-                  <div style="min-width:0"><div style="font-weight:700">Source ${i + 1} · ${esc(q)} · ${dub} · ${seeds} peers</div><div style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(firstLine)}</div></div>
+                  <div style="min-width:0"><div style="font-weight:700">Source ${i + 1} · ${esc(q)}</div><div style="font-size:11.5px;color:var(--muted)">${esc(subTags)}</div></div>
                   <span style="color:var(--accent);display:inline-flex;flex-shrink:0">${sel ? svgIcon("check", 16) : ""}</span>
                 </button>
               `;
-            }).join("") : `<div style="color:var(--muted);font-size:12.5px">No online sources loaded yet.</div>`}
+            }).join("") : `<div style="color:var(--muted);font-size:12.5px">No sources loaded yet.</div>`}
           </div>
         </div>
       </div>
@@ -3543,6 +3548,7 @@ function renderCurrentView(opts = {}) {
   updateRailUI();
   updateTopbar();
   const container = $("view-container");
+  container.classList.remove("detail-locked");
   if (state.detailStack.length > 0) { renderDetail(container, state.detailStack[state.detailStack.length - 1]); return; }
   if (state.tab === "home") renderHome(container);
   else if (state.tab === "list") renderMyLists(container);
@@ -3611,6 +3617,7 @@ async function init() {
   $("btn-player-prev").addEventListener("click", () => { const pr = getAdjacentEpisode(-1); if (pr) startAnimePlayback(state.player.anime, pr.number, state.player.mapping); });
   $("btn-player-mute").addEventListener("click", () => invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}));
   $("volume-slider").addEventListener("input", (e) => invoke("mpv_set_volume", { volume: Number(e.target.value) }).catch(() => {}));
+  $("btn-player-skip85").addEventListener("click", () => invoke("mpv_seek_relative", { deltaSeconds: 85 }).catch(() => {}));
   $("btn-player-subdub").addEventListener("click", () => {
     state.settings.preferDub = !state.settings.preferDub;
     saveStore("settings", state.settings);

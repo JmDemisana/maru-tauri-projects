@@ -837,8 +837,6 @@ export function streamDetailSummary(s, index, episode, seasonEpisodes) {
   if (s.url && s.url.startsWith("https://")) tags.push("Direct stream");
   const mb = streamSizeMb(s);
   if (mb) tags.push(mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
-  const seeds = streamSeeds(s);
-  if (seeds != null) tags.push(`${seeds} peers`);
   const raw = `${s.name || ""} ${s.title || ""}`;
   if (/\batmos\b/i.test(raw)) tags.push("Dolby Atmos");
   else if (/\b(?:ddp?5\.?1|5\.1|eac3|ac3|dts)\b/i.test(raw)) tags.push("Surround 5.1");
@@ -1112,25 +1110,25 @@ export async function simklFetchLibrarySnapshot(token) {
 
 export async function runMovieDiagnostics(onStep) {
   const checks = [
-    ["Cinemeta Catalog", () => proxyJson(`${CINEMETA}/catalog/movie/top.json`, { timeoutMs: 8000 })],
-    ["Ani.zip Anime Filter", () => proxyJson(`${ANIZIP}?imdb_id=tt0944947`, { timeoutMs: 8000 })],
-    ["Torrentio Streams", () => proxyJson(`${TORRENTIO}/stream/movie/tt0133093.json`, { timeoutMs: 10000 })],
-    ["OpenSubtitles", () => proxyJson(`${OPENSUBS[0]}/subtitles/movie/tt0133093.json`, { timeoutMs: 8000 })],
-    ["IntroDB Segments", () => proxyJson(`${INTRODB}?imdb_id=tt0944947&season=1&episode=1`, { timeoutMs: 7000 })],
-    ["SIMKL API", () => proxyJson(`https://api.simkl.com/movies/trending/?client_id=${SIMKL_CLIENT_ID}`, { timeoutMs: 8000 })],
+    ["Catalog", () => proxyJson(`${CINEMETA}/catalog/movie/top.json`, { timeoutMs: 8000 })],
+    ["Episode Info", () => proxyJson(`${ANIZIP}?imdb_id=tt0944947`, { timeoutMs: 8000 })],
+    ["Streaming", () => proxyJson(`${TORRENTIO}/stream/movie/tt0133093.json`, { timeoutMs: 10000 })],
+    ["Subtitles", () => proxyJson(`${OPENSUBS[0]}/subtitles/movie/tt0133093.json`, { timeoutMs: 8000 })],
+    ["Intro Skip Timers", () => proxyJson(`${INTRODB}?imdb_id=tt0944947&season=1&episode=1`, { timeoutMs: 7000 })],
+    ["SIMKL Account Sync", () => proxyJson(`https://api.simkl.com/movies/trending/?client_id=${SIMKL_CLIENT_ID}`, { timeoutMs: 8000 })],
   ];
   const results = [];
   for (let i = 0; i < checks.length; i++) {
     const [name, fn] = checks[i];
     const t0 = performance.now();
-    onStep?.(i, checks.length, `Testing ${name}…`);
+    onStep?.(i, checks.length, `Checking ${name}…`);
     try {
       await fn();
-      results.push({ name, ok: true, ms: Math.round(performance.now() - t0), detail: "OK" });
-    } catch (e) {
-      results.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: String(e.message || e) });
+      results.push({ name, ok: true, ms: Math.round(performance.now() - t0), detail: "Connected" });
+    } catch {
+      results.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: "Unavailable" });
     }
   }
-  onStep?.(checks.length, checks.length, "Diagnostics complete");
+  onStep?.(checks.length, checks.length, "Connection check complete");
   return results;
 }

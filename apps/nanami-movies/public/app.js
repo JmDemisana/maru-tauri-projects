@@ -1029,9 +1029,11 @@ async function renderDetail(container, entry) {
 
   const isSeriesWithEps = title.kind === "SERIES" && seasons.length > 0;
 
+  container.classList.add("detail-locked");
   container.innerHTML = `
+  <div class="detail-screen">
     <div class="detail-hero">
-      <button id="det-back-btn" class="floating-back-btn" title="Back (Alt+Left)">${svgIcon("arrowBack", 20)}</button>
+      <button id="det-back-btn" class="floating-back-btn" title="Back">${svgIcon("arrowBack", 20)}</button>
       <img class="detail-hero-bg" src="${esc(title.backdrop || title.poster || "")}" alt="" />
       <div class="detail-hero-grad"></div>
       <div class="detail-hero-row">
@@ -1048,7 +1050,7 @@ async function renderDetail(container, entry) {
     </div>
 
     <div class="detail-split">
-      <!-- LEFT COLUMN: Mobile Action Stack + Overview + Cast & Details -->
+      <!-- LEFT COLUMN: Pinned Mobile Action Stack + Overview + Cast & Details -->
       <div class="detail-left-col">
         <div class="detail-below-hero">
           <div class="detail-cta-stack">
@@ -1101,12 +1103,13 @@ async function renderDetail(container, entry) {
         </div>
       </div>
 
-      <!-- RIGHT COLUMN: Episodes / Sets (or More Like This for Movies) -->
+      <!-- RIGHT COLUMN: Independent Scrolling Episodes / Sets (or More Like This for Movies) -->
       <div class="detail-right-col">
-        ${isSeriesWithEps ? `<div class="nx-tabs-top" style="padding:0" id="det-tabs"></div>` : `<h3 class="detail-right-title">More Like This</h3>`}
-        <div id="detail-body"></div>
+        ${isSeriesWithEps ? `<div class="nx-tabs-top" style="padding:0;flex-shrink:0" id="det-tabs"></div>` : `<h3 class="detail-right-title">More Like This</h3>`}
+        <div id="detail-body" class="detail-right-scroll"></div>
       </div>
     </div>
+  </div>
   `;
 
   container.querySelector("#det-back-btn").addEventListener("click", navigateBack);
@@ -1310,6 +1313,14 @@ async function renderDetail(container, entry) {
         card.title = allWatched ? "Right-click to mark unwatched" : "Right-click to mark watched";
 
         const dlDone = dl?.state === "COMPLETE";
+        const canPlay = eps.some((e) => e.available) || anchor.available || dlDone;
+        const canDownload = !dlDone && (eps.some((e) => e.available) || anchor.available);
+        const showDlPill = dlDone || (dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED" || dl.state === "FAILED")) || canDownload;
+        if (!canPlay) {
+          card.style.opacity = "0.58";
+          card.style.cursor = "default";
+          card.title = singleEp.releasedAt ? `Airs ${String(singleEp.releasedAt).slice(0, 10)}` : "Not yet released";
+        }
         const dlBtnHtml = dlDone ? `${svgIcon("downloadDone", 14)}<span>Remove</span>`
           : dl?.state === "DOWNLOADING" || dl?.state === "QUEUED" ? `${svgIcon("close", 14)}<span>Cancel</span>`
             : dl?.state === "FAILED" ? `${svgIcon("refresh", 14)}<span>Retry</span>`
@@ -1350,20 +1361,22 @@ async function renderDetail(container, entry) {
         card.innerHTML = `
           <div class="ep-thumb-col">
             ${thumbsHtml}
-            <button class="ep-dl-pill ${dlDone ? "done" : ""}">${dlBtnHtml}</button>
+            ${showDlPill ? `<button class="ep-dl-pill ${dlDone ? "done" : ""}">${dlBtnHtml}</button>` : ""}
           </div>
           <div class="ep-info-col">${textsHtml}</div>
         `;
-        card.addEventListener("click", () => startPlayback(title, anchor));
-        card.addEventListener("contextmenu", async (e) => {
-          e.preventDefault();
-          for (const ep of eps) await toggleEpisodeWatched(title, ep, !allWatched);
-          delete state.progress[slotResumeKey(title.refKey, anchor.season, anchor.episode)];
-          await saveStore("progress", state.progress);
-          toast(allWatched ? (inSetSeason ? `Marked Set ${setNum} unwatched` : `Marked E${singleEp.episode} unwatched`) : (inSetSeason ? `Marked Set ${setNum} watched` : `Marked E${singleEp.episode} watched`));
-          renderEpisodeCards(currentGroups);
-        });
-        card.querySelector(".ep-dl-pill").addEventListener("click", (e) => {
+        if (canPlay) {
+          card.addEventListener("click", () => startPlayback(title, anchor));
+          card.addEventListener("contextmenu", async (e) => {
+            e.preventDefault();
+            for (const ep of eps) await toggleEpisodeWatched(title, ep, !allWatched);
+            delete state.progress[slotResumeKey(title.refKey, anchor.season, anchor.episode)];
+            await saveStore("progress", state.progress);
+            toast(allWatched ? (inSetSeason ? `Marked Set ${setNum} unwatched` : `Marked E${singleEp.episode} unwatched`) : (inSetSeason ? `Marked Set ${setNum} watched` : `Marked E${singleEp.episode} watched`));
+            renderEpisodeCards(currentGroups);
+          });
+        }
+        card.querySelector(".ep-dl-pill")?.addEventListener("click", (e) => {
           e.stopPropagation();
           if (dlDone) {
             confirmDeleteSingleDownload(dl, () => renderEpisodeCards(currentGroups));
@@ -2002,7 +2015,7 @@ function renderSettings(container) {
           ${renderSwitch("set-autoplay", s.autoplay)}
         </div>
         <div class="setting-row">
-          <div><div class="setting-label">Auto-Skip Verified Intros</div><div class="setting-sub">Skips IntroDB intro segments automatically.</div></div>
+          <div><div class="setting-label">Auto-Skip Intros</div><div class="setting-sub">Jumps past verified title openings automatically.</div></div>
           ${renderSwitch("set-autoskip", s.autoSkipIntro)}
         </div>
         <div class="setting-row">
@@ -2058,34 +2071,29 @@ function renderSettings(container) {
         </div>
       </div>
 
-      <!-- 5. Offline Downloads & About -->
+      <!-- 5. Downloads & About -->
       <div class="card-panel">
         <div class="section-head">
           <span class="section-head-ic green">${svgIcon("downloadDone", 20)}</span>
-          <h3 class="section-head-title">Offline Downloads &amp; About</h3>
+          <h3 class="section-head-title">Downloads &amp; About</h3>
         </div>
         <div class="setting-row">
           <div>
             <div style="font-size:13.5px;font-weight:700;color:var(--green)">${dlDone.length} Offline ${dlDone.length === 1 ? "Video" : "Videos"} Saved • ${fmtBytes(dlBytes) || "0 MB"}</div>
-            <div class="setting-sub">Nanami Movies Desktop v${esc(state.appVersion)} • Native libmpv + librqbit</div>
+            <div class="setting-sub">Nanami Movies v${esc(state.appVersion)}</div>
           </div>
           <button id="btn-open-dls" class="btn-ghost btn-sm">Open Downloads</button>
         </div>
 
         <div class="card-divider"></div>
-        <div id="update-status-text" class="setting-sub">SHA-256 verified updates &amp; service health diagnostics.</div>
+        <div id="update-status-text" class="setting-sub">Updates download and install automatically.</div>
         <div class="btn-row-equal">
           <button id="btn-check-update" class="btn-ghost">Check for Updates</button>
-          <button id="btn-run-diag" class="btn-ghost">Generate Log Dump</button>
+          <button id="btn-run-diag" class="btn-ghost">Check Connection</button>
         </div>
         <div id="diag-status" class="setting-sub hidden"></div>
         <div id="diag-results" class="modal-list hidden"></div>
-        <button id="btn-copy-diag" class="btn-primary btn-full hidden">Copy Log Dump</button>
-
-        <div class="card-divider"></div>
-        <div class="setting-sub" style="line-height:1.6">
-          <b>Keyboard:</b> Space/K Play · J/L/Arrows Seek · Up/Down Volume · M Mute · F Fullscreen · N/P Next/Prev · S Sources · C Subs · [/] Speed · 0-9 Seek % · Alt+Left Back · Ctrl+K Search
-        </div>
+        <button id="btn-copy-diag" class="btn-primary btn-full hidden">Copy Connection Report</button>
       </div>
     </div>
   `;
@@ -2166,38 +2174,38 @@ function renderSettings(container) {
     const copyBtn = container.querySelector("#btn-copy-diag");
     st.classList.remove("hidden");
     listEl.classList.remove("hidden");
-    listEl.innerHTML = `<div class="diag-row">Running service checks…</div>`;
-    const results = await runMovieDiagnostics((i, total, msg) => { st.textContent = `[${i}/${total}] ${msg}`; });
-    st.textContent = "Diagnostics complete.";
+    listEl.innerHTML = `<div class="diag-row">Checking connection…</div>`;
+    const results = await runMovieDiagnostics((i, total, msg) => { st.textContent = `${msg} (${i}/${total})`; });
+    st.textContent = "Connection check complete.";
     listEl.innerHTML = results.map((r) => `
       <div class="diag-row">
         <span>${esc(r.name)}</span>
-        <span style="color:${r.ok ? "var(--green)" : "var(--error)"};font-weight:700">${r.ok ? `OK (${r.ms}ms)` : esc(r.detail)}</span>
+        <span style="color:${r.ok ? "var(--green)" : "var(--error)"};font-weight:700">${r.ok ? "Connected" : "Unavailable"}</span>
       </div>
     `).join("");
     lastDiagText = [
-      `Nanami Movies Desktop v${state.appVersion} Diagnostics (${new Date().toISOString()})`,
-      `SIMKL: ${activeSimkl() ? "Connected (redacted)" : "Guest"}`,
-      `Offline Vault: ${dlDone.length} items (${fmtBytes(dlBytes) || "0 MB"})`,
-      ...results.map((r) => `- ${r.name}: ${r.ok ? `OK (${r.ms}ms)` : `FAIL (${r.detail})`}`),
+      `Nanami Movies v${state.appVersion} Connection Report (${new Date().toISOString()})`,
+      `SIMKL: ${activeSimkl() ? "Connected" : "Guest"}`,
+      `Saved Downloads: ${dlDone.length} items (${fmtBytes(dlBytes) || "0 MB"})`,
+      ...results.map((r) => `- ${r.name}: ${r.ok ? "Connected" : "Unavailable"}`),
     ].join("\n");
     copyBtn.classList.remove("hidden");
   });
   container.querySelector("#btn-copy-diag").addEventListener("click", () => {
     if (!lastDiagText) return;
-    navigator.clipboard?.writeText(lastDiagText).then(() => toast("Copied diagnostic log dump!"));
+    navigator.clipboard?.writeText(lastDiagText).then(() => toast("Copied connection report."));
   });
 
   container.querySelector("#btn-check-update").addEventListener("click", async () => {
     const lbl = container.querySelector("#update-status-text");
-    lbl.textContent = "Checking GitHub Releases…";
+    lbl.textContent = "Checking for updates…";
     try {
       const res = await invoke("check_app_update");
       if (res.hasUpdate) {
         lbl.innerHTML = `Update available: <b>v${esc(res.latestVersion)}</b>!`;
         openModal({
           title: `Update to v${res.latestVersion}?`,
-          html: `<p style="margin:0;color:var(--muted);font-size:13.5px">Verified SHA-256 installer (${fmtBytes(res.exeSize)}).</p>`,
+          html: `<p style="margin:0;color:var(--muted);font-size:13.5px">A new version is ready to download and install (${fmtBytes(res.exeSize)}).</p>`,
           actions: [
             { label: "Later", cls: "btn-ghost", onClick: closeModal },
             {
@@ -2205,8 +2213,8 @@ function renderSettings(container) {
               cls: "btn-primary",
               onClick: async () => {
                 closeModal();
-                toast("Downloading & verifying update…");
-                await invoke("install_app_update", { expectedSha256: res.sha256 }).catch((e) => toast(`Update failed: ${e}`));
+                toast("Downloading update…");
+                await invoke("install_app_update", { expectedSha256: res.sha256 }).catch(() => toast("Update couldn't be installed. Try again later."));
               },
             },
           ],
@@ -2214,8 +2222,8 @@ function renderSettings(container) {
       } else {
         lbl.textContent = `You're up to date (v${res.currentVersion}).`;
       }
-    } catch (e) {
-      lbl.textContent = `Could not check updates: ${e}`;
+    } catch {
+      lbl.textContent = "Couldn't check for updates right now.";
     }
   });
 }
@@ -2321,14 +2329,14 @@ function startSimklPinAuth(clearCookies = false) {
       }
       if (res?.error) throw new Error(res.error);
       if (!res?.code || !String(res.state || "").endsWith(`_${nonce}`)) {
-        throw new Error("Invalid SIMKL OAuth callback state.");
+        throw new Error("Sign-in couldn't be verified. Please try again.");
       }
       const tokenData = await simklExchangePkceCode(res.code, verifier);
       await completeSimklToken(tokenData.access_token);
     } catch (e) {
       closeModal();
       const msg = String(e?.message || e || "");
-      if (!/cancel/i.test(msg)) toast(`SIMKL sign-in error: ${msg}`);
+      if (!/cancel/i.test(msg)) toast(`Couldn't sign in to SIMKL: ${msg}`);
     }
   };
 
@@ -2336,14 +2344,14 @@ function startSimklPinAuth(clearCookies = false) {
     title: "Connect SIMKL Account",
     html: `
       <p style="margin:0 0 12px;color:var(--muted);font-size:13px;line-height:1.5">
-        Sync your movies, TV shows, watch history, and 1-10 ratings automatically with one click.
+        Sync your movies, TV shows, watch history, and ratings automatically.
       </p>
       <div style="display:flex;flex-direction:column;gap:8px">
         <button id="sk-btn-inapp" class="btn-primary btn-full">${svgIcon("accountCircle", 18)}<span>Sign In In-App</span></button>
-        <button id="sk-btn-browser" class="btn-ghost btn-full" style="border-color:var(--accent)">${svgIcon("playCircleOutline", 18)}<span>Continue in Browser (Auto Handoff)</span></button>
+        <button id="sk-btn-browser" class="btn-ghost btn-full" style="border-color:var(--accent)">${svgIcon("playCircleOutline", 18)}<span>Continue in Browser</span></button>
       </div>
       <div style="margin-top:12px;text-align:center">
-        <button id="sk-pin-fallback" class="text-link-red" style="color:var(--muted);font-size:11.5px;font-weight:600">Use Device PIN Code instead</button>
+        <button id="sk-pin-fallback" class="text-link-red" style="color:var(--muted);font-size:11.5px;font-weight:600">Sign in with a code instead</button>
       </div>
     `,
     actions: [{ label: "Cancel", cls: "btn-ghost", onClick: closeModal }],
@@ -2640,15 +2648,15 @@ async function openSourceAtIndex(idx, userPicked = false) {
 
   try {
     if (src.url && src.url.startsWith("https://")) {
-      p.loadingText = "Connecting to direct stream…";
+      p.loadingText = "Loading video…";
       p.loadingSub = "";
       updateWatchOverlayUI();
       await loadIntoMpv(src.url);
     } else {
       const magnet = streamMagnet(src);
-      if (!magnet) throw new Error("Invalid torrent source.");
-      p.loadingText = "Connecting to video stream…";
-      p.loadingSub = `Source ${idx + 1} of ${p.sources.length}`;
+      if (!magnet) throw new Error("This source isn't available right now.");
+      p.loadingText = "Loading video…";
+      p.loadingSub = `Trying source ${idx + 1} of ${p.sources.length}`;
       updateWatchOverlayUI();
       const info = await invoke("torrent_start_stream", {
         magnetUri: magnet,
@@ -2659,15 +2667,15 @@ async function openSourceAtIndex(idx, userPicked = false) {
       });
       if (p.selectedSource !== src || !p.active) return;
       p.torrentId = info.torrentId;
-      p.loadingText = "Buffering stream…";
-      p.loadingSub = info.fileName;
+      p.loadingText = "Loading video…";
+      p.loadingSub = "Preparing playback…";
       updateWatchOverlayUI();
       p.statsInterval = setInterval(async () => {
         if (!p.active || p.torrentId == null) return;
         const st = await invoke("torrent_stream_stats", { torrentId: p.torrentId }).catch(() => null);
         if (st && !p.mpv.ready) {
           p.prebufferPct = Math.min(99, Math.round(st.percent || 0));
-          p.loadingSub = `${st.percent.toFixed(1)}% • ${st.downloadSpeedMbps.toFixed(1)} Mbps • ${st.peers} peers`;
+          p.loadingSub = p.prebufferPct > 0 ? `Loading… ${p.prebufferPct}%` : "Preparing playback…";
           $("video-status-sub").textContent = p.loadingSub;
           $("video-prebuffer-wrap").classList.remove("hidden");
           $("video-prebuffer-fill").style.width = `${p.prebufferPct}%`;
@@ -2675,19 +2683,19 @@ async function openSourceAtIndex(idx, userPicked = false) {
       }, 1000);
       await loadIntoMpv(info.streamUrl);
     }
-  } catch (e) {
+  } catch {
     // Auto-fallback up to 4 sources!
     if (p.attemptedIndices.size < 4) {
       const nextIdx = p.sources.findIndex((_, i) => !p.attemptedIndices.has(i));
       if (nextIdx >= 0) {
-        p.loadingText = "Trying next source…";
+        p.loadingText = "Trying another source…";
         p.loadingSub = "";
         updateWatchOverlayUI();
         setTimeout(() => { if (p.active) openSourceAtIndex(nextIdx); }, 650);
         return;
       }
     }
-    p.errorText = String(e);
+    p.errorText = "Couldn't start playback. Try switching sources.";
     updateWatchOverlayUI();
   }
 }
@@ -3226,7 +3234,7 @@ function openPlayerSheet(focusSection = null) {
           <div class="modal-list">
             ${audioTracks.length ? audioTracks.map((t) => `
               <button class="modal-option ${t.selected ? "selected" : ""}" data-ps-aid="${t.id}">
-                <span>${esc([t.title, languageName(t.lang), t.codec].filter(Boolean).join(" · ") || `Track ${t.id}`)}</span>
+                <span>${esc([t.title, languageName(t.lang)].filter(Boolean).join(" · ") || `Track ${t.id}`)}</span>
                 <span>${t.selected ? svgIcon("check", 16) : ""}</span>
               </button>
             `).join("") : `<div style="color:var(--muted);font-size:12.5px">Audio tracks appear once playback starts.</div>`}
@@ -3248,14 +3256,14 @@ function openPlayerSheet(focusSection = null) {
             </button>
             ${embeddedSubs.map((t) => `
               <button class="modal-option ${t.selected ? "selected" : ""}" data-ps-sid="${t.id}">
-                <span>${esc([t.title, languageName(t.lang), t.external ? "External" : "Embedded"].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
+                <span>${esc([t.title, languageName(t.lang)].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
                 <span>${t.selected ? svgIcon("check", 16) : ""}</span>
               </button>
             `).join("")}
-            ${extSubs.length ? `<div style="font-size:11px;color:var(--accent);font-weight:800;margin-top:6px">OpenSubtitles Online</div>` : ""}
+            ${extSubs.length ? `<div style="font-size:11px;color:var(--accent);font-weight:800;margin-top:6px">More Subtitles</div>` : ""}
             ${extSubs.slice(0, 14).map((sub, i) => `
               <button class="modal-option ${p.activeExtSubUrl === sub.url ? "selected" : ""}" data-ps-ext="${i}">
-                <span>${esc(languageName(sub.lang))} (Cloud #${i + 1})</span>
+                <span>${esc(languageName(sub.lang))} #${i + 1}</span>
                 <span>${p.activeExtSubUrl === sub.url ? svgIcon("check", 16) : svgIcon("add", 16)}</span>
               </button>
             `).join("")}
@@ -3271,7 +3279,7 @@ function openPlayerSheet(focusSection = null) {
             <button id="ps-refresh-src" class="text-link-red" style="padding:0">Refresh</button>
           </div>
           <div class="modal-list">
-            ${p.offlinePath ? `<button class="modal-option ${!p.selectedSource ? "selected" : ""}" id="ps-src-offline"><div><div style="font-weight:700">Saved on Device</div><div style="font-size:11.5px;color:var(--green)">Offline file</div></div><span>${!p.selectedSource ? svgIcon("check", 16) : ""}</span></button>` : ""}
+            ${p.offlinePath ? `<button class="modal-option ${!p.selectedSource ? "selected" : ""}" id="ps-src-offline"><div><div style="font-weight:700">Saved on Device</div><div style="font-size:11.5px;color:var(--green)">Ready offline</div></div><span>${!p.selectedSource ? svgIcon("check", 16) : ""}</span></button>` : ""}
             ${p.sources.length ? p.sources.slice(0, 14).map((src, i) => {
               const q = streamQuality(src);
               const label = q ? `Source ${i + 1} • ${q}` : `Source ${i + 1}`;
@@ -3359,6 +3367,7 @@ function renderCurrentView(opts = {}) {
   updateRailUI();
   updateTopbar();
   const container = $("view-container");
+  container.classList.remove("detail-locked");
   if (state.detailStack.length > 0) {
     renderDetail(container, state.detailStack[state.detailStack.length - 1]);
     return;

@@ -95,18 +95,18 @@ export async function aniListQuery(query, variables = {}, token = null) {
   if (res.status === 429) {
     const retryHdr = res.headers?.["retry-after"] || res.headers?.["Retry-After"];
     const sec = Math.max(10, Math.min(120, parseInt(retryHdr || "60", 10) || 60));
-    throw new AniListError(`AniList API rate limits were triggered. Trying again in ${sec}s…`, "rate_limit", sec);
+    throw new AniListError(`AniList is busy right now. Trying again in ${sec}s…`, "rate_limit", sec);
   }
   if (res.status >= 500) {
-    throw new AniListError(`AniList server returned HTTP ${res.status}. Try again shortly.`, "server", 0);
+    throw new AniListError("AniList is temporarily unavailable. Try again shortly.", "server", 0);
   }
   if (!res.ok) {
-    throw new AniListError(`AniList request failed (HTTP ${res.status}).`, "network", 0);
+    throw new AniListError("Couldn't reach AniList right now. Please try again.", "network", 0);
   }
   const parsed = JSON.parse(res.body);
   if (parsed.errors?.length) {
-    const msg = parsed.errors[0].message || "AniList GraphQL error";
-    if (/too many requests/i.test(msg)) throw new AniListError("AniList API rate limits were triggered.", "rate_limit", 60);
+    const msg = parsed.errors[0].message || "Couldn't load data from AniList.";
+    if (/too many requests/i.test(msg)) throw new AniListError("AniList is busy right now. Please try again shortly.", "rate_limit", 60);
     throw new AniListError(msg, "graphql", 0);
   }
   return parsed.data;
@@ -385,7 +385,7 @@ export async function searchAniListUsers(search, token = null) {
 export async function fetchAnimeDetails(id, token = null) {
   const key = `${id}:${token ? "auth" : "anon"}`;
   if (detailCache.has(key)) return detailCache.get(key);
-  const q = `query($id: Int) {
+  const q = `query($id: Int!) {
     Media(id: $id, type: ANIME) {
       ${CARD_FIELDS}
       tags { name rank isMediaSpoiler isAdult }
@@ -397,10 +397,10 @@ export async function fetchAnimeDetails(id, token = null) {
           node { id idMal type format status episodes season seasonYear averageScore genres isAdult title { romaji english native } coverImage { extraLarge large } bannerImage }
         }
       }
-      recommendations(page: 1, perPage: 14, sort: RATING_DESC) {
+      recommendations(page: 1, perPage: 16, sort: RATING_DESC) {
         nodes { mediaRecommendation { ${CARD_FIELDS} } }
       }
-      characters(page: 1, perPage: 16, sort: [ROLE, RELEVANCE]) {
+      characters(page: 1, perPage: 20, sort: [ROLE, RELEVANCE]) {
         edges {
           role
           node { id name { full } image { large medium } }
@@ -408,9 +408,8 @@ export async function fetchAnimeDetails(id, token = null) {
         }
       }
     }
-    ${token ? `friends: Page(page: 1, perPage: 12) { mediaList(mediaId: $id, isFollowing: true, sort: UPDATED_TIME_DESC) { status progress score user { id name avatar { medium } } } }` : ""}
   }`;
-  const data = await aniListQuery(q, { id }, token);
+  const data = await aniListQuery(q, { id: Number(id) }, token);
   const m = data.Media;
   const anime = normalizeAnime(m);
   if (anime) {
@@ -432,7 +431,32 @@ export async function fetchAnimeDetails(id, token = null) {
       vaEn: (e.voiceActors || []).find((v) => /english/i.test(v.languageV2 || "")) || null,
     }));
     anime.hasEnglishDub = anime.hasEnglishDub || anime.characters.some((c) => !!c.vaEn);
-    anime.friendsWatching = data.friends?.mediaList || [];
+    anime.friendsWatching = [];
+    if (token) {
+      try {
+        const fq = `query($mediaId: Int!) {
+          Page(page: 1, perPage: 15) {
+            activities(mediaId: $mediaId, isFollowing: true, type_in: [ANIME_LIST], sort: ID_DESC) {
+              ... on ListActivity {
+                status progress
+                user { id name avatar { medium } }
+              }
+            }
+          }
+        }`;
+        const fData = await aniListQuery(fq, { mediaId: Number(id) }, token);
+        const seen = new Set();
+        for (const act of fData.Page?.activities || []) {
+          if (!act?.user?.id || seen.has(act.user.id)) continue;
+          seen.add(act.user.id);
+          anime.friendsWatching.push({
+            status: act.status || "watched",
+            progress: act.progress || "",
+            user: act.user,
+          });
+        }
+      } catch {}
+    }
     detailCache.set(key, anime);
   }
   return anime;
@@ -649,11 +673,28 @@ export async function uploadImageToCatbox(file) {
 }
 
 // ============================================================================
-// Episode Metadata via ANI.ZIP + Kitsu fallback
+// Episode Metadata (Strictly Released-Only Episodes Matching Android!)
 // ============================================================================
+export function latestReleasedEpisode(anime) {
+  if (!anime) return null;
+  if (String(anime.status || "").toUpperCase() === "NOT_YET_RELEASED") return 0;
+  if (String(anime.status || "").toUpperCase() === "FINISHED") {
+    return anime.episodesCount > 0 ? anime.episodesCount : null;
+  }
+  if (anime.nextAiring?.episode > 0) return anime.nextAiring.episode - 1;
+  return null;
+}
+
 export async function fetchAnimeMappingAndEpisodes(anime) {
-  if (mappingCache.has(anime.id)) return mappingCache.get(anime.id);
+  const maxReleased = latestReleasedEpisode(anime);
+  const cacheKey = `${anime.id}:${maxReleased ?? "all"}`;
+  if (mappingCache.has(cacheKey)) return mappingCache.get(cacheKey);
   let mapping = { kitsuId: null, imdbId: null, malId: anime.idMal || null, seasonNumber: 1, episodes: [] };
+  if (maxReleased === 0) {
+    mappingCache.set(cacheKey, mapping);
+    return mapping;
+  }
+  const nowMs = Date.now();
   try {
     const doc = await proxyJson(`${ANIZIP}?anilist_id=${anime.id}`, { timeoutMs: 10000 });
     const ids = doc.mappings || {};
@@ -665,13 +706,19 @@ export async function fetchAnimeMappingAndEpisodes(anime) {
     for (const [key, ep] of Object.entries(rawEps)) {
       const num = parseInt(ep.episodeNumber || key, 10);
       if (!Number.isFinite(num) || num <= 0) continue;
+      if (maxReleased != null && num > maxReleased) continue;
+      const airRaw = ep.airDateUtc || ep.airdate || null;
+      if (airRaw) {
+        const airMs = Date.parse(airRaw);
+        if (Number.isFinite(airMs) && airMs > nowMs) continue;
+      }
       if (ep.seasonNumber && num === 1) mapping.seasonNumber = ep.seasonNumber;
       list.push({
         number: num,
         title: ep.title?.en || ep.title?.["x-jat"] || `Episode ${num}`,
         overview: ep.overview || ep.summary || "",
         thumbnail: ep.image || anime.banner || anime.poster || null,
-        airdate: ep.airdate || null,
+        airdate: airRaw,
         runtime: ep.length || ep.runtime || anime.duration || null,
       });
     }
@@ -680,8 +727,10 @@ export async function fetchAnimeMappingAndEpisodes(anime) {
   } catch {}
 
   if (!mapping.episodes.length) {
-    const count = Math.max(1, anime.episodesCount || (anime.format === "MOVIE" || anime.format === "MUSIC" ? 1 : 12));
-    mapping.episodes = Array.from({ length: count }, (_, i) => ({
+    const fallbackCount = maxReleased != null
+      ? maxReleased
+      : Math.max(1, anime.episodesCount || (anime.format === "MOVIE" || anime.format === "MUSIC" ? 1 : 12));
+    mapping.episodes = Array.from({ length: Math.max(0, fallbackCount) }, (_, i) => ({
       number: i + 1,
       title: anime.format === "MOVIE" || anime.format === "MUSIC" ? anime.title : `Episode ${i + 1}`,
       overview: "",
@@ -690,7 +739,7 @@ export async function fetchAnimeMappingAndEpisodes(anime) {
     }));
   }
 
-  mappingCache.set(anime.id, mapping);
+  mappingCache.set(cacheKey, mapping);
   return mapping;
 }
 
@@ -830,24 +879,24 @@ export async function findAniSkipSegments(malId, epNum) {
 
 export async function runAnimeDiagnostics(onStep) {
   const checks = [
-    ["AniList GraphQL", () => aniListQuery("query { Page(page:1,perPage:1){ media(type:ANIME,sort:TRENDING_DESC){ id } } }")],
-    ["ANI.ZIP Mappings", () => proxyJson(`${ANIZIP}?anilist_id=154587`, { timeoutMs: 8000 })],
-    ["Torrentio Anime", () => proxyJson(`${TORRENTIO}/stream/series/kitsu:46474:1.json`, { timeoutMs: 10000 })],
-    ["Nyaa RSS", () => proxyFetch("https://nyaa.si/?page=rss&q=frieren&c=1_2&f=0", { timeoutMs: 8000 })],
-    ["AniSkip API", () => proxyJson(`${ANISKIP}/52991/1?types[]=op&episodeLength=0`, { timeoutMs: 6000 })],
+    ["AniList Account & Catalog", () => aniListQuery("query { Page(page:1,perPage:1){ media(type:ANIME,sort:TRENDING_DESC){ id } } }")],
+    ["Episode Info", () => proxyJson(`${ANIZIP}?anilist_id=154587`, { timeoutMs: 8000 })],
+    ["Primary Streaming", () => proxyJson(`${TORRENTIO}/stream/series/kitsu:46474:1.json`, { timeoutMs: 10000 })],
+    ["Backup Streaming", () => proxyFetch("https://nyaa.si/?page=rss&q=frieren&c=1_2&f=0", { timeoutMs: 8000 })],
+    ["Opening Skip Timers", () => proxyJson(`${ANISKIP}/52991/1?types[]=op&episodeLength=0`, { timeoutMs: 6000 })],
   ];
   const results = [];
   for (let i = 0; i < checks.length; i++) {
     const [name, fn] = checks[i];
     const t0 = performance.now();
-    onStep?.(i, checks.length, `Testing ${name}…`);
+    onStep?.(i, checks.length, `Checking ${name}…`);
     try {
       await fn();
-      results.push({ name, ok: true, ms: Math.round(performance.now() - t0), detail: "OK" });
-    } catch (e) {
-      results.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: String(e.message || e) });
+      results.push({ name, ok: true, ms: Math.round(performance.now() - t0), detail: "Connected" });
+    } catch {
+      results.push({ name, ok: false, ms: Math.round(performance.now() - t0), detail: "Unavailable" });
     }
   }
-  onStep?.(checks.length, checks.length, "Diagnostics complete");
+  onStep?.(checks.length, checks.length, "All checks finished");
   return results;
 }
