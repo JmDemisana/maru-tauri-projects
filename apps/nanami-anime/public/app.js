@@ -1124,31 +1124,52 @@ async function renderDetail(container, entry) {
     }
   }
 
-  const getUnwatchedDownloadable = () => mapping.episodes.filter((ep) => {
+  const getAllUnwatched = () => (mapping.episodes || []).filter((ep) => {
+    const watched = ep.number <= watchedUpTo || !!state.progress[progressKey(anime.id, ep.number)]?.completed;
+    return !watched;
+  });
+  const getUnwatchedDownloadable = () => getAllUnwatched().filter((ep) => {
     const k = `al${anime.id}_e${ep.number}`;
     const hasDl = state.downloads.some((d) => d.key === k && (d.state === "COMPLETE" || d.state === "DOWNLOADING" || d.state === "QUEUED"));
-    const watched = ep.number <= watchedUpTo || !!state.progress[progressKey(anime.id, ep.number)]?.completed;
-    return !hasDl && !watched;
+    return !hasDl;
   });
+  const getActiveUnwatchedCount = () => getAllUnwatched().filter((ep) => {
+    const k = `al${anime.id}_e${ep.number}`;
+    return state.downloads.some((d) => d.key === k && (d.state === "DOWNLOADING" || d.state === "QUEUED"));
+  }).length;
 
   const dlUnwBtn = container.querySelector("#det-dl-unwatched");
   if (dlUnwBtn) {
-    const avail = getUnwatchedDownloadable();
-    dlUnwBtn.classList.toggle("done", !avail.length);
-    dlUnwBtn.innerHTML = avail.length
-      ? `${svgIcon("download", 18, "dl-ic")}<span>Download Unwatched (${avail.length})</span><span style="color:var(--muted);display:inline-flex">${svgIcon("arrowDropDown", 18)}</span>`
-      : `${svgIcon("downloadDone", 18, "dl-ic")}<span>Season Downloaded</span>`;
-    dlUnwBtn.addEventListener("click", () => {
-      const fresh = getUnwatchedDownloadable();
-      if (!fresh.length) { toast("No unwatched episodes left to download!"); return; }
-      openAnimeDownloadDialog(fresh, async (count) => {
-        const pick = fresh.slice(0, count);
-        toast(`Queueing ${pick.length} episode(s)…`);
-        for (const ep of pick) await queueAnimeDownload(anime, mapping, ep, true);
-        await refreshDownloads();
-        renderDetail(container, entry);
+    const allUnw = getAllUnwatched();
+    if (!allUnw.length) {
+      dlUnwBtn.classList.add("hidden");
+    } else {
+      dlUnwBtn.classList.remove("hidden");
+      const avail = getUnwatchedDownloadable();
+      const activeCnt = getActiveUnwatchedCount();
+      const allDone = !avail.length && activeCnt === 0;
+      dlUnwBtn.classList.toggle("done", allDone);
+      if (allDone) {
+        dlUnwBtn.innerHTML = `${svgIcon("downloadDone", 18, "dl-ic")}<span>All Unwatched Downloaded (${allUnw.length})</span>`;
+      } else if (!avail.length && activeCnt > 0) {
+        dlUnwBtn.innerHTML = `${svgIcon("download", 18, "dl-ic")}<span>Downloading Unwatched (${activeCnt} active)…</span>`;
+      } else if (activeCnt > 0) {
+        dlUnwBtn.innerHTML = `${svgIcon("download", 18, "dl-ic")}<span>Download Unwatched (${avail.length} left • ${activeCnt} active)</span><span style="color:var(--muted);display:inline-flex">${svgIcon("arrowDropDown", 18)}</span>`;
+      } else {
+        dlUnwBtn.innerHTML = `${svgIcon("download", 18, "dl-ic")}<span>Download Unwatched (${avail.length})</span><span style="color:var(--muted);display:inline-flex">${svgIcon("arrowDropDown", 18)}</span>`;
+      }
+      dlUnwBtn.addEventListener("click", () => {
+        const fresh = getUnwatchedDownloadable();
+        if (!fresh.length) { toast("All unwatched episodes are already downloaded."); return; }
+        openAnimeDownloadDialog(fresh, async (count) => {
+          const pick = fresh.slice(0, count);
+          toast(`Queueing ${pick.length} episode(s)…`);
+          for (const ep of pick) await queueAnimeDownload(anime, mapping, ep, true);
+          await refreshDownloads();
+          renderDetail(container, entry);
+        });
       });
-    });
+    }
   }
   const dlSingleBtn = container.querySelector("#det-dl-single");
   if (dlSingleBtn) {

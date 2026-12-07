@@ -1185,25 +1185,36 @@ async function renderDetail(container, entry) {
     }));
   };
 
-  const getDownloadableAnchors = (groups) => groups.filter((g) => {
+  const getAllUnwatchedGroups = (groups) => groups.filter((g) => {
+    const allW = g.episodes.every((e) => state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed);
+    return (g.episodes.some((e) => e.available) || g.playEpisode.available) && !allW;
+  });
+
+  const getDownloadableAnchors = (groups) => getAllUnwatchedGroups(groups).filter((g) => {
     const anchorKey = `${title.imdbId}_s${g.playEpisode.season}_e${g.playEpisode.episode}`;
     const hasDl = state.downloads.some((d) => d.key === anchorKey && (d.state === "COMPLETE" || d.state === "DOWNLOADING" || d.state === "QUEUED"));
-    const allW = g.episodes.every((e) => state.progress[progressKey(title.refKey, e.season, e.episode)]?.completed);
-    return (g.episodes.some((e) => e.available) || g.playEpisode.available) && !hasDl && !allW;
+    return !hasDl;
   }).map((g) => g.playEpisode);
 
   const syncUnwatchedBtn = () => {
     if (!detDlUnwatched) return;
+    const allUnw = getAllUnwatchedGroups(currentGroups);
+    if (!allUnw.length) {
+      detDlUnwatched.classList.add("hidden");
+      return;
+    }
+    detDlUnwatched.classList.remove("hidden");
     const avail = getDownloadableAnchors(currentGroups);
-    const activeCnt = currentGroups.filter((g) => {
+    const activeCnt = allUnw.filter((g) => {
       const k = `${title.imdbId}_s${g.playEpisode.season}_e${g.playEpisode.episode}`;
       return state.downloads.some((d) => d.key === k && (d.state === "DOWNLOADING" || d.state === "QUEUED"));
     }).length;
-    detDlUnwatched.classList.toggle("done", !avail.length && activeCnt === 0);
+    const allDone = !avail.length && activeCnt === 0;
+    detDlUnwatched.classList.toggle("done", allDone);
     if (!avail.length && activeCnt > 0) detDlUnwatched.innerHTML = `${svgIcon("download", 20)}<span>Downloading Unwatched (${activeCnt} active)…</span>`;
     else if (avail.length && activeCnt > 0) detDlUnwatched.innerHTML = `${svgIcon("download", 20)}<span>Download Unwatched (${avail.length} left • ${activeCnt} active)</span>`;
     else if (avail.length) detDlUnwatched.innerHTML = `${svgIcon("download", 20)}<span>Download Unwatched (${avail.length})</span>`;
-    else detDlUnwatched.innerHTML = `${svgIcon("downloadDone", 20)}<span>Season Downloaded</span>`;
+    else detDlUnwatched.innerHTML = `${svgIcon("downloadDone", 20)}<span>All Unwatched Downloaded (${allUnw.length})</span>`;
   };
 
   detDlUnwatched?.addEventListener("click", () => {
