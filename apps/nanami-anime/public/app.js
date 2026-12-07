@@ -3,6 +3,7 @@ import {
   AniListError,
   fetchCuratedHomeShelves,
   fetchBrowsePage,
+  fetchRecommendationsForSeeds,
   fetchSimulcastCalendar,
   searchAniList,
   browseHentaiSuggestions,
@@ -60,11 +61,19 @@ const SEARCH_BROWSE_CHIPS = [
 
 const DEFAULT_LIST_TABS = [
   { id: "CURRENT", label: "Watching" },
-  { id: "REPEATING", label: "Rewatching" },
-  { id: "PLANNING", label: "Plan to Watch" },
+  { id: "PLANNING", label: "Planning" },
   { id: "COMPLETED", label: "Completed" },
-  { id: "PAUSED", label: "On Hold" },
+  { id: "PAUSED", label: "Paused" },
   { id: "DROPPED", label: "Dropped" },
+];
+
+const EDITOR_STATUSES = [
+  { id: "CURRENT", label: "Watching" },
+  { id: "PLANNING", label: "Planning" },
+  { id: "COMPLETED", label: "Completed" },
+  { id: "PAUSED", label: "Paused" },
+  { id: "DROPPED", label: "Dropped" },
+  { id: "REPEATING", label: "Rewatching" },
 ];
 
 const SORT_OPTIONS = [
@@ -90,7 +99,7 @@ const state = {
   homeCache: new Map(), // filter -> { ts, shelves }
   heroIndex: 0,
   heroTimer: null,
-  listSubTab: "Watching",
+  listSubTab: "__downloads__",
   listSort: "recent_added",
   socialScope: "following",
   socialType: "ALL",
@@ -134,7 +143,6 @@ const state = {
     confirmDeleteDownloads: true,
     hideNsfw: true,
     doNotTrackNsfw: false,
-    railExpanded: false,
   },
   downloads: [],
   appVersion: "1.0.0",
@@ -144,6 +152,7 @@ const state = {
     minimized: false,
     fullscreen: false,
     drawerOpen: true,
+    drawerOverviewExpanded: false,
     showRemaining: false,
     anime: null,
     mapping: null,
@@ -175,6 +184,77 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+const ICONS = {
+  play: `<path d="M8 5v14l11-7z"/>`,
+  pause: `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`,
+  add: `<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>`,
+  addCircleOutline: `<path d="M13 7h-2v4H7v2h4v4h2v-4h4v-2h-4V7zm-1-5C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>`,
+  check: `<path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>`,
+  checkCircle: `<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>`,
+  bookmark: `<path d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/>`,
+  bookmarkBorder: `<path d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2zm0 15-5-2.18L7 18V5h10v13z"/>`,
+  download: `<path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>`,
+  downloadDone: `<path d="M5 18h14v2H5v-2zm4.6-2.7L5 10.7l2-1.9 2.6 2.6L17 4l2 2-9.4 9.3z"/>`,
+  cloudDownload: `<path d="M19.35 10.04A7.49 7.49 0 0 0 12 4C9.11 4 6.6 5.64 5.35 8.04A5.994 5.994 0 0 0 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM17 13l-5 5-5-5h3V9h4v4h3z"/>`,
+  star: `<path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>`,
+  shuffle: `<path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/>`,
+  recordVoiceOver: `<path d="M9 13c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4zm7.76-9.64-1.68 1.69c.84 1.18.84 2.71 0 3.89l1.68 1.69c2.02-2.02 2.02-5.07 0-7.27zM20.07 2l-1.63 1.63c2.77 3.02 2.77 7.56 0 10.74L20.07 16c3.9-3.89 3.91-9.95 0-14z"/>`,
+  sort: `<path d="M3 18h6v-2H3v2zM3 6v2h18V6H3zm0 7h12v-2H3v2z"/>`,
+  chevronLeft: `<path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"/>`,
+  chevronRight: `<path d="M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/>`,
+  arrowBack: `<path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>`,
+  arrowDropDown: `<path d="M7 10l5 5 5-5z"/>`,
+  close: `<path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>`,
+  refresh: `<path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>`,
+  personOutline: `<path d="M12 5.9a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 0 1 0-4.2m0 9c2.97 0 6.1 1.46 6.1 2.1v1.1H5.9V17c0-.64 3.13-2.1 6.1-2.1M12 4C9.79 4 8 5.79 8 8s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm0 9c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4z"/>`,
+  accountCircle: `<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 4c1.93 0 3.5 1.57 3.5 3.5S13.93 13 12 13s-3.5-1.57-3.5-3.5S10.07 6 12 6zm0 14c-2.03 0-4.43-.82-6.14-2.88a9.947 9.947 0 0 1 12.28 0C16.43 19.18 14.03 20 12 20z"/>`,
+  playCircleOutline: `<path d="m10 16.5 6-4.5-6-4.5v9zM12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>`,
+  trackChanges: `<path d="M19.07 4.93 17.66 6.34C19.1 7.79 20 9.79 20 12c0 4.42-3.58 8-8 8s-8-3.58-8-8c0-4.08 3.05-7.44 7-7.93v2.02C8.16 6.57 6 9.03 6 12c0 3.31 2.69 6 6 6s6-2.69 6-6c0-1.66-.67-3.16-1.76-4.24l-1.41 1.41C15.55 9.9 16 10.9 16 12c0 2.21-1.79 4-4 4s-4-1.79-4-4c0-1.86 1.28-3.41 3-3.86v2.14c-.6.35-1 .98-1 1.72 0 1.1.9 2 2 2s2-.9 2-2c0-.74-.4-1.38-1-1.72V2h-1C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10c0-2.76-1.12-5.26-2.93-7.07z"/>`,
+  visibility: `<path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/>`,
+  visibilityOff: `<path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46A11.804 11.804 0 0 0 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2zm4.31-.78 3.15 3.15.02-.16c0-1.66-1.34-3-3-3l-.17.01z"/>`,
+  deleteOutline: `<path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM8 9h8v10H8V9zm7.5-5-1-1h-5l-1 1H5v2h14V4z"/>`,
+  search: `<path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>`,
+  skipNext: `<path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/>`,
+  graphicEq: `<path d="M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z"/>`,
+  heart: `<path d="m12 21.35-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>`,
+  heartOutline: `<path d="M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z"/>`,
+  chatOutline: `<path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z"/>`,
+  edit: `<path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>`,
+  photo: `<path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>`,
+  send: `<path d="M2.01 21 23 12 2.01 3 2 10l15 2-15 2z"/>`,
+  textFields: `<path d="M2.5 4v3h5v12h3V7h5V4h-13zm19 5h-9v3h3v7h3v-7h3V9z"/>`,
+  videoLibrary: `<path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"/>`,
+  info: `<path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>`,
+  volumeUp: `<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>`,
+  volumeOff: `<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"/>`,
+  fullscreen: `<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>`,
+  fullscreenExit: `<path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>`,
+};
+
+function svgIcon(name, size = 18, cls = "") {
+  return `<svg class="ic ${cls}" viewBox="0 0 24 24" width="${size}" height="${size}">${ICONS[name] || ""}</svg>`;
+}
+
+function renderSwitch(id, checked, disabled = false) {
+  return `<label class="nami-switch"><input id="${id}" type="checkbox" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} /><span class="nami-switch-track"></span></label>`;
+}
+
+function getLibrarySeedIds() {
+  const ids = [];
+  for (const b of state.userLists || []) {
+    if (b.status === "CURRENT" || b.status === "REPEATING" || b.status === "COMPLETED" || b.status === "PLANNING") {
+      for (const a of b.items.slice(0, 6)) ids.push(a.id);
+    }
+  }
+  for (const x of Object.values(state.localSaved)) {
+    if (x?.anime?.id) ids.push(x.anime.id);
+  }
+  for (const p of Object.values(state.progress)) {
+    if (p?.animeId) ids.push(p.animeId);
+  }
+  return [...new Set(ids)].slice(0, 12);
+}
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -264,7 +344,7 @@ async function refreshDownloads() {
     } else {
       badge.classList.add("hidden");
     }
-    if ((state.tab === "downloads" || (state.tab === "list" && state.listSubTab === "__downloads__")) && state.detailStack.length === 0) {
+    if (state.tab === "list" && state.listSubTab === "__downloads__" && state.detailStack.length === 0) {
       renderCurrentView();
     }
   } catch {}
@@ -277,9 +357,10 @@ let lastRectKey = "";
 async function syncMpvRect(force = false) {
   const p = state.player;
   const modalOpen = !$("modal-root").classList.contains("hidden");
+  const sheetOpen = !$("player-sheet-root").classList.contains("hidden");
   const lbOpen = !$("lightbox-root").classList.contains("hidden");
   const dropOpen = !$("account-dropdown").classList.contains("hidden");
-  if (!p.active || modalOpen || lbOpen || dropOpen) {
+  if (!p.active || modalOpen || sheetOpen || lbOpen || dropOpen) {
     if (lastRectKey !== "hidden" || force) {
       lastRectKey = "hidden";
       await invoke("mpv_set_rect", { rect: { x: 0, y: 0, width: 0, height: 0, visible: false } }).catch(() => {});
@@ -312,37 +393,39 @@ async function syncMpvRect(force = false) {
 }
 
 // ============================================================================
-// Left Rail, Topbar & Multi-Account AniList Switcher
+// Left NavigationRail, TopAppBar & Multi-Account AniList Switcher (1:1 Android)
 // ============================================================================
 function updateRailUI() {
-  const rail = $("left-rail");
-  rail.classList.toggle("expanded", !!state.settings.railExpanded);
-  rail.classList.toggle("collapsed", !state.settings.railExpanded);
-  document.querySelectorAll(".rail-btn[data-tab]").forEach((btn) => {
+  const showChrome = state.detailStack.length === 0 && !(state.player.active && !state.player.minimized);
+  $("left-rail").classList.toggle("hidden", !showChrome);
+  document.querySelectorAll(".rail-item[data-tab]").forEach((btn) => {
     btn.classList.toggle("active", state.detailStack.length === 0 && btn.dataset.tab === state.tab);
   });
+
   const acc = activeAniList();
+  const hasSaved = state.anilistAccounts.length > 0;
+  const showAccChip = hasSaved || state.tab === "home";
+  $("account-menu-wrap").classList.toggle("hidden", !showAccChip);
   const chip = $("btn-account-chip");
   chip.classList.toggle("connected", !!acc);
   const avSlot = $("account-avatar-slot");
   if (acc?.user?.avatar?.medium) {
     avSlot.innerHTML = `<img src="${esc(acc.user.avatar.medium)}" alt="" />`;
   } else {
-    avSlot.innerHTML = "";
+    avSlot.innerHTML = svgIcon("personOutline", hasSaved ? 18 : 16);
   }
-  $("account-chip-label").textContent = acc?.user?.name || (state.anilistAccounts.length ? "Guest" : "Sign In");
+  $("account-chip-label").textContent = acc?.user?.name || (hasSaved ? "Guest" : "Sign In");
+  $("account-chev").classList.toggle("hidden", state.anilistAccounts.length <= 1);
 }
 
 function updateTopbar() {
-  const hasDetail = state.detailStack.length > 0;
-  $("btn-back").classList.toggle("hidden", !hasDetail);
-  $("brand-lockup").classList.toggle("hidden", hasDetail || state.tab !== "home");
+  const showChrome = state.detailStack.length === 0 && !(state.player.active && !state.player.minimized);
+  $("topbar").classList.toggle("hidden", !showChrome);
+  if (!showChrome) return;
+  $("brand-lockup").classList.toggle("hidden", state.tab !== "home");
   const pageTitle = $("page-title");
-  if (hasDetail) {
-    pageTitle.textContent = state.detailStack[state.detailStack.length - 1].title || "Details";
-    pageTitle.classList.remove("hidden");
-  } else if (state.tab !== "home") {
-    const names = { list: "My Lists", downloads: "Downloads", social: "AniList Social", search: "Search & Browse", settings: "Account & Settings" };
+  if (state.tab !== "home") {
+    const names = { list: "My Lists", search: "Search", social: "Social", settings: "Account" };
     pageTitle.textContent = names[state.tab] || "";
     pageTitle.classList.remove("hidden");
   } else {
@@ -352,22 +435,22 @@ function updateTopbar() {
 
 function toggleAccountDropdown(force) {
   const dd = $("account-dropdown");
+  if (state.anilistAccounts.length === 0 && force !== false) {
+    openAniListAuthModal();
+    return;
+  }
   const open = typeof force === "boolean" ? force : dd.classList.contains("hidden");
   if (!open) { dd.classList.add("hidden"); syncMpvRect(true); return; }
   const active = activeAniList();
   dd.innerHTML = `
     ${state.anilistAccounts.map((acc) => `
       <button class="acc-drop-item ${String(acc.id) === String(active?.id) ? "active" : ""}" data-sw-al="${esc(acc.id)}">
-        <span>${esc(acc.user?.name || "AniList")}</span>
-        <span>${String(acc.id) === String(active?.id) ? "Active" : ""}</span>
+        <span>@${esc(acc.user?.name || "AniList")}${String(acc.id) === String(active?.id) ? " (Active)" : ""}</span>
       </button>
     `).join("")}
-    ${state.anilistAccounts.length ? `<div class="acc-drop-div"></div>` : ""}
-    ${active ? `<button class="acc-drop-item" data-al-act="profile"><span>My AniList Profile</span><span>›</span></button>` : ""}
-    <button class="acc-drop-item" data-al-act="add" style="color:var(--accent)"><span>+ Add AniList Account</span></button>
-    ${active ? `<button class="acc-drop-item" data-al-act="guest" style="color:var(--muted)"><span>Switch to Guest Mode</span></button>` : ""}
     <div class="acc-drop-div"></div>
-    <button class="acc-drop-item" data-al-act="settings"><span>Account &amp; Settings</span><span>›</span></button>
+    <button class="acc-drop-item" data-al-act="add" style="color:var(--accent);font-weight:700"><span>+ Add AniList Account</span></button>
+    ${active ? `<button class="acc-drop-item" data-al-act="guest" style="color:var(--muted)"><span>Switch to Guest Mode</span></button>` : ""}
   `;
   dd.classList.remove("hidden");
   dd.querySelectorAll("[data-sw-al]").forEach((b) => b.addEventListener("click", async () => {
@@ -378,13 +461,12 @@ function toggleAccountDropdown(force) {
     updateRailUI();
     ensureUserListsLoaded();
     renderCurrentView();
-    toast(`Switched to ${activeUser()?.name || "AniList"}`);
+    toast(`Switched to @${activeUser()?.name || "AniList"}`);
   }));
   dd.querySelectorAll("[data-al-act]").forEach((b) => b.addEventListener("click", async () => {
     const act = b.dataset.alAct;
     toggleAccountDropdown(false);
     if (act === "add") openAniListAuthModal();
-    else if (act === "profile" && active?.user?.id) openUserProfile(active.user.id, active.user.name);
     else if (act === "guest") {
       state.activeAniListId = null;
       state.userLists = null;
@@ -392,10 +474,6 @@ function toggleAccountDropdown(force) {
       updateRailUI();
       renderCurrentView();
       toast("Switched to Local Guest Mode.");
-    } else if (act === "settings") {
-      state.tab = "settings";
-      state.detailStack = [];
-      renderCurrentView();
     }
   }));
   syncMpvRect(true);
@@ -414,7 +492,7 @@ async function ensureUserListsLoaded(force = false) {
 }
 
 // ============================================================================
-// Clean Crunchyroll Poster Cards & Shelves (Matches Android MaruTheme.kt!)
+// Clean Crunchyroll Poster Cards & Shelves (Exact Android MaruTheme.kt!)
 // ============================================================================
 function createAnimeCard(anime, opts = {}) {
   const card = document.createElement("div");
@@ -423,29 +501,32 @@ function createAnimeCard(anime, opts = {}) {
   const entry = anime.mediaListEntry || getAnimeListEntry(anime.id);
   const audioTag = anime.hasEnglishDub ? "Dub | Sub" : "Subtitled";
   const seasonTag = formatSeasonLabel(anime.season, anime.seasonYear);
-  const scoreVal = entry?.score > 0 ? `${entry.score}*` : (anime.score ? `★ ${anime.score}` : null);
+  const userScore = entry?.score > 0
+    ? (Number.isInteger(entry.score) ? `${entry.score}*` : `${Number(entry.score).toFixed(1)}*`)
+    : null;
   const subText = opts.subtitleOverride != null
     ? opts.subtitleOverride
-    : [audioTag, scoreVal, seasonTag || anime.format].filter(Boolean).join(" · ");
+    : [audioTag, userScore, seasonTag].filter(Boolean).join(" | ");
 
-  const progBar = opts.progressRatio > 0
-    ? `<div class="poster-progress"><div style="width:${Math.min(100, Math.round(opts.progressRatio * 100))}%"></div></div>`
+  const isWatchingCard = opts.isWatching || opts.progressRatio > 0 || !!opts.nextLabel;
+  const extProgBar = isWatchingCard
+    ? `<div class="poster-ext-progress"><div style="width:${Math.min(100, Math.round((opts.progressRatio || 0) * 100))}%"></div></div>`
     : "";
-  const watchedBadge = opts.watched ? `<div class="poster-badge-check" title="Completed">✓</div>` : "";
+  const watchedBadge = opts.watched ? `<div class="poster-badge-check" title="Watched">${svgIcon("check", 14)}</div>` : "";
   const nextPill = opts.nextLabel ? `<div class="poster-next-pill">${esc(opts.nextLabel)}</div>` : "";
   const cdPill = opts.countdownLabel ? `<div class="poster-countdown-pill">${esc(opts.countdownLabel)}</div>` : "";
-  const trashBtn = opts.onBulkDelete ? `<button class="poster-hover-trash" title="Delete all downloads">✕</button>` : "";
+  const trashBtn = opts.onBulkDelete ? `<button class="poster-hover-trash" title="Delete all downloads">${svgIcon("deleteOutline", 15)}</button>` : "";
 
-  // Zero floating score pills over poster artwork (Single Visual Indicator rule!)
   card.innerHTML = `
     <div class="poster-thumb">
       ${anime.poster ? `<img src="${esc(anime.poster)}" loading="lazy" alt="" />` : ""}
+      ${isWatchingCard ? `<div class="poster-scrim"></div>` : ""}
       ${trashBtn}
       ${watchedBadge}
       ${nextPill}
       ${cdPill}
-      ${progBar}
     </div>
+    ${extProgBar}
     <div class="poster-name">${esc(anime.title)}</div>
     <div class="poster-sub ${anime.hasEnglishDub && opts.subtitleOverride == null ? "dub" : ""}">${esc(subText)}</div>
   `;
@@ -469,17 +550,17 @@ function createShelf(heading, items, onExplore = null, cardMapper = null) {
   sec.innerHTML = `
     <div class="shelf-header">
       <h2 class="shelf-title">${esc(heading)}</h2>
-      ${onExplore ? `<button class="shelf-link">Explore All ›</button>` : ""}
+      ${onExplore ? `<button class="shelf-link"><span>Explore All</span>${svgIcon("chevronRight", 16)}</button>` : ""}
     </div>
     <div class="shelf-wrap">
-      <button class="shelf-arrow left">‹</button>
+      <button class="shelf-arrow left" aria-label="Scroll left">${svgIcon("chevronLeft", 22)}</button>
       <div class="shelf-row"></div>
-      <button class="shelf-arrow right">›</button>
+      <button class="shelf-arrow right" aria-label="Scroll right">${svgIcon("chevronRight", 22)}</button>
     </div>
   `;
   const row = sec.querySelector(".shelf-row");
   for (const a of filtered) {
-    row.appendChild(cardMapper ? cardMapper(a) : createAnimeCard(a, { watched: isAnimeCompleted(a.id) }));
+    row.appendChild(cardMapper ? cardMapper(a) : createAnimeCard(a));
   }
   sec.querySelector(".shelf-arrow.left").addEventListener("click", () => row.scrollBy({ left: -660, behavior: "smooth" }));
   sec.querySelector(".shelf-arrow.right").addEventListener("click", () => row.scrollBy({ left: 660, behavior: "smooth" }));
@@ -488,10 +569,19 @@ function createShelf(heading, items, onExplore = null, cardMapper = null) {
 }
 
 // ============================================================================
-// Home Dashboard (12 Filter Pills + Surprise Me + 5-Item Carousel + Curated Shelves + Explore All)
+// Home Dashboard (Exact Android DashboardScreen: 18dp pills, Title-first Hero, Recs!)
 // ============================================================================
 function clearHeroTimer() {
   if (state.heroTimer) { clearInterval(state.heroTimer); state.heroTimer = null; }
+}
+
+function matchesHomeFilter(anime, filter) {
+  if (filter === "All" || filter === "Top Rated") return true;
+  if (filter === "TV Series") return anime.format === "TV" || anime.format === "TV_SHORT";
+  if (filter === "Movies") return anime.format === "MOVIE";
+  if (filter === "Simulcasts") return anime.status === "RELEASING";
+  if (filter === "Music & Idols") return (anime.genres || []).includes("Music");
+  return (anime.genres || []).some((g) => g.toLowerCase() === filter.toLowerCase());
 }
 
 async function renderHome(container, forceRefresh = false) {
@@ -501,14 +591,14 @@ async function renderHome(container, forceRefresh = false) {
   bar.className = "chip-bar";
   for (const f of HOME_FILTERS) {
     const b = document.createElement("button");
-    b.className = `chip ${state.homeFilter === f ? "active" : ""}`;
+    b.className = `pill-chip ${state.homeFilter === f ? "active" : ""}`;
     b.textContent = f;
     b.addEventListener("click", () => { state.homeFilter = f; state.heroIndex = 0; renderHome(container); });
     bar.appendChild(b);
   }
   const surpriseBtn = document.createElement("button");
-  surpriseBtn.className = "chip surprise";
-  surpriseBtn.textContent = "Surprise Me";
+  surpriseBtn.className = "pill-chip";
+  surpriseBtn.innerHTML = `<span style="color:var(--accent);display:inline-flex">${svgIcon("shuffle", 15)}</span><span>Surprise Me</span>`;
   bar.appendChild(surpriseBtn);
   container.appendChild(bar);
 
@@ -543,7 +633,7 @@ async function renderHome(container, forceRefresh = false) {
 
   body.innerHTML = "";
 
-  // 1. 5-Item Hero Spotlight Carousel
+  // 1. 5-Item Hero Spotlight Carousel (Exact Android order: Title -> Audio+Score -> Overview -> WATCH NOW + dots BELOW!)
   const seenSpot = new Set();
   const spotItems = [];
   for (const a of allPool) {
@@ -553,43 +643,44 @@ async function renderHome(container, forceRefresh = false) {
     if (spotItems.length >= 5) break;
   }
   if (spotItems.length) {
-    const heroEl = document.createElement("section");
-    heroEl.className = "hero-carousel";
+    const heroSec = document.createElement("section");
+    heroSec.className = "hero-section";
     const renderSlide = () => {
       const idx = ((state.heroIndex % spotItems.length) + spotItems.length) % spotItems.length;
       state.heroIndex = idx;
       const h = spotItems[idx];
-      const entry = getAnimeListEntry(h.id);
-      const nextEp = Math.max(1, (entry?.progress || 0) + 1);
-      heroEl.innerHTML = `
-        <img class="hero-bg" src="${esc(h.banner || h.poster || "")}" alt="" />
-        <div class="hero-gradient"></div>
-        ${spotItems.length > 1 ? `<button class="hero-nav-btn prev" id="hero-prev">‹</button><button class="hero-nav-btn next" id="hero-next">›</button>` : ""}
-        <div class="hero-content">
-          <div class="hero-kicker">${h.hasEnglishDub ? "Dub | Sub" : "Subtitled"}${h.averageScore ? ` • ★ ${h.averageScore}%` : ""} · ${esc(h.format)}</div>
-          <h1 class="hero-title">${esc(h.title)}</h1>
-          <div class="hero-meta">
-            ${formatSeasonLabel(h.season, h.seasonYear) ? `<span>${esc(formatSeasonLabel(h.season, h.seasonYear))}</span>` : ""}
-            ${h.episodesCount ? `<span>${h.episodesCount} Episodes</span>` : ""}
-            ${(h.genres || []).slice(0, 3).map((g) => `<span>${esc(g)}</span>`).join(" · ")}
-          </div>
-          <p class="hero-overview">${esc(h.overview)}</p>
-          <div class="hero-actions">
-            <button class="btn-primary" id="hero-play-btn">▶ ${entry?.progress > 0 ? `CONTINUE E${nextEp}` : "WATCH NOW"}</button>
-            <button class="btn-ghost" id="hero-info-btn">Details</button>
+      const metaText = `${h.hasEnglishDub ? "Dub | Sub" : "Subtitled"}${h.averageScore ? `  •  ★ ${h.averageScore}%` : ""}`;
+      heroSec.innerHTML = `
+        <div class="hero-carousel" id="hero-banner-click">
+          <img class="hero-bg" src="${esc(h.banner || h.poster || "")}" alt="" />
+          <div class="hero-gradient"></div>
+          ${spotItems.length > 1 ? `<button class="hero-nav-btn prev" id="hero-prev" aria-label="Previous">${svgIcon("chevronLeft", 22)}</button><button class="hero-nav-btn next" id="hero-next" aria-label="Next">${svgIcon("chevronRight", 22)}</button>` : ""}
+          <div class="hero-content">
+            <h1 class="hero-title">${esc(h.title)}</h1>
+            <div class="hero-meta-line ${h.hasEnglishDub ? "dub" : ""}">${esc(metaText)}</div>
+            <p class="hero-overview">${esc(h.overview)}</p>
+            <div class="hero-actions">
+              <button class="btn-primary" id="hero-play-btn">${svgIcon("play", 20)}<span>WATCH NOW</span></button>
+            </div>
           </div>
         </div>
         ${spotItems.length > 1 ? `
-          <div class="hero-dots">
-            ${spotItems.map((_, di) => `<button class="hero-dot ${di === idx ? "active" : ""}" data-hdot="${di}"></button>`).join("")}
+          <div class="hero-dots-below">
+            ${spotItems.map((_, di) => `<button class="hero-dot ${di === idx ? "active" : ""}" data-hdot="${di}" aria-label="Slide ${di + 1}"></button>`).join("")}
           </div>
         ` : ""}
       `;
-      heroEl.querySelector("#hero-play-btn").addEventListener("click", () => startAnimePlayback(h, nextEp));
-      heroEl.querySelector("#hero-info-btn").addEventListener("click", () => openAnimeDetail(h));
-      heroEl.querySelector("#hero-prev")?.addEventListener("click", () => { state.heroIndex--; renderSlide(); });
-      heroEl.querySelector("#hero-next")?.addEventListener("click", () => { state.heroIndex++; renderSlide(); });
-      heroEl.querySelectorAll("[data-hdot]").forEach((d) => d.addEventListener("click", () => { state.heroIndex = parseInt(d.dataset.hdot, 10); renderSlide(); }));
+      heroSec.querySelector("#hero-banner-click").addEventListener("click", (e) => {
+        if (e.target.closest("#hero-prev") || e.target.closest("#hero-next")) return;
+        openAnimeDetail(h);
+      });
+      heroSec.querySelector("#hero-play-btn").addEventListener("click", (e) => {
+        e.stopPropagation();
+        openAnimeDetail(h);
+      });
+      heroSec.querySelector("#hero-prev")?.addEventListener("click", (e) => { e.stopPropagation(); state.heroIndex--; renderSlide(); });
+      heroSec.querySelector("#hero-next")?.addEventListener("click", (e) => { e.stopPropagation(); state.heroIndex++; renderSlide(); });
+      heroSec.querySelectorAll("[data-hdot]").forEach((d) => d.addEventListener("click", () => { state.heroIndex = parseInt(d.dataset.hdot, 10); renderSlide(); }));
     };
     renderSlide();
     if (spotItems.length > 1) {
@@ -599,28 +690,29 @@ async function renderHome(container, forceRefresh = false) {
         renderSlide();
       }, 7500);
     }
-    body.appendChild(heroEl);
+    body.appendChild(heroSec);
   }
 
-  // 2. Continue Watching (merges AniList CURRENT/REPEATING + local progress!)
+  // 2. Continue Watching (filtered by active Home chip, external 3dp orange bar below poster!)
   const cwMap = new Map();
   for (const p of Object.values(state.progress).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))) {
     if (!p.anime || p.completed || p.position < 5 || p.duration <= 0) continue;
+    if (!matchesHomeFilter(p.anime, state.homeFilter)) continue;
     if (!cwMap.has(p.anime.id)) {
-      cwMap.set(p.anime.id, { anime: p.anime, nextEp: p.epNum, ratio: p.position / p.duration, label: `RESUME E${p.epNum}`, sub: `${p.anime.hasEnglishDub ? "Dub | Sub" : "Subtitled"} · E${p.epNum} (${fmtTime(p.position)})` });
+      cwMap.set(p.anime.id, { anime: p.anime, ratio: p.position / p.duration, label: `NEXT E${p.epNum}`, sub: `${p.anime.hasEnglishDub ? "Dub | Sub" : "Subtitled"} • Ep ${p.epNum}${p.anime.episodesCount ? `/${p.anime.episodesCount}` : ""}` });
     }
   }
   const watchingBuckets = (state.userLists || []).filter((b) => b.status === "CURRENT" || b.status === "REPEATING");
   for (const b of watchingBuckets) {
     for (const a of b.items) {
-      if (cwMap.has(a.id)) continue;
+      if (cwMap.has(a.id) || !matchesHomeFilter(a, state.homeFilter)) continue;
       const prog = a.mediaListEntry?.progress || 0;
       const nextEp = Math.max(1, prog + 1);
       const ratio = a.episodesCount > 0 ? Math.min(1, prog / a.episodesCount) : 0;
       cwMap.set(a.id, {
-        anime: a, nextEp, ratio,
+        anime: a, ratio,
         label: prog > 0 ? `NEXT E${nextEp}` : "START E1",
-        sub: `${a.hasEnglishDub ? "Dub | Sub" : "Subtitled"} · Ep ${prog}${a.episodesCount ? `/${a.episodesCount}` : ""}`,
+        sub: `${a.hasEnglishDub ? "Dub | Sub" : "Subtitled"}${prog > 0 ? ` • Ep ${prog}${a.episodesCount ? `/${a.episodesCount}` : ""}` : ""}`,
       });
     }
   }
@@ -629,6 +721,7 @@ async function renderHome(container, forceRefresh = false) {
     const cwShelf = createShelf("Continue Watching", cwEntries.map((x) => x.anime), null, (anime) => {
       const info = cwMap.get(anime.id);
       return createAnimeCard(anime, {
+        isWatching: true,
         nextLabel: info.label,
         progressRatio: info.ratio,
         subtitleOverride: info.sub,
@@ -638,19 +731,40 @@ async function renderHome(container, forceRefresh = false) {
     if (cwShelf) body.appendChild(cwShelf);
   }
 
-  // 3. Popular Dubs & Dual Audio lane on All tab
+  // 2b. Personalized "Recommended For You" Lane (on All tab, seeded from user's library!)
   if (state.homeFilter === "All") {
-    const dubs = allPool.filter((a) => a.hasEnglishDub).slice(0, 20);
-    if (dubs.length >= 4) {
-      const dubShelf = createShelf("Popular Dubs & Dual Audio", dubs);
-      if (dubShelf) body.appendChild(dubShelf);
+    const seeds = getLibrarySeedIds();
+    if (seeds.length) {
+      const recSlot = document.createElement("div");
+      body.appendChild(recSlot);
+      fetchRecommendationsForSeeds(seeds, canShowNsfw(), activeToken()).then((recs) => {
+        if (state.tab !== "home" || state.detailStack.length > 0 || state.homeFilter !== "All") return;
+        const sh = createShelf("Recommended For You", recs.slice(0, 24));
+        if (sh) recSlot.replaceWith(sh);
+      }).catch(() => {});
     }
   }
 
-  // 4. All Curated Shelves with Paginated Explore All
+  // 3. Curated Shelves (with "X Out" on Airing Simulcasts, and Popular Dubs placed right after Simulcasts!)
+  let dubInserted = false;
   for (const shelf of shelves) {
-    const el = createShelf(shelf.label, shelf.items, () => openBrowseCollection(shelf.label, shelf));
+    const mapper = shelf.key === "simulcasts" || shelf.key === "sim_pop" || shelf.key === "tv_air"
+      ? (a) => {
+          const aired = a.nextAiring?.episode ? Math.max(0, a.nextAiring.episode - 1) : a.episodesCount;
+          const sub = `${a.hasEnglishDub ? "Dub | Sub" : "Subtitled"}${aired > 0 ? ` • ${aired} Out` : ""}`;
+          return createAnimeCard(a, { subtitleOverride: sub });
+        }
+      : null;
+    const el = createShelf(shelf.label, shelf.items, () => openBrowseCollection(shelf.label, shelf), mapper);
     if (el) body.appendChild(el);
+    if (state.homeFilter === "All" && shelf.key === "simulcasts" && !dubInserted) {
+      dubInserted = true;
+      const dubs = allPool.filter((a) => a.hasEnglishDub).slice(0, 20);
+      if (dubs.length >= 4) {
+        const dubShelf = createShelf("Popular Dubs & Dual Audio", dubs);
+        if (dubShelf) body.appendChild(dubShelf);
+      }
+    }
   }
 }
 
@@ -707,12 +821,20 @@ function openStaffFilmography(staffId, staffName) {
 // ============================================================================
 async function renderDetail(container, entry) {
   if (entry.type === "collection") {
-    container.innerHTML = `<div class="poster-grid" id="col-grid"></div><div id="col-footer" style="text-align:center;padding:8px 0 28px"></div>`;
+    container.innerHTML = `
+      <div class="subpage-header">
+        <button id="col-back-btn" class="floating-back-btn" title="Back (Alt+Left)">${svgIcon("arrowBack", 20)}</button>
+        <span class="page-title">${esc(entry.title)}</span>
+      </div>
+      <div class="poster-grid" id="col-grid"></div>
+      <div id="col-footer" style="text-align:center;padding:8px 0 28px"></div>
+    `;
+    container.querySelector("#col-back-btn").addEventListener("click", navigateBack);
     const grid = container.querySelector("#col-grid");
     const footer = container.querySelector("#col-footer");
     const draw = () => {
       grid.innerHTML = "";
-      for (const a of entry.items) grid.appendChild(createAnimeCard(a, { watched: isAnimeCompleted(a.id) }));
+      for (const a of entry.items) grid.appendChild(createAnimeCard(a));
       footer.innerHTML = entry.hasNextPage
         ? `<button id="col-more" class="btn-ghost">Load More</button>`
         : `<span style="color:var(--muted);font-size:12.5px">End of catalog</span>`;
@@ -734,26 +856,28 @@ async function renderDetail(container, entry) {
   }
 
   if (entry.type === "staff") {
-    container.innerHTML = `<div class="empty-state"><div class="spinner"></div><div>Loading filmography…</div></div>`;
+    container.innerHTML = `<div class="subpage-header"><button id="st-back-btn" class="floating-back-btn">${svgIcon("arrowBack", 20)}</button><span class="page-title">${esc(entry.title)}</span></div><div class="empty-state"><div class="spinner"></div><div>Loading filmography…</div></div>`;
+    container.querySelector("#st-back-btn").addEventListener("click", navigateBack);
     const staff = entry.staff || await fetchStaffWorks(entry.staffId, activeToken()).catch(() => null);
     entry.staff = staff;
     if (state.detailStack[state.detailStack.length - 1] !== entry) return;
-    if (!staff) { container.innerHTML = `<div class="empty-state"><h3>Couldn't load voice actor</h3></div>`; return; }
+    if (!staff) { container.innerHTML = `<div class="subpage-header"><button id="st-back-btn2" class="floating-back-btn">${svgIcon("arrowBack", 20)}</button></div><div class="empty-state"><h3>Couldn't load voice actor</h3></div>`; container.querySelector("#st-back-btn2").addEventListener("click", navigateBack); return; }
     container.innerHTML = `
-      <div style="display:flex;align-items:center;gap:16px;padding:20px 24px 8px">
-        ${staff.image ? `<img src="${esc(staff.image)}" style="width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid var(--accent)" />` : ""}
+      <div class="subpage-header">
+        <button id="st-back-btn" class="floating-back-btn" title="Back (Alt+Left)">${svgIcon("arrowBack", 20)}</button>
+        ${staff.image ? `<img src="${esc(staff.image)}" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2px solid var(--accent)" />` : ""}
         <div>
-          <h2 style="margin:0;font-size:22px;font-weight:900">${esc(staff.name)}</h2>
-          <div style="color:var(--muted);font-size:13px">${esc(staff.language)} · ${staff.works.length} Anime Roles</div>
+          <h2 style="margin:0;font-size:20px;font-weight:800;color:#fff">${esc(staff.name)}</h2>
+          <div style="color:var(--muted);font-size:12px">${esc(staff.language)} • ${staff.works.length} Anime Roles</div>
         </div>
       </div>
       <div class="poster-grid" id="va-grid"></div>
     `;
+    container.querySelector("#st-back-btn").addEventListener("click", navigateBack);
     const grid = container.querySelector("#va-grid");
     for (const w of staff.works) {
       grid.appendChild(createAnimeCard(w.anime, {
         subtitleOverride: w.character ? `as ${w.character}` : undefined,
-        watched: isAnimeCompleted(w.anime.id),
       }));
     }
     return;
@@ -764,7 +888,7 @@ async function renderDetail(container, entry) {
     return;
   }
 
-  // Full Anime Detail Screen
+  // Full Anime Detail Screen (Exact Android AnimeDetailScreen Layout!)
   container.innerHTML = `<div class="shimmer shimmer-hero"></div>`;
   const cachedVault = state.vaultMeta[`al${entry.preview.id}`];
   let anime = entry.full;
@@ -789,64 +913,94 @@ async function renderDetail(container, entry) {
   const isUnreleased = anime.status === "NOT_YET_RELEASED";
   const advisory = deriveAnimeAdvisory(anime);
   const primaryCta = isUnreleased ? "Not Released Yet"
-    : anime.format === "MOVIE" ? "▶ Play Movie"
-      : anime.format === "MUSIC" ? "▶ Play Music Video"
-        : watchedUpTo > 0 ? `▶ Continue · E${nextEpNum}` : "▶ Start Watching E1";
+    : anime.format === "MOVIE" ? "Play Movie"
+      : anime.format === "MUSIC" ? "Play Music Video"
+        : watchedUpTo > 0 ? `Continue · E${nextEpNum}` : "Start Watching E1";
 
-  const statusText = listEntry?.status
+  const statusLabel = EDITOR_STATUSES.find((t) => t.id === listEntry?.status)?.label || null;
+  const statusText = statusLabel
     ? [
-        DEFAULT_LIST_TABS.find((t) => t.id === listEntry.status)?.label || listEntry.status,
+        statusLabel,
         watchedUpTo > 0 ? `Ep ${watchedUpTo}${anime.episodesCount ? `/${anime.episodesCount}` : ""}` : null,
         listEntry.score > 0 ? `★ ${listEntry.score}` : null,
       ].filter(Boolean).join(" • ")
     : null;
 
+  const metaParts = [
+    anime.averageScore ? `★ ${anime.averageScore}%` : null,
+    anime.episodesCount ? `${anime.episodesCount} Eps` : null,
+    anime.format || null,
+  ].filter(Boolean);
+
   const relatedSeasons = (anime.relations || []).filter((r) => ["PREQUEL", "SEQUEL", "SIDE_STORY", "PARENT", "ALTERNATIVE", "SPIN_OFF"].includes(r.relationType));
+  const relShortTag = (rt) => rt === "PREQUEL" ? "PREV" : rt === "SEQUEL" ? "NEXT" : "SPECIAL";
+
+  const dl1 = isMovieOrSingle ? state.downloads.find((d) => d.key === `al${anime.id}_e1`) : null;
+  const dl1Done = dl1?.state === "COMPLETE";
 
   container.innerHTML = `
     <div class="detail-hero">
+      <button id="det-back-btn" class="floating-back-btn" title="Back (Alt+Left)">${svgIcon("arrowBack", 20)}</button>
       <img class="detail-hero-bg" src="${esc(anime.banner || anime.poster || "")}" alt="" />
       <div class="detail-hero-grad"></div>
-      ${anime.poster ? `<img class="detail-poster" src="${esc(anime.poster)}" alt="" />` : ""}
-      <div class="detail-meta-col">
-        <h1 class="detail-title">${esc(anime.title)}</h1>
-        <div class="detail-subline">
-          ${anime.averageScore ? `<span style="color:var(--gold)">★ ${anime.averageScore}%</span>` : ""}
-          <span>${esc(anime.format)}</span>
-          ${formatSeasonLabel(anime.season, anime.seasonYear) ? `<span>${esc(formatSeasonLabel(anime.season, anime.seasonYear))}</span>` : ""}
-          ${anime.episodesCount ? `<span>${anime.episodesCount} Eps</span>` : ""}
-          ${anime.studios?.length ? `<span>${esc(anime.studios.join(", "))}</span>` : ""}
-        </div>
-        ${statusText ? `<div class="detail-status-line">${esc(statusText)}</div>` : ""}
-        <div class="detail-actions">
-          <button id="det-play-btn" class="btn-primary" ${isUnreleased ? "disabled" : ""}>${esc(primaryCta)}</button>
-          <button id="det-list-btn" class="btn-ghost">${listEntry?.status ? `✓ Edit List` : "+ Add to List"}</button>
-          ${isMovieOrSingle
-            ? `<button id="det-dl-single" class="btn-ghost">⬇ Download</button>`
-            : `<button id="det-dl-unwatched" class="btn-ghost">⬇ Download Unwatched</button>`}
-          ${anime.hasEnglishDub ? `
-            <div class="seg-group">
-              <button class="seg-btn ${!state.settings.preferDub ? "active" : ""}" id="det-sub-btn">Japanese (Sub)</button>
-              <button class="seg-btn ${state.settings.preferDub ? "active" : ""}" id="det-dub-btn">English Dub</button>
-            </div>
-          ` : ""}
+      <div class="detail-hero-row">
+        ${anime.poster ? `<img class="detail-poster" src="${esc(anime.poster)}" alt="" />` : ""}
+        <div class="detail-hero-meta">
+          <h1 class="detail-title">${esc(anime.title)}</h1>
+          <div class="detail-subline">${esc(metaParts.join("  •  "))}</div>
+          ${statusText ? `<div class="detail-status-line">${esc(statusText)}</div>` : ""}
         </div>
       </div>
     </div>
-    ${relatedSeasons.length ? `
-      <div class="related-seasons-bar">
-        ${relatedSeasons.slice(0, 8).map((r, ri) => `
-          <button class="rel-season-pill" data-rel-idx="${ri}">
-            <span class="rel-season-tag">${esc(r.relationType.replace(/_/g, " "))}</span>
-            <span>${esc(r.anime.title)}</span>
+
+    <div class="detail-below-hero">
+      <div class="detail-primary-row">
+        <button id="det-play-btn" class="btn-primary detail-play-btn" ${isUnreleased ? "disabled" : ""}>
+          ${svgIcon("play", 22)}<span>${esc(primaryCta)}</span>
+        </button>
+        ${isMovieOrSingle ? `
+          <button id="det-dl-single" class="detail-dl-square ${dl1Done ? "done" : ""}" title="${dl1Done ? "Remove Download" : "Download"}">
+            ${svgIcon(dl1Done ? "downloadDone" : (dl1 && (dl1.state === "DOWNLOADING" || dl1.state === "QUEUED") ? "close" : "download"), 20)}
           </button>
-        `).join("")}
+        ` : ""}
+        <button id="det-list-btn" class="detail-list-btn ${statusLabel ? "in-list" : ""}">
+          ${svgIcon(statusLabel ? "bookmark" : "bookmarkBorder", 20)}
+          <span>${esc(statusLabel || "My List")}</span>
+        </button>
       </div>
-    ` : ""}
-    <div class="cr-tabs" id="det-tabs"></div>
+
+      ${!isMovieOrSingle ? `
+        <button id="det-dl-unwatched" class="detail-dl-bar">
+          ${svgIcon("download", 18, "dl-ic")}
+          <span id="det-dl-unw-txt">Download Unwatched</span>
+          <span style="color:var(--muted);display:inline-flex">${svgIcon("arrowDropDown", 18)}</span>
+        </button>
+      ` : ""}
+
+      ${anime.hasEnglishDub ? `
+        <div class="audio-split-row">
+          <button class="audio-split-btn ${!state.settings.preferDub ? "active" : ""}" id="det-sub-btn">Japanese (Sub)</button>
+          <button class="audio-split-btn ${state.settings.preferDub ? "active" : ""}" id="det-dub-btn">English Dub</button>
+        </div>
+      ` : ""}
+
+      ${relatedSeasons.length ? `
+        <div class="related-seasons-bar">
+          ${relatedSeasons.slice(0, 8).map((r, ri) => `
+            <button class="rel-season-pill" data-rel-idx="${ri}">
+              <span class="rel-season-tag">${relShortTag(r.relationType)}</span>
+              <span>${esc(r.anime.title)}</span>
+            </button>
+          `).join("")}
+        </div>
+      ` : ""}
+    </div>
+
+    <div class="cr-tabs equal" id="det-tabs"></div>
     <div class="detail-body" id="detail-body"></div>
   `;
 
+  container.querySelector("#det-back-btn").addEventListener("click", navigateBack);
   container.querySelector("#det-play-btn").addEventListener("click", () => { if (!isUnreleased) startAnimePlayback(anime, nextEpNum, mapping); });
   container.querySelector("#det-list-btn").addEventListener("click", () => openFullListEditorModal(anime, () => renderDetail(container, entry)));
   container.querySelector("#det-sub-btn")?.addEventListener("click", () => { state.settings.preferDub = false; saveStore("settings", state.settings); renderDetail(container, entry); });
@@ -866,7 +1020,10 @@ async function renderDetail(container, entry) {
   const dlUnwBtn = container.querySelector("#det-dl-unwatched");
   if (dlUnwBtn) {
     const avail = getUnwatchedDownloadable();
-    dlUnwBtn.textContent = avail.length ? `⬇ Download Unwatched (${avail.length})` : "✓ Season Downloaded";
+    dlUnwBtn.classList.toggle("done", !avail.length);
+    dlUnwBtn.innerHTML = avail.length
+      ? `${svgIcon("download", 18, "dl-ic")}<span>Download Unwatched (${avail.length})</span><span style="color:var(--muted);display:inline-flex">${svgIcon("arrowDropDown", 18)}</span>`
+      : `${svgIcon("downloadDone", 18, "dl-ic")}<span>Season Downloaded</span>`;
     dlUnwBtn.addEventListener("click", () => {
       const fresh = getUnwatchedDownloadable();
       if (!fresh.length) { toast("No unwatched episodes left to download!"); return; }
@@ -882,11 +1039,8 @@ async function renderDetail(container, entry) {
   const dlSingleBtn = container.querySelector("#det-dl-single");
   if (dlSingleBtn) {
     const ep1 = mapping.episodes[0] || { number: 1, title: anime.title };
-    const dl1 = state.downloads.find((d) => d.key === `al${anime.id}_e1`);
-    if (dl1?.state === "COMPLETE") dlSingleBtn.textContent = `✓ Remove Download${dl1.progress?.total ? ` (${fmtBytes(dl1.progress.total)})` : ""}`;
-    else if (dl1 && (dl1.state === "DOWNLOADING" || dl1.state === "QUEUED")) dlSingleBtn.textContent = `✕ ${dl1.message || "Downloading…"}`;
     dlSingleBtn.addEventListener("click", () => {
-      if (dl1?.state === "COMPLETE") deleteSingleAnimeDownload(dl1, () => renderDetail(container, entry));
+      if (dl1Done) deleteSingleAnimeDownload(dl1, () => renderDetail(container, entry));
       else if (dl1 && (dl1.state === "DOWNLOADING" || dl1.state === "QUEUED")) {
         invoke("vault_delete_download", { key: dl1.key }).then(async () => { await refreshDownloads(); renderDetail(container, entry); });
       } else queueAnimeDownload(anime, mapping, ep1);
@@ -896,14 +1050,14 @@ async function renderDetail(container, entry) {
   const tabsEl = container.querySelector("#det-tabs");
   const body = container.querySelector("#detail-body");
   const drawTabs = () => {
-    const tabs = [
-      { id: "episodes", label: `Episodes (${mapping.episodes.length})` },
-      { id: "overview", label: "Overview" },
-      ...(anime.characters?.length ? [{ id: "cast", label: `Cast (${anime.characters.length})` }] : []),
-    ];
-    if (!tabs.some((t) => t.id === entry.activeTab)) entry.activeTab = tabs[0].id;
-    tabsEl.innerHTML = tabs.map((t) => `<button class="cr-tab ${entry.activeTab === t.id ? "active" : ""}" data-atab="${t.id}">${esc(t.label)}</button>`).join("");
+    const tabs = [];
+    if (!isMovieOrSingle) tabs.push({ id: "episodes", label: "Episodes" });
+    tabs.push({ id: "overview", label: "Overview" });
+    tabs.push({ id: "cast", label: "Cast", disabled: !(anime.characters?.length) });
+    if (!tabs.some((t) => t.id === entry.activeTab && !t.disabled)) entry.activeTab = tabs[0].id;
+    tabsEl.innerHTML = tabs.map((t) => `<button class="cr-tab ${entry.activeTab === t.id ? "active" : ""}" data-atab="${t.id}" ${t.disabled ? 'disabled style="opacity:0.45"' : ""}>${esc(t.label)}</button>`).join("");
     tabsEl.querySelectorAll("[data-atab]").forEach((b) => b.addEventListener("click", () => {
+      if (b.disabled) return;
       entry.activeTab = b.dataset.atab;
       drawTabs();
       drawTabBody();
@@ -913,33 +1067,46 @@ async function renderDetail(container, entry) {
   const drawTabBody = () => {
     body.innerHTML = "";
     if (entry.activeTab === "overview") {
+      const badgeCls = advisory.badge === "18+" ? "mature" : advisory.badge === "16+" ? "teen16" : "";
       body.innerHTML = `
+        ${anime.genres?.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px">${anime.genres.map((g) => `<span class="tag-chip">${esc(g)}</span>`).join("")}</div>` : ""}
         <div class="advisory-card">
-          <span class="advisory-badge ${advisory.level === "mature" ? "mature" : ""}">${esc(advisory.badge)}</span>
-          <span>${esc(advisory.summary)}</span>
+          <div class="advisory-card-title">Content Advisory</div>
+          <div class="advisory-row">
+            <span class="advisory-badge ${badgeCls}">${esc(advisory.badge)}</span>
+            ${advisory.summary ? `<span>${esc(advisory.summary)}</span>` : ""}
+          </div>
         </div>
-        ${anime.genres?.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">${anime.genres.map((g) => `<span class="chip">${esc(g)}</span>`).join("")}</div>` : ""}
-        <div style="font-size:13.5px;line-height:1.58;color:#D6DAE7;max-width:860px;margin-bottom:18px">${esc(anime.overview || "No synopsis available.")}</div>
+        <div style="max-width:780px;margin-bottom:18px">
+          <h3 style="margin:0 0 8px;font-size:16px;font-weight:800;color:#fff">Synopsis</h3>
+          <div id="ov-syn-text" style="font-size:13.5px;line-height:20px;color:#D0D3DC;${entry.expandedOverview ? "" : "display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden"}">${esc(anime.overview || "No synopsis available.")}</div>
+          ${(anime.overview || "").length > 220 ? `<button id="ov-syn-toggle" class="text-link-orange" style="padding:4px 0 0">${entry.expandedOverview ? "Show less" : "Read more"}</button>` : ""}
+        </div>
       `;
+      body.querySelector("#ov-syn-toggle")?.addEventListener("click", () => {
+        entry.expandedOverview = !entry.expandedOverview;
+        drawTabBody();
+      });
       if (anime.friendsWatching?.length) {
         const fw = document.createElement("div");
         fw.style.marginBottom = "18px";
-        fw.innerHTML = `<h3 style="margin:0 0 10px;font-size:15px;font-weight:800">Friends Watching</h3><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px" id="fw-grid"></div>`;
-        const fg = fw.querySelector("#fw-grid");
+        fw.innerHTML = `<h3 style="margin:0 0 8px;font-size:16px;font-weight:800;color:#fff">Friends Watching</h3><div id="fw-list"></div>`;
+        const fl = fw.querySelector("#fw-list");
         for (const f of anime.friendsWatching) {
           const row = document.createElement("div");
-          row.className = "user-row";
+          row.className = "friend-flat-row";
           row.innerHTML = `
-            <div style="display:flex;align-items:center;gap:9px">
-              <img src="${esc(f.user?.avatar?.medium || "")}" style="width:32px;height:32px;border-radius:50%;object-fit:cover" />
+            <div style="display:flex;align-items:center;gap:10px">
+              <img src="${esc(f.user?.avatar?.medium || "")}" style="width:34px;height:34px;border-radius:50%;object-fit:cover;background:var(--card)" />
               <div>
-                <div style="font-size:13px;font-weight:700">${esc(f.user?.name || "User")}</div>
-                <div style="font-size:11px;color:var(--muted)">${esc(f.status)} · Ep ${f.progress || 0}${f.score ? ` · ★ ${f.score}` : ""}</div>
+                <div style="font-size:13.5px;font-weight:700;color:#fff">${esc(f.user?.name || "User")}</div>
+                <div style="font-size:11.5px;font-weight:600;color:var(--accent)">${esc(f.status)} • Ep ${f.progress || 0}${f.score ? ` • ★ ${f.score}` : ""}</div>
               </div>
             </div>
+            <span style="color:var(--muted)">${svgIcon("chevronRight", 18)}</span>
           `;
           row.addEventListener("click", () => openUserProfile(f.user.id, f.user.name));
-          fg.appendChild(row);
+          fl.appendChild(row);
         }
         body.appendChild(fw);
       }
@@ -948,56 +1115,68 @@ async function renderDetail(container, entry) {
         ...(anime.recommendations || []),
       ].filter((a, i, arr) => a && arr.findIndex((x) => x.id === a.id) === i);
       const shelf = createShelf("More Like This", moreLike);
-      if (shelf) { shelf.style.margin = "8px -24px"; body.appendChild(shelf); }
+      if (shelf) { shelf.style.margin = "8px -20px"; body.appendChild(shelf); }
       return;
     }
 
     if (entry.activeTab === "cast") {
-      const grid = document.createElement("div");
-      grid.className = "cast-grid";
+      const listEl = document.createElement("div");
+      listEl.className = "cast-list";
       for (const c of anime.characters || []) {
-        const va = state.settings.preferDub && c.vaEn ? c.vaEn : (c.vaJa || c.vaEn);
-        const card = document.createElement("div");
-        card.className = "cast-card";
-        card.innerHTML = `
-          <div class="cast-side">
-            ${c.image ? `<img class="cast-pic" src="${esc(c.image)}" loading="lazy" alt="" />` : ""}
+        const row = document.createElement("div");
+        row.className = "cast-row-item";
+        row.innerHTML = `
+          <div class="cast-char-head">
+            ${c.image ? `<img class="cast-char-pic" src="${esc(c.image)}" loading="lazy" alt="" />` : `<div class="cast-char-pic"></div>`}
             <div style="min-width:0">
-              <div class="cast-name">${esc(c.name)}</div>
-              <div class="cast-role">${esc(c.role || "")}</div>
+              <div class="cast-char-name">${esc(c.name)}</div>
+              <div class="cast-char-role">${esc(c.role || "")}</div>
             </div>
           </div>
-          ${va ? `
-            <div class="cast-side va" data-va-id="${va.id}" data-va-name="${esc(va.name?.full || "")}">
-              <div style="min-width:0">
-                <div class="cast-name">${esc(va.name?.full || "")}</div>
-                <div class="cast-role">${esc(va.languageV2 || "")}</div>
-              </div>
-              ${va.image?.medium ? `<img class="cast-pic" src="${esc(va.image.medium)}" loading="lazy" alt="" />` : ""}
+          ${c.vaJa || c.vaEn ? `
+            <div class="cast-va-pair">
+              ${c.vaJa ? `
+                <div class="cast-va-card" data-va-id="${c.vaJa.id}" data-va-name="${esc(c.vaJa.name?.full || "")}">
+                  ${c.vaJa.image?.medium ? `<img class="cast-va-pic" src="${esc(c.vaJa.image.medium)}" loading="lazy" alt="" />` : `<div class="cast-va-pic"></div>`}
+                  <div style="min-width:0">
+                    <div class="cast-va-lang">JAPANESE</div>
+                    <div class="cast-va-name">${esc(c.vaJa.name?.full || "")}</div>
+                  </div>
+                </div>
+              ` : ""}
+              ${c.vaEn ? `
+                <div class="cast-va-card" data-va-id="${c.vaEn.id}" data-va-name="${esc(c.vaEn.name?.full || "")}">
+                  ${c.vaEn.image?.medium ? `<img class="cast-va-pic" src="${esc(c.vaEn.image.medium)}" loading="lazy" alt="" />` : `<div class="cast-va-pic"></div>`}
+                  <div style="min-width:0">
+                    <div class="cast-va-lang en">ENGLISH</div>
+                    <div class="cast-va-name">${esc(c.vaEn.name?.full || "")}</div>
+                  </div>
+                </div>
+              ` : ""}
             </div>
           ` : ""}
         `;
-        card.querySelector("[data-va-id]")?.addEventListener("click", (e) => {
-          openStaffFilmography(parseInt(e.currentTarget.dataset.vaId, 10), e.currentTarget.dataset.vaName);
-        });
-        grid.appendChild(card);
+        row.querySelectorAll("[data-va-id]").forEach((v) => v.addEventListener("click", () => {
+          openStaffFilmography(parseInt(v.dataset.vaId, 10), v.dataset.vaName);
+        }));
+        listEl.appendChild(row);
       }
-      body.appendChild(grid);
+      body.appendChild(listEl);
       return;
     }
 
-    // Episodes Tab with EP 1-50 / 51-100 chunking for long-running shows!
+    // Episodes Tab (Exact Android Hairline-Divided Rows + 14dp Pill Download Button!)
     const eps = mapping.episodes || [];
     const CHUNK = 50;
     const numChunks = Math.ceil(eps.length / CHUNK);
     if (numChunks > 1) {
       const cbar = document.createElement("div");
-      cbar.style.cssText = "display:flex;gap:8px;overflow-x:auto;margin-bottom:12px";
+      cbar.style.cssText = "display:flex;gap:8px;overflow-x:auto;margin-bottom:10px";
       for (let ci = 0; ci < numChunks; ci++) {
         const start = ci * CHUNK + 1;
         const end = Math.min(eps.length, (ci + 1) * CHUNK);
         const b = document.createElement("button");
-        b.className = `chip ${entry.epChunk === ci ? "active" : ""}`;
+        b.className = `tag-chip ${entry.epChunk === ci ? "active" : ""}`;
         b.textContent = `EP ${start}-${end}`;
         b.addEventListener("click", () => { entry.epChunk = ci; drawTabBody(); });
         cbar.appendChild(b);
@@ -1013,47 +1192,49 @@ async function renderDetail(container, entry) {
       const watched = !!prog?.completed || ep.number <= watchedUpTo;
       const dlKey = `al${anime.id}_e${ep.number}`;
       const dl = state.downloads.find((d) => d.key === dlKey);
+      const dlDone = dl?.state === "COMPLETE";
       const dlPct = dl?.progress?.total > 0 ? Math.min(100, Math.round((dl.progress.bytes / dl.progress.total) * 100)) : 0;
-      const dlLabel = dl?.state === "COMPLETE" ? "✓ Remove"
-        : dl?.state === "DOWNLOADING" || dl?.state === "QUEUED" ? "✕ Cancel"
-          : dl?.state === "FAILED" ? "↻ Retry"
-            : "⬇ Download";
+      const dlBtnHtml = dlDone ? `${svgIcon("downloadDone", 14)}<span>Remove</span>`
+        : dl?.state === "DOWNLOADING" || dl?.state === "QUEUED" ? `${svgIcon("close", 14)}<span>Cancel</span>`
+          : dl?.state === "FAILED" ? `${svgIcon("refresh", 14)}<span>Retry</span>`
+            : `${svgIcon("download", 14)}<span>Download</span>`;
 
-      const card = document.createElement("div");
-      card.className = `episode-card ${watched ? "watched" : ""}`;
-      card.title = watched ? "Right-click to mark unwatched" : "Right-click to mark watched";
-      card.innerHTML = `
+      const row = document.createElement("div");
+      row.className = "episode-row";
+      row.title = watched ? "Right-click to mark unwatched" : "Right-click to mark watched";
+      row.innerHTML = `
         <div class="ep-thumb-col">
           <div class="ep-thumb">
             <img src="${esc(ep.thumbnail || anime.banner || anime.poster || "")}" loading="lazy" alt="" />
-            ${watched ? `<div class="ep-watched-tl">✓</div>` : ""}
+            ${watched ? `<div class="ep-watched-dim"></div><div class="ep-watched-tl">${svgIcon("checkCircle", 18)}</div>` : ""}
             ${ep.runtime ? `<span class="ep-dur-tag">${ep.runtime}m</span>` : ""}
           </div>
-          <button class="btn-ghost btn-sm ep-dl-btn" style="width:100%;${dl?.state === "COMPLETE" ? "color:var(--teal);border-color:rgba(42,189,187,0.45)" : ""}">${esc(dlLabel)}</button>
+          <button class="ep-dl-pill ${dlDone ? "done" : ""}">${dlBtnHtml}</button>
         </div>
         <div class="ep-info-col">
-          <div class="ep-kicker">S${mapping.seasonNumber || 1} E${ep.number}${dl?.state === "COMPLETE" && dl.progress?.total ? ` · ${fmtBytes(dl.progress.total)}` : ""}</div>
+          <div class="ep-kicker">S${mapping.seasonNumber || 1} E${ep.number}</div>
           <div class="ep-title">${esc(ep.title)}</div>
           ${ep.overview ? `<div class="ep-desc">${esc(ep.overview)}</div>` : ""}
-          ${dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED") ? `<div style="font-size:11px;color:var(--accent);font-weight:700">${esc(dl.message || `Downloading ${dlPct}%`)}</div><div class="ep-dl-bar"><div style="width:${dlPct}%"></div></div>` : ""}
-          ${dl?.state === "FAILED" ? `<div style="font-size:11px;color:#ff8e85;font-weight:700">${esc(dl.message || "Download failed")}</div>` : ""}
+          ${dlDone && dl.progress?.total ? `<div class="ep-status-line teal">${fmtBytes(dl.progress.total)} • Ready offline</div>` : ""}
+          ${dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED") ? `<div class="ep-status-line orange">${esc(dl.message || `Downloading ${dlPct}%`)}</div><div class="ep-dl-bar"><div style="width:${dlPct}%"></div></div>` : ""}
+          ${dl?.state === "FAILED" ? `<div class="ep-status-line err">${esc(dl.message || "Download failed")}</div>` : ""}
         </div>
       `;
-      card.addEventListener("click", () => startAnimePlayback(anime, ep.number, mapping));
-      card.addEventListener("contextmenu", async (e) => {
+      row.addEventListener("click", () => startAnimePlayback(anime, ep.number, mapping));
+      row.addEventListener("contextmenu", async (e) => {
         e.preventDefault();
         await toggleEpisodeWatched(anime, ep.number, !watched);
         toast(watched ? `Marked Ep ${ep.number} unwatched` : `Marked Ep ${ep.number} watched`);
         renderDetail(container, entry);
       });
-      card.querySelector(".ep-dl-btn").addEventListener("click", (e) => {
+      row.querySelector(".ep-dl-pill").addEventListener("click", (e) => {
         e.stopPropagation();
-        if (dl?.state === "COMPLETE") deleteSingleAnimeDownload(dl, () => renderDetail(container, entry));
+        if (dlDone) deleteSingleAnimeDownload(dl, () => renderDetail(container, entry));
         else if (dl && (dl.state === "DOWNLOADING" || dl.state === "QUEUED")) {
           invoke("vault_delete_download", { key: dl.key }).then(async () => { await refreshDownloads(); renderDetail(container, entry); });
         } else queueAnimeDownload(anime, mapping, ep);
       });
-      listEl.appendChild(card);
+      listEl.appendChild(row);
     }
     body.appendChild(listEl);
   };
@@ -1072,30 +1253,36 @@ function openFullListEditorModal(anime, onDone) {
   const maxScore = fmt === "POINT_100" ? 100 : fmt === "POINT_5" ? 5 : fmt === "POINT_3" ? 3 : 10;
   const stepScore = fmt === "POINT_10_DECIMAL" ? 0.5 : 1;
 
+  const ratingUi = fmt === "POINT_5"
+    ? `<div style="display:flex;justify-content:center;gap:6px" id="ed-stars">${[1, 2, 3, 4, 5].map((n) => `<button class="star-pick-btn ${score >= n ? "lit" : ""}" data-star="${n}">${svgIcon("star", 36)}</button>`).join("")}</div>`
+    : fmt === "POINT_3"
+      ? `<div class="choice-grid" id="ed-faces">${[[1, "Bad"], [2, "Okay"], [3, "Great"]].map(([v, l]) => `<button class="choice-tile ${score === v ? "active" : ""}" data-face="${v}">${l}</button>`).join("")}</div>`
+      : `<input id="ed-score-slider" class="full-slider" type="range" min="0" max="${maxScore}" step="${stepScore}" value="${score}" />`;
+
   openModal({
     title: `AniList · ${anime.title}`,
     html: `
-      <div style="display:flex;flex-direction:column;gap:14px">
+      <div style="display:flex;flex-direction:column;gap:16px">
         <div>
-          <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px">STATUS</div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap" id="ed-status-bar">
-            ${DEFAULT_LIST_TABS.map((t) => `<button class="chip ${status === t.id ? "active" : ""}" data-edst="${t.id}">${t.label}</button>`).join("")}
+          <div style="font-size:11.5px;font-weight:800;color:var(--muted);margin-bottom:8px;letter-spacing:0.5px">STATUS</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px" id="ed-status-bar">
+            ${EDITOR_STATUSES.map((t) => `<button class="choice-tile ${status === t.id ? "active" : ""}" style="min-height:40px" data-edst="${t.id}">${t.label}</button>`).join("")}
           </div>
         </div>
         <div class="setting-row">
           <div><div class="setting-label">Episode Progress</div><div class="setting-sub">Out of ${anime.episodesCount || "?"}</div></div>
-          <div style="display:flex;align-items:center;gap:8px">
-            <button id="ed-prog-dec" class="btn-ghost btn-sm">-</button>
-            <b id="ed-prog-val" style="min-width:34px;text-align:center">${progress}</b>
-            <button id="ed-prog-inc" class="btn-ghost btn-sm">+</button>
+          <div style="display:flex;align-items:center;gap:12px">
+            <button id="ed-prog-dec" class="step-circle-btn">−</button>
+            <b id="ed-prog-val" style="min-width:34px;text-align:center;font-size:17px">${progress}</b>
+            <button id="ed-prog-inc" class="step-circle-btn">+</button>
           </div>
         </div>
         <div>
-          <div class="setting-row" style="margin-bottom:6px">
-            <span class="setting-label">Score (<span id="ed-score-val">${score > 0 ? score : "Unrated"}</span> / ${maxScore})</span>
-            <button id="ed-score-clear" class="btn-ghost btn-sm">Clear</button>
+          <div class="setting-row" style="margin-bottom:6px;min-height:0">
+            <span style="font-size:20px;font-weight:800;color:var(--gold)" id="ed-score-val">${score > 0 ? `★ ${score} / ${maxScore}` : "Unrated"}</span>
+            <button id="ed-score-clear" class="text-link-orange">Clear</button>
           </div>
-          <input id="ed-score-slider" type="range" min="0" max="${maxScore}" step="${stepScore}" value="${score}" style="width:100%;accent-color:var(--gold)" />
+          ${ratingUi}
         </div>
       </div>
     `,
@@ -1134,6 +1321,9 @@ function openFullListEditorModal(anime, onDone) {
       },
     ],
     onMount(root) {
+      const syncScoreLbl = () => {
+        root.querySelector("#ed-score-val").textContent = score > 0 ? `★ ${score} / ${maxScore}` : "Unrated";
+      };
       root.querySelectorAll("[data-edst]").forEach((b) => b.addEventListener("click", () => {
         status = b.dataset.edst;
         root.querySelectorAll("[data-edst]").forEach((x) => x.classList.toggle("active", x.dataset.edst === status));
@@ -1141,8 +1331,24 @@ function openFullListEditorModal(anime, onDone) {
       root.querySelector("#ed-prog-dec").addEventListener("click", () => { progress = Math.max(0, progress - 1); root.querySelector("#ed-prog-val").textContent = String(progress); });
       root.querySelector("#ed-prog-inc").addEventListener("click", () => { progress = Math.min(maxEp, progress + 1); root.querySelector("#ed-prog-val").textContent = String(progress); });
       const sl = root.querySelector("#ed-score-slider");
-      sl.addEventListener("input", () => { score = parseFloat(sl.value); root.querySelector("#ed-score-val").textContent = score > 0 ? String(score) : "Unrated"; });
-      root.querySelector("#ed-score-clear").addEventListener("click", () => { score = 0; sl.value = "0"; root.querySelector("#ed-score-val").textContent = "Unrated"; });
+      sl?.addEventListener("input", () => { score = parseFloat(sl.value); syncScoreLbl(); });
+      root.querySelectorAll("[data-star]").forEach((b) => b.addEventListener("click", () => {
+        score = parseInt(b.dataset.star, 10);
+        root.querySelectorAll("[data-star]").forEach((x) => x.classList.toggle("lit", parseInt(x.dataset.star, 10) <= score));
+        syncScoreLbl();
+      }));
+      root.querySelectorAll("[data-face]").forEach((b) => b.addEventListener("click", () => {
+        score = parseInt(b.dataset.face, 10);
+        root.querySelectorAll("[data-face]").forEach((x) => x.classList.toggle("active", parseInt(x.dataset.face, 10) === score));
+        syncScoreLbl();
+      }));
+      root.querySelector("#ed-score-clear").addEventListener("click", () => {
+        score = 0;
+        if (sl) sl.value = "0";
+        root.querySelectorAll("[data-star]").forEach((x) => x.classList.remove("lit"));
+        root.querySelectorAll("[data-face]").forEach((x) => x.classList.remove("active"));
+        syncScoreLbl();
+      });
     },
   });
 }
@@ -1224,9 +1430,9 @@ async function renderMyLists(container) {
     if (state.tab !== "list" || state.detailStack.length > 0) return;
   }
 
-  // Build buckets: Downloads first + AniList real buckets (split completed & custom lists!) or local guest tabs
+  // Build buckets: Downloads first (total episode count!) + AniList real buckets or local guest tabs
   const buckets = [
-    { id: "__downloads__", name: "Downloads", count: new Set(state.downloads.map((d) => d.seriesId)).size, items: [] },
+    { id: "__downloads__", name: "Downloads", count: state.downloads.length, items: [] },
   ];
   if (Array.isArray(state.userLists) && state.userLists.length) {
     for (const b of state.userLists) {
@@ -1241,7 +1447,7 @@ async function renderMyLists(container) {
       buckets.push({ id: t.label, name: t.label, status: t.id, count: items.length, items });
     }
   }
-  if (!buckets.some((b) => b.id === state.listSubTab)) state.listSubTab = buckets[1]?.id || "__downloads__";
+  if (!buckets.some((b) => b.id === state.listSubTab)) state.listSubTab = "__downloads__";
 
   container.innerHTML = "";
   const tabsBar = document.createElement("div");
@@ -1249,7 +1455,7 @@ async function renderMyLists(container) {
   for (const b of buckets) {
     const btn = document.createElement("button");
     btn.className = `cr-tab ${state.listSubTab === b.id ? "active" : ""}`;
-    btn.textContent = `${b.name} (${b.count})`;
+    btn.textContent = b.count > 0 ? `${b.name} (${b.count})` : b.name;
     btn.addEventListener("click", () => { state.listSubTab = b.id; renderMyLists(container); });
     tabsBar.appendChild(btn);
   }
@@ -1264,30 +1470,48 @@ async function renderMyLists(container) {
 
   if (!activeToken()) {
     const banner = document.createElement("div");
-    banner.className = "list-banner";
-    banner.innerHTML = `<span>Guest Mode · Connect AniList to sync your split lists, progress, and Social feed.</span><button class="btn-primary btn-sm" id="btn-list-al">Connect AniList</button>`;
+    banner.className = "list-guest-strip";
+    banner.innerHTML = `<span>Managing lists on this device. Connect AniList anytime for cloud sync.</span><button class="text-link-orange" id="btn-list-al">Connect</button>`;
     banner.querySelector("#btn-list-al").addEventListener("click", openAniListAuthModal);
     container.appendChild(banner);
   }
 
   const activeBucket = buckets.find((b) => b.id === state.listSubTab) || buckets[0];
   const sorted = sortAnimeList(activeBucket.items.filter((a) => canShowNsfw() || !a.isAdult));
+  const activeSort = SORT_OPTIONS.find((o) => o.id === state.listSort) || SORT_OPTIONS[0];
 
   const toolbar = document.createElement("div");
   toolbar.className = "list-toolbar";
   toolbar.innerHTML = `
-    <div class="list-toolbar-group">
-      <select id="al-sort-sel" class="deck-pill">
-        ${SORT_OPTIONS.map((o) => `<option value="${o.id}" ${state.listSort === o.id ? "selected" : ""}>${o.label}</option>`).join("")}
-      </select>
-      ${activeToken() ? `<button id="al-refresh-lists" class="chip">↻ Sync AniList</button>` : ""}
+    <div class="sort-wrap">
+      <button id="al-sort-btn" class="toolbar-btn">
+        <span style="color:var(--accent);display:inline-flex">${svgIcon("sort", 16)}</span>
+        <span>${esc(activeSort.label)}</span>
+        <span style="color:var(--muted);display:inline-flex">${svgIcon("arrowDropDown", 16)}</span>
+      </button>
+      <div id="al-sort-menu" class="sort-menu hidden">
+        ${SORT_OPTIONS.map((o) => `
+          <button class="sort-menu-item ${state.listSort === o.id ? "active" : ""}" data-al-sort="${o.id}">
+            <span>${esc(o.label)}</span>${state.listSort === o.id ? svgIcon("check", 16) : ""}
+          </button>
+        `).join("")}
+      </div>
     </div>
-    <div class="list-toolbar-group">
-      ${sorted.length ? `<button id="al-rand" class="chip surprise">Random</button><button id="al-rand-dub" class="chip">Random Dub</button>` : ""}
-    </div>
+    ${sorted.length ? `
+      <button id="al-rand" class="toolbar-btn"><span style="color:var(--accent);display:inline-flex">${svgIcon("shuffle", 14)}</span><span>Random</span></button>
+      <button id="al-rand-dub" class="toolbar-btn teal"><span style="display:inline-flex">${svgIcon("recordVoiceOver", 14)}</span><span>Random Dub</span></button>
+    ` : ""}
   `;
-  toolbar.querySelector("#al-sort-sel").addEventListener("change", (e) => { state.listSort = e.target.value; renderMyLists(container); });
-  toolbar.querySelector("#al-refresh-lists")?.addEventListener("click", () => { state.userLists = null; renderMyLists(container); });
+  const sortMenu = toolbar.querySelector("#al-sort-menu");
+  toolbar.querySelector("#al-sort-btn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    sortMenu.classList.toggle("hidden");
+  });
+  sortMenu.querySelectorAll("[data-al-sort]").forEach((b) => b.addEventListener("click", () => {
+    state.listSort = b.dataset.alSort;
+    sortMenu.classList.add("hidden");
+    renderMyLists(container);
+  }));
   toolbar.querySelector("#al-rand")?.addEventListener("click", () => openAnimeDetail(sorted[Math.floor(Math.random() * sorted.length)]));
   toolbar.querySelector("#al-rand-dub")?.addEventListener("click", () => {
     const dubs = sorted.filter((a) => a.hasEnglishDub);
@@ -1299,36 +1523,41 @@ async function renderMyLists(container) {
   if (!sorted.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.innerHTML = `<h3>Nothing in ${esc(activeBucket.name)}</h3><div>Add anime from any detail page to populate this list.</div>`;
+    empty.innerHTML = `<div>Nothing in ${esc(activeBucket.name)} yet.</div>`;
     container.appendChild(empty);
     return;
   }
 
-  const isCompletedBucket = activeBucket.status === "COMPLETED" || /completed/i.test(activeBucket.name);
   const grid = document.createElement("div");
   grid.className = "poster-grid";
   for (const a of sorted) {
-    grid.appendChild(createAnimeCard(a, { watched: !isCompletedBucket && isAnimeCompleted(a.id) }));
+    grid.appendChild(createAnimeCard(a));
   }
   container.appendChild(grid);
 }
 
 // ============================================================================
-// Downloads Tab (Teal Watched Indicators, Offline Series Pages, Bulk Delete)
+// Downloads Tab (Teal Watched Indicators ONLY Here, Offline Series Pages, Bulk Delete)
 // ============================================================================
 function renderDownloads(container) {
   container.innerHTML = "";
   const dls = state.downloads;
   if (!dls.length) {
-    container.innerHTML = `<div class="empty-state"><h3>No Offline Anime Yet</h3><div>Click <b>⬇ Download</b> on any episode to watch completely offline.<br/>Right-click any saved cover to delete an entire series in bulk.</div></div>`;
+    container.innerHTML = `
+      <div class="empty-state">
+        <div style="color:var(--accent)">${svgIcon("cloudDownload", 44)}</div>
+        <h3>No Downloads Yet</h3>
+        <div>Download episodes from any anime page to watch completely offline.</div>
+      </div>
+    `;
     return;
   }
 
   const totalBytes = dls.filter((d) => d.state === "COMPLETE").reduce((s, d) => s + (d.progress?.total || 0), 0);
   const doneCount = dls.filter((d) => d.state === "COMPLETE").length;
   const header = document.createElement("div");
-  header.style.cssText = "padding: 14px 24px 0; font-size: 12.5px; color: var(--muted);";
-  header.textContent = `${doneCount} downloaded • ${fmtBytes(totalBytes) || "0 MB"} • Right-click any cover to delete a whole series`;
+  header.style.cssText = "padding: 12px 18px 0; font-size: 12px; color: var(--muted);";
+  header.textContent = `${doneCount} saved • ${fmtBytes(totalBytes) || "0 MB"} • Right-click any cover to delete a series`;
   container.appendChild(header);
 
   const bySeries = new Map();
@@ -1346,10 +1575,9 @@ function renderDownloads(container) {
     const entry = getAnimeListEntry(animeId);
     const watchedCnt = group.filter((d) => (d.episode && entry?.progress >= d.episode) || !!state.progress[progressKey(animeId, d.episode)]?.completed).length;
     const allWatched = ready > 0 && watchedCnt >= group.length && active === 0;
-    const bytes = group.filter((d) => d.state === "COMPLETE").reduce((s, d) => s + (d.progress?.total || 0), 0);
     const sub = active > 0 ? `${ready}/${group.length} Ready • Downloading…`
       : !allWatched && watchedCnt > 0 ? `${group.length} Saved • ${watchedCnt}/${group.length} Watched`
-        : `${group.length} ${group.length === 1 ? "Episode" : "Episodes"} Saved${bytes ? ` • ${fmtBytes(bytes)}` : ""}`;
+        : `${group.length} ${group.length === 1 ? "Episode" : "Episodes"} Saved`;
     const cachedFull = state.vaultMeta[seriesId]?.anime;
     const cardAnime = cachedFull || { id: animeId, title: first.title, poster: first.poster, format: "TV" };
     grid.appendChild(createAnimeCard(cardAnime, {
@@ -1414,10 +1642,10 @@ function renderAniListMarkdown(rawText) {
   // Centered blocks ~~~ ... ~~~
   html = html.replace(/~~~([\s\S]*?)~~~/g, '<div class="md-center">$1</div>');
   // Spoilers ~! ... !~
-  html = html.replace(/~!([\s\S]*?)!~/g, '<div class="md-spoiler" onclick="this.classList.toggle(\'open\')"><div class="md-spoiler-label">Spoiler (Click to reveal)</div><div class="md-spoiler-body">$1</div></div>');
-  // YouTube embeds
+  html = html.replace(/~!([\s\S]*?)!~/g, `<div class="md-spoiler" onclick="this.classList.toggle('open')"><div class="md-spoiler-label">${svgIcon("visibilityOff", 15)}<span>Spoiler (Tap to reveal)</span></div><div class="md-spoiler-body">$1</div></div>`);
+  // YouTube embeds (16:9 card with red play circle)
   html = html.replace(/youtube\((?:https?:\/\/(?:www\.)?(?:youtube\.com\/watch\?v=|youtu\.be\/))?([A-Za-z0-9_-]{6,})[^)]*\)/gi, (_, id) =>
-    `<a class="md-yt-card" href="#" data-ext-url="https://www.youtube.com/watch?v=${id}"><img src="https://img.youtube.com/vi/${id}/mqdefault.jpg" alt="" /><div><div style="font-weight:800;font-size:13px">▶ Watch on YouTube</div><div style="font-size:11px;color:var(--muted)">youtube.com/watch?v=${id}</div></div></a>`
+    `<a class="md-yt-card" href="#" data-ext-url="https://www.youtube.com/watch?v=${id}"><img src="https://img.youtube.com/vi/${id}/hqdefault.jpg" alt="" /><span class="md-yt-play">${svgIcon("play", 26)}</span><span class="md-yt-pill">YouTube · Tap to watch</span></a>`
   );
   // Images img(), img220(), img50%(), ![alt](url)
   const makeImg = (url, size) => {
@@ -1453,30 +1681,34 @@ function wireMarkdownInteractions(root) {
 }
 
 function openCreatePostModal(onPosted) {
-  let mode = "edit"; // edit | preview
   let uploadedUrls = [];
   let showTools = false;
+  let showYtBox = false;
   openModal({
     title: "Create AniList Post",
     html: `
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-        <div style="display:flex;align-items:center;gap:8px">
-          ${activeUser()?.avatar?.medium ? `<img src="${esc(activeUser().avatar.medium)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover" />` : ""}
-          <div><div style="font-size:13px;font-weight:800">${esc(activeUser()?.name || "AniList")}</div><div style="font-size:11px;color:var(--teal)">Public · AniList</div></div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:10px">
+        <div style="display:flex;align-items:center;gap:10px">
+          ${activeUser()?.avatar?.medium ? `<img class="composer-av" src="${esc(activeUser().avatar.medium)}" alt="" />` : `<span class="account-avatar-slot">${svgIcon("personOutline", 26)}</span>`}
+          <div><div style="font-size:13.5px;font-weight:800;color:#fff">${esc(activeUser()?.name || "AniList")}</div><div style="font-size:11px;color:var(--teal);font-weight:600">Public · AniList</div></div>
         </div>
-        <div class="seg-group">
-          <button id="cp-edit-tab" class="seg-btn active">Edit</button>
-          <button id="cp-prev-tab" class="seg-btn">Preview</button>
+        <div style="display:flex;gap:6px">
+          <button id="cp-edit-tab" class="tag-chip active">Edit</button>
+          <button id="cp-prev-tab" class="tag-chip">Preview</button>
         </div>
       </div>
-      <textarea id="cp-textarea" class="modal-input" style="min-height:130px;resize:vertical" placeholder="What's on your mind? Supports AniList Markdown, ~!spoilers!~, img(url), and youtube(id)…"></textarea>
-      <div id="cp-preview" class="activity-text hidden" style="min-height:130px;padding:10px;background:#0A0B0E;border:1px solid var(--border);border-radius:6px"></div>
+      <textarea id="cp-textarea" class="modal-input" style="min-height:132px;resize:vertical" placeholder="What's on your mind? Supports AniList Markdown, ~!spoilers!~, img(url), and youtube(id)…"></textarea>
+      <div id="cp-preview" class="activity-text hidden" style="min-height:132px;padding:10px;background:#0A0B0E;border:1px solid var(--border);border-radius:6px"></div>
       <div id="cp-uploads" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
-        <label class="btn-ghost btn-sm" style="cursor:pointer">📷 Photo / GIF<input id="cp-file" type="file" accept="image/*" multiple style="display:none" /></label>
-        <button id="cp-spoiler" class="btn-ghost btn-sm">~!Spoiler!~</button>
-        <button id="cp-yt" class="btn-ghost btn-sm">▶ YouTube</button>
-        <button id="cp-tools-btn" class="btn-ghost btn-sm">Aa Markdown</button>
+        <label class="toolbar-btn" style="cursor:pointer"><span style="color:#45BD62;display:inline-flex">${svgIcon("photo", 16)}</span><span>Photo / GIF</span><input id="cp-file" type="file" accept="image/*" multiple style="display:none" /></label>
+        <button id="cp-spoiler" class="toolbar-btn"><span style="color:var(--accent);display:inline-flex">${svgIcon("visibilityOff", 16)}</span><span>Spoiler</span></button>
+        <button id="cp-yt" class="toolbar-btn"><span style="color:#F3425F;display:inline-flex">${svgIcon("play", 16)}</span><span>YouTube</span></button>
+        <button id="cp-tools-btn" class="toolbar-btn"><span style="color:var(--teal);display:inline-flex">${svgIcon("textFields", 16)}</span><span>Markdown</span></button>
+      </div>
+      <div id="cp-yt-row" class="hidden" style="display:flex;gap:6px;margin-top:8px">
+        <input id="cp-yt-input" class="modal-input" placeholder="Paste YouTube URL or Video ID…" />
+        <button id="cp-yt-add" class="btn-primary btn-sm">Insert</button>
       </div>
       <div id="cp-md-tools" class="md-toolbar hidden" style="margin-top:8px">
         ${[["Bold", "**", "**"], ["Italic", "*", "*"], ["Strike", "~~", "~~"], ["Center", "~~~", "~~~"], ["Quote", "> ", ""], ["Heading", "### ", ""], ["Code", "`", "`"], ["Link", "[label](", ")"]].map(([lbl, a, b]) =>
@@ -1512,13 +1744,11 @@ function openCreatePostModal(onPosted) {
         ta.focus();
       };
       root.querySelector("#cp-edit-tab").addEventListener("click", () => {
-        mode = "edit";
         root.querySelector("#cp-edit-tab").classList.add("active");
         root.querySelector("#cp-prev-tab").classList.remove("active");
         ta.classList.remove("hidden"); pv.classList.add("hidden");
       });
       root.querySelector("#cp-prev-tab").addEventListener("click", () => {
-        mode = "preview";
         root.querySelector("#cp-prev-tab").classList.add("active");
         root.querySelector("#cp-edit-tab").classList.remove("active");
         const combined = [ta.value.trim(), ...uploadedUrls.map((u) => `img420(${u})`)].filter(Boolean).join("\n\n");
@@ -1528,8 +1758,20 @@ function openCreatePostModal(onPosted) {
       });
       root.querySelector("#cp-spoiler").addEventListener("click", () => wrapSelection("~!", "!~"));
       root.querySelector("#cp-yt").addEventListener("click", () => {
-        const id = prompt("Paste YouTube URL or Video ID:");
-        if (id && id.trim()) ta.value += (ta.value ? "\n" : "") + `youtube(${id.trim()})`;
+        showYtBox = !showYtBox;
+        const row = root.querySelector("#cp-yt-row");
+        row.classList.toggle("hidden", !showYtBox);
+        if (showYtBox) root.querySelector("#cp-yt-input").focus();
+      });
+      root.querySelector("#cp-yt-add").addEventListener("click", () => {
+        const inp = root.querySelector("#cp-yt-input");
+        const val = inp.value.trim();
+        if (!val) return;
+        ta.value += (ta.value ? "\n" : "") + `youtube(${val})`;
+        inp.value = "";
+        showYtBox = false;
+        root.querySelector("#cp-yt-row").classList.add("hidden");
+        ta.focus();
       });
       root.querySelector("#cp-tools-btn").addEventListener("click", () => {
         showTools = !showTools;
@@ -1541,13 +1783,13 @@ function openCreatePostModal(onPosted) {
         const box = root.querySelector("#cp-uploads");
         for (const f of files) {
           const chip = document.createElement("div");
-          chip.className = "chip";
+          chip.className = "tag-chip";
           chip.textContent = `Uploading ${f.name}…`;
           box.appendChild(chip);
           try {
             const url = await uploadImageToCatbox(f);
             uploadedUrls.push(url);
-            chip.innerHTML = `<img src="${esc(url)}" style="width:24px;height:24px;object-fit:cover;border-radius:3px" /> Uploaded ✕`;
+            chip.innerHTML = `<img src="${esc(url)}" style="width:22px;height:22px;object-fit:cover;border-radius:3px" /><span>Uploaded</span><span style="display:inline-flex;color:var(--muted)">${svgIcon("close", 14)}</span>`;
             chip.onclick = () => { uploadedUrls = uploadedUrls.filter((u) => u !== url); chip.remove(); };
           } catch (err) {
             chip.textContent = `Failed: ${err.message}`;
@@ -1556,6 +1798,34 @@ function openCreatePostModal(onPosted) {
       });
     },
   });
+}
+
+function createUserCardRow(u) {
+  const row = document.createElement("div");
+  row.className = "user-card-row";
+  const isMutual = !!(u.isFollowing && u.isFollower);
+  const count = u.statistics?.anime?.count;
+  const mean = u.statistics?.anime?.meanScore;
+  row.innerHTML = `
+    <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1">
+      ${u.avatar?.medium ? `<img class="user-card-avatar" src="${esc(u.avatar.medium)}" alt="" />` : `<div class="user-card-avatar" style="display:flex;align-items:center;justify-content:center;color:var(--accent)">${svgIcon("personOutline", 22)}</div>`}
+      <div style="min-width:0;flex:1">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="font-weight:700;font-size:14px;color:#fff">${esc(u.name || "User")}</span>
+          ${isMutual ? `<span class="mutual-badge">Mutual</span>` : ""}
+        </div>
+        ${(count != null || mean != null) ? `
+          <div style="display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted);margin-top:2px">
+            ${count != null ? `<span>${count} Anime</span>` : ""}
+            ${mean ? `<span style="color:var(--gold);display:inline-flex;align-items:center;gap:3px">${svgIcon("star", 12)}<span>${mean}%</span></span>` : ""}
+          </div>
+        ` : ""}
+      </div>
+    </div>
+    <span style="color:var(--accent);display:inline-flex">${svgIcon("chevronRight", 20)}</span>
+  `;
+  row.addEventListener("click", () => openUserProfile(u.id, u.name));
+  return row;
 }
 
 async function renderSocial(container, append = false) {
@@ -1585,35 +1855,47 @@ async function renderSocial(container, append = false) {
   container.innerHTML = `<div class="social-wrap" id="social-wrap"></div>`;
   const wrap = container.querySelector("#social-wrap");
 
+  // Android sub-header: subtitle left; Refresh icon, outlined PROFILE, solid orange POST right
+  const subhead = document.createElement("div");
+  subhead.className = "social-subhead";
+  subhead.innerHTML = `
+    <span style="font-size:12.5px;color:var(--muted)">${state.socialScope === "following" && activeToken() ? "Friends & following feed" : "Global AniList feed"}</span>
+    <div style="display:flex;align-items:center;gap:8px">
+      <button id="soc-refresh" class="icon-muted-btn" title="Refresh Feed">${svgIcon("refresh", 19)}</button>
+      ${activeUser()?.id ? `<button id="soc-profile" class="social-sub-btn outline">${svgIcon("personOutline", 15)}<span>PROFILE</span></button>` : ""}
+      ${activeToken() ? `<button id="soc-post" class="social-sub-btn solid">${svgIcon("edit", 14)}<span>POST</span></button>` : ""}
+    </div>
+  `;
+  subhead.querySelector("#soc-refresh").addEventListener("click", () => renderSocial(container, false));
+  subhead.querySelector("#soc-profile")?.addEventListener("click", () => openUserProfile(activeUser().id, activeUser().name));
+  subhead.querySelector("#soc-post")?.addEventListener("click", () => openCreatePostModal(() => renderSocial(container, false)));
+  wrap.appendChild(subhead);
+
+  // Filter pills (18dp PillChips: Orange Scope + Translucent Teal Type!)
   const bar = document.createElement("div");
-  bar.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap";
+  bar.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center";
   bar.innerHTML = `
-    <div style="display:flex;gap:6px;flex-wrap:wrap">
-      ${activeToken() ? `<button class="chip ${state.socialScope === "following" ? "active" : ""}" data-sc="following">Following</button>` : ""}
-      <button class="chip ${state.socialScope === "global" ? "active" : ""}" data-sc="global">Global</button>
-      <span style="width:1px;background:var(--border);margin:0 4px"></span>
-      ${[["ALL", "All"], ["POSTS", "Posts"], ["WATCH", "Watch Activity"]].map(([t, l]) =>
-        `<button class="chip ${state.socialType === t ? "teal-active" : ""}" data-st="${t}">${l}</button>`
-      ).join("")}
-    </div>
-    <div style="display:flex;gap:6px">
-      ${activeUser()?.id ? `<button id="soc-profile" class="btn-ghost btn-sm">Profile</button>` : ""}
-      <button id="soc-refresh" class="btn-ghost btn-sm">↻ Refresh</button>
-    </div>
+    ${activeToken() ? `<button class="pill-chip ${state.socialScope === "following" ? "active" : ""}" data-sc="following">Following</button>` : ""}
+    <button class="pill-chip ${state.socialScope === "global" ? "active" : ""}" data-sc="global">Global</button>
+    <span style="width:1px;height:18px;background:var(--border);margin:0 2px"></span>
+    ${[["ALL", "All"], ["POSTS", "Posts"], ["WATCH", "Watch Activity"]].map(([t, l]) =>
+      `<button class="pill-chip ${state.socialType === t ? "type-active" : "type-idle"}" data-st="${t}">${l}</button>`
+    ).join("")}
   `;
   bar.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => { state.socialScope = b.dataset.sc; renderSocial(container, false); }));
   bar.querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => { state.socialType = b.dataset.st; renderSocial(container, false); }));
-  bar.querySelector("#soc-refresh").addEventListener("click", () => renderSocial(container, false));
-  bar.querySelector("#soc-profile")?.addEventListener("click", () => openUserProfile(activeUser().id, activeUser().name));
   wrap.appendChild(bar);
 
   if (activeToken()) {
     const trig = document.createElement("div");
     trig.className = "composer-trigger";
     trig.innerHTML = `
-      <img class="activity-avatar" src="${esc(activeUser()?.avatar?.medium || "")}" alt="" />
-      <span style="color:var(--muted);font-size:13.5px;flex:1">What's on your mind? Share a post, photo, GIF, or spoiler…</span>
-      <button class="btn-primary btn-sm">Create Post</button>
+      ${activeUser()?.avatar?.medium ? `<img class="composer-av" src="${esc(activeUser().avatar.medium)}" alt="" />` : `<div class="composer-av" style="display:flex;align-items:center;justify-content:center;color:var(--accent)">${svgIcon("personOutline", 18)}</div>`}
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;font-weight:700;color:#fff">Write a status post…</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px">Supports spoilers, images, centered blocks &amp; live preview</div>
+      </div>
+      <span style="color:var(--accent);display:inline-flex">${svgIcon("addCircleOutline", 22)}</span>
     `;
     trig.addEventListener("click", () => openCreatePostModal(() => renderSocial(container, false)));
     wrap.appendChild(trig);
@@ -1624,32 +1906,39 @@ async function renderSocial(container, append = false) {
     card.className = "activity-card";
     const isList = act.type === "ANIME_LIST";
     const isOwnText = !isList && activeUser()?.id && act.user?.id === activeUser().id;
+    const watchSub = isList ? [act.status, act.progress].filter(Boolean).join(" ") : "";
+
     const bodyHtml = isList && act.media
-      ? `<div style="margin-bottom:6px">${esc(act.status || "")} ${act.progress ? `<b>${esc(act.progress)}</b> of` : ""}</div>
-         <div class="watch-act-card" data-open-media="${act.media.id}">
+      ? `<div class="watch-act-card" data-open-media="${act.media.id}">
            <img src="${esc(act.media.coverImage?.large || act.media.coverImage?.extraLarge || "")}" alt="" />
-           <div>
-             <div style="font-weight:800;font-size:13.5px">${esc(act.media.title?.english || act.media.title?.romaji || "")}</div>
-             <div style="font-size:11.5px;color:var(--teal);margin-top:2px">Tap to open anime details</div>
+           <div style="flex:1;min-width:0">
+             <div style="font-weight:700;font-size:13.5px;color:#fff">${esc(act.media.title?.english || act.media.title?.romaji || "")}</div>
+             <div style="font-size:11.5px;color:var(--teal);margin-top:2px;font-weight:600">Sub / Dub · Open Series</div>
            </div>
+           <span style="color:var(--accent);display:inline-flex">${svgIcon("playCircleOutline", 22)}</span>
          </div>`
-      : renderAniListMarkdown(act.text);
+      : `<div class="activity-text">${renderAniListMarkdown(act.text)}</div>`;
 
     card.innerHTML = `
-      <img class="activity-avatar" src="${esc(act.user?.avatar?.medium || "")}" alt="" data-open-user="1" />
-      <div class="activity-body">
-        <div class="activity-head">
-          <span class="activity-user" data-open-user="1">${esc(act.user?.name || "User")}</span>
+      <div class="activity-head">
+        <div class="activity-head-left">
+          ${act.user?.avatar?.medium ? `<img class="activity-avatar" src="${esc(act.user.avatar.medium)}" alt="" data-open-user="1" />` : `<div class="activity-avatar" data-open-user="1" style="display:flex;align-items:center;justify-content:center;color:var(--accent)">${svgIcon("personOutline", 20)}</div>`}
+          <div style="min-width:0">
+            <div class="activity-user" data-open-user="1">${esc(act.user?.name || "User")}</div>
+            ${watchSub ? `<div class="activity-watch-sub">${esc(watchSub)}</div>` : ""}
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
           <span class="activity-time">${fmtRelative(act.createdAt)}</span>
+          ${isOwnText ? `<button class="icon-muted-btn" data-del="1" title="Delete post">${svgIcon("deleteOutline", 18)}</button>` : ""}
         </div>
-        <div class="activity-text">${bodyHtml}</div>
-        <div class="activity-footer">
-          <button class="activity-action-btn ${act.isLiked ? "liked" : ""}" data-like="1">♥ ${act.likeCount || 0}</button>
-          <button class="activity-action-btn" data-replies="1">💬 ${act.replyCount || 0} Replies</button>
-          ${isOwnText ? `<button class="activity-action-btn" data-del="1" style="color:#ff8e85;margin-left:auto">Delete</button>` : ""}
-        </div>
-        <div class="replies-box hidden" id="rep-${act.id}"></div>
       </div>
+      ${bodyHtml}
+      <div class="activity-footer">
+        <button class="activity-action-btn ${act.isLiked ? "liked" : ""}" data-like="1">${svgIcon(act.isLiked ? "heart" : "heartOutline", 16)}<span>${act.likeCount || 0}</span></button>
+        <button class="activity-action-btn" data-replies="1">${svgIcon("chatOutline", 16)}<span>${act.replyCount || 0}</span></button>
+      </div>
+      <div class="replies-box hidden" id="rep-${act.id}"></div>
     `;
     wireMarkdownInteractions(card);
     card.querySelectorAll("[data-open-user]").forEach((u) => u.addEventListener("click", () => { if (act.user?.id) openUserProfile(act.user.id, act.user.name); }));
@@ -1663,7 +1952,7 @@ async function renderSocial(container, append = false) {
         const res = await toggleActivityLike(act.id, activeToken());
         const upd = res.ToggleLikeV2;
         btn.classList.toggle("liked", !!upd.isLiked);
-        btn.textContent = `♥ ${upd.likeCount || 0}`;
+        btn.innerHTML = `${svgIcon(upd.isLiked ? "heart" : "heartOutline", 16)}<span>${upd.likeCount || 0}</span>`;
       } catch {}
     });
     card.querySelector("[data-del]")?.addEventListener("click", () => {
@@ -1676,9 +1965,15 @@ async function renderSocial(container, append = false) {
         ],
       });
     });
-    card.querySelector("[data-replies]").addEventListener("click", async () => {
+    card.querySelector("[data-replies]").addEventListener("click", async (ev) => {
+      const repBtn = ev.currentTarget;
       const box = card.querySelector(`#rep-${act.id}`);
-      if (!box.classList.contains("hidden")) { box.classList.add("hidden"); return; }
+      if (!box.classList.contains("hidden")) {
+        box.classList.add("hidden");
+        repBtn.classList.remove("open");
+        return;
+      }
+      repBtn.classList.add("open");
       box.classList.remove("hidden");
       box.innerHTML = `<div style="font-size:12px;color:var(--muted)">Loading replies…</div>`;
       const replies = await fetchActivityReplies(act.id, activeToken()).catch(() => []);
@@ -1688,36 +1983,38 @@ async function renderSocial(container, append = false) {
           const row = document.createElement("div");
           row.className = "reply-row";
           row.innerHTML = `
-            <img src="${esc(r.user?.avatar?.medium || "")}" style="width:28px;height:28px;border-radius:50%;object-fit:cover;cursor:pointer" />
+            <img class="reply-av" src="${esc(r.user?.avatar?.medium || "")}" alt="" />
             <div style="flex:1;min-width:0">
-              <div style="display:flex;justify-content:space-between;gap:8px"><b style="color:var(--accent);cursor:pointer">${esc(r.user?.name || "User")}</b><span style="color:var(--muted);font-size:11px">${fmtRelative(r.createdAt)}</span></div>
+              <div style="display:flex;justify-content:space-between;gap:8px"><b style="color:#fff;cursor:pointer">${esc(r.user?.name || "User")}</b><span style="color:var(--muted);font-size:11px">${fmtRelative(r.createdAt)}</span></div>
               <div class="activity-text" style="font-size:12.5px;margin-top:2px">${renderAniListMarkdown(r.text)}</div>
-              <button class="activity-action-btn ${r.isLiked ? "liked" : ""}" style="padding:2px 4px;margin-top:2px">♥ ${r.likeCount || 0}</button>
+              <button class="activity-action-btn ${r.isLiked ? "liked" : ""}" style="padding:2px 4px;margin-top:2px">${svgIcon(r.isLiked ? "heart" : "heartOutline", 14)}<span>${r.likeCount || 0}</span></button>
             </div>
           `;
           wireMarkdownInteractions(row);
           row.querySelector("b").addEventListener("click", () => openUserProfile(r.user.id, r.user.name));
           row.querySelector("img").addEventListener("click", () => openUserProfile(r.user.id, r.user.name));
-          row.querySelector(".activity-action-btn").addEventListener("click", async (ev) => {
+          row.querySelector(".activity-action-btn").addEventListener("click", async (ev2) => {
             if (!activeToken()) return;
             const res = await toggleReplyLike(r.id, activeToken()).catch(() => null);
             if (res?.ToggleLikeV2) {
-              ev.currentTarget.classList.toggle("liked", !!res.ToggleLikeV2.isLiked);
-              ev.currentTarget.textContent = `♥ ${res.ToggleLikeV2.likeCount || 0}`;
+              ev2.currentTarget.classList.toggle("liked", !!res.ToggleLikeV2.isLiked);
+              ev2.currentTarget.innerHTML = `${svgIcon(res.ToggleLikeV2.isLiked ? "heart" : "heartOutline", 14)}<span>${res.ToggleLikeV2.likeCount || 0}</span>`;
             }
           });
           box.appendChild(row);
         }
         if (activeToken()) {
           const form = document.createElement("div");
-          form.style.cssText = "display:flex;gap:6px;margin-top:4px";
-          form.innerHTML = `<input class="modal-input" placeholder="Write a reply…" /><button class="btn-primary btn-sm">Reply</button>`;
-          form.querySelector("button").addEventListener("click", async () => {
+          form.style.cssText = "display:flex;gap:8px;margin-top:4px;align-items:center";
+          form.innerHTML = `<input class="modal-input" placeholder="Write a reply…" /><button class="btn-primary btn-sm" title="Send Reply">${svgIcon("send", 16)}</button>`;
+          const submitReply = async () => {
             const val = form.querySelector("input").value.trim();
             if (!val) return;
             const res = await postActivityReply(act.id, val, activeToken()).catch((e) => { toast(e.message); return null; });
             if (res?.SaveActivityReply) drawReplies([...list, res.SaveActivityReply]);
-          });
+          };
+          form.querySelector("button").addEventListener("click", submitReply);
+          form.querySelector("input").addEventListener("keydown", (ke) => { if (ke.key === "Enter") submitReply(); });
           box.appendChild(form);
         }
       };
@@ -1749,35 +2046,41 @@ async function renderUserProfileView(container, entry) {
   const isMutual = !!(user.isFollowing && user.isFollower);
 
   container.innerHTML = `
-    <div class="detail-hero" style="min-height:230px">
+    <div class="detail-hero" style="min-height:208px">
       ${user.bannerImage ? `<img class="detail-hero-bg" src="${esc(user.bannerImage)}" alt="" />` : ""}
       <div class="detail-hero-grad"></div>
-      <img src="${esc(user.avatar?.large || user.avatar?.medium || "")}" style="position:relative;z-index:2;width:96px;height:96px;border-radius:50%;object-fit:cover;border:2px solid var(--accent)" />
-      <div class="detail-meta-col">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <h1 class="detail-title" style="font-size:26px">${esc(user.name)}</h1>
-          ${isMutual ? `<span class="mutual-pill">Mutual</span>` : ""}
-        </div>
-        <div class="detail-subline">
-          <span><b>${stats.count || 0}</b> Anime</span>
-          <span><b>${days}</b> Days Watched</span>
-          <span><b>${stats.meanScore || 0}%</b> Mean Score</span>
+      <button id="up-back" class="floating-back-btn" title="Back">${svgIcon("arrowBack", 20)}</button>
+      <div class="detail-hero-row" style="align-items:center;justify-content:space-between;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:14px;min-width:0;flex:1">
+          ${user.avatar?.large || user.avatar?.medium
+            ? `<img src="${esc(user.avatar?.large || user.avatar?.medium)}" style="width:64px;height:64px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);flex-shrink:0" alt="" />`
+            : `<div style="width:64px;height:64px;border-radius:50%;background:var(--card);border:2px solid var(--accent);display:flex;align-items:center;justify-content:center;color:var(--accent);flex-shrink:0">${svgIcon("personOutline", 30)}</div>`}
+          <div class="detail-hero-meta">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <h1 class="detail-title">${esc(user.name)}</h1>
+              ${isMutual ? `<span class="mutual-badge">Mutual</span>` : ""}
+            </div>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px">
+              <span style="color:var(--muted)"><b>${stats.count || 0}</b> Anime</span>
+              <span style="color:var(--teal)"><b>${days}</b> Days</span>
+              <span style="color:var(--gold);display:inline-flex;align-items:center;gap:3px">${svgIcon("star", 13)}<b>${stats.meanScore || 0}%</b></span>
+            </div>
+          </div>
         </div>
         ${!isSelf && activeToken() ? `
-          <div class="detail-actions">
-            <button id="up-follow-btn" class="${user.isFollowing ? "btn-ghost" : "btn-primary"} btn-sm">${user.isFollowing ? "✓ Following" : "+ Follow"}</button>
-          </div>
+          <button id="up-follow-btn" class="${user.isFollowing ? "btn-ghost" : "btn-primary"} btn-sm" style="border-color:var(--accent)">${svgIcon(user.isFollowing ? "check" : "add", 15)}<span>${user.isFollowing ? "Following" : "Follow"}</span></button>
         ` : ""}
       </div>
     </div>
-    <div class="cr-tabs" id="up-tabs">
-      <button class="cr-tab ${entry.activeTab === "watchlist" ? "active" : ""}" data-upt="watchlist">Watchlist</button>
-      <button class="cr-tab ${entry.activeTab === "following" ? "active" : ""}" data-upt="following">Following</button>
-      <button class="cr-tab ${entry.activeTab === "followers" ? "active" : ""}" data-upt="followers">Followers</button>
+    <div class="profile-seg-tabs" id="up-tabs">
+      <button class="profile-seg-btn ${entry.activeTab === "watchlist" ? "active" : ""}" data-upt="watchlist">Watchlist</button>
+      <button class="profile-seg-btn ${entry.activeTab === "following" ? "active" : ""}" data-upt="following">Following</button>
+      <button class="profile-seg-btn ${entry.activeTab === "followers" ? "active" : ""}" data-upt="followers">Followers</button>
     </div>
     <div class="detail-body" id="up-body"></div>
   `;
 
+  container.querySelector("#up-back")?.addEventListener("click", navigateBack);
   container.querySelector("#up-follow-btn")?.addEventListener("click", async () => {
     const res = await toggleFollowUser(user.id, activeToken()).catch((e) => { toast(e.message); return null; });
     if (res) { user.isFollowing = res.isFollowing; user.isFollower = res.isFollower; renderUserProfileView(container, entry); }
@@ -1796,7 +2099,7 @@ async function renderUserProfileView(container, entry) {
     const lbar = body.querySelector("#up-lbar");
     lists.forEach((b, bi) => {
       const btn = document.createElement("button");
-      btn.className = `chip ${bi === idx ? "active" : ""}`;
+      btn.className = `tag-chip ${bi === idx ? "soft-active" : ""}`;
       btn.textContent = `${b.name} (${b.items.length})`;
       btn.addEventListener("click", () => { entry.listBucketIdx = bi; renderUserProfileView(container, entry); });
       lbar.appendChild(btn);
@@ -1809,28 +2112,18 @@ async function renderUserProfileView(container, entry) {
     const res = await fetchUserFollowList(user.id, isFollowers, 1, activeToken()).catch(() => ({ users: [] }));
     if (entry.activeTab !== (isFollowers ? "followers" : "following")) return;
     if (!res.users.length) { body.innerHTML = `<div class="empty-state"><div>Nobody here yet.</div></div>`; return; }
-    body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px" id="up-ugrid"></div>`;
+    body.innerHTML = `<div class="user-list-col" style="padding:0" id="up-ugrid"></div>`;
     const ug = body.querySelector("#up-ugrid");
-    for (const u of res.users) {
-      const row = document.createElement("div");
-      row.className = "user-row";
-      row.innerHTML = `
-        <div style="display:flex;align-items:center;gap:10px">
-          <img src="${esc(u.avatar?.medium || "")}" style="width:36px;height:36px;border-radius:50%;object-fit:cover" />
-          <b>${esc(u.name)}</b>
-        </div>
-        ${u.isFollowing && u.isFollower ? `<span class="mutual-pill">Mutual</span>` : ""}
-      `;
-      row.addEventListener("click", () => openUserProfile(u.id, u.name));
-      ug.appendChild(row);
-    }
+    for (const u of res.users) ug.appendChild(createUserCardRow(u));
   }
 }
 
 // ============================================================================
-// Search + Embedded Browse Hub + Users + 3-Tap Hentai Pill + 429 Auto-Retry
+// Search + Dedicated In-Page Search Bar + Embedded Browse Hub + 3-Tap Hentai Pill
 // ============================================================================
-function startSearchRateLimitCountdown(sec, container) {
+let inpageSearchTimer = null;
+
+function startSearchRateLimitCountdown(sec) {
   if (state.searchRetryTimer) clearInterval(state.searchRetryTimer);
   state.searchRetryCountdown = sec;
   state.searchRetryTimer = setInterval(() => {
@@ -1848,10 +2141,19 @@ function startSearchRateLimitCountdown(sec, container) {
 
 async function runLiveSearch() {
   const q = state.searchQuery.trim();
-  if (!q) { state.searchResults = []; state.searchUsers = []; state.searchError = null; renderCurrentView(); return; }
+  const resHost = $("search-results-area");
+  if (!q) {
+    state.searchResults = [];
+    state.searchUsers = [];
+    state.searchError = null;
+    if (resHost) renderSearchResultsArea(resHost);
+    else renderCurrentView();
+    return;
+  }
   state.searching = true;
   state.searchError = null;
-  renderCurrentView();
+  if (resHost) renderSearchResultsArea(resHost);
+  else renderCurrentView();
   try {
     if (state.searchMode === "USERS") {
       state.searchUsers = await searchAniListUsers(q, activeToken());
@@ -1865,32 +2167,74 @@ async function runLiveSearch() {
     }
   } finally {
     state.searching = false;
-    if (state.tab === "search" && state.detailStack.length === 0) renderCurrentView();
+    if (state.tab === "search" && state.detailStack.length === 0) {
+      const host = $("search-results-area");
+      if (host) renderSearchResultsArea(host);
+      else renderCurrentView();
+    }
   }
 }
 
-async function renderSearch(container) {
+function renderSearch(container, opts = {}) {
   container.innerHTML = "";
-  const modeBar = document.createElement("div");
-  modeBar.className = "chip-bar";
-  modeBar.innerHTML = `
-    <button class="chip ${state.searchMode === "ANIME" ? "active" : ""}" data-sm="ANIME">Anime</button>
-    <button class="chip ${state.searchMode === "USERS" ? "active" : ""}" data-sm="USERS">AniList Users</button>
-    ${state.searchMode === "ANIME" ? `<button class="chip ${state.searchDubOnly ? "teal-active" : ""}" id="s-dub-btn">Dubbed Only</button>` : ""}
+  const page = document.createElement("div");
+  page.className = "search-page-wrap";
+  page.innerHTML = `
+    <div class="inpage-search-wrap">
+      <div class="inpage-search-box">
+        <span class="inpage-search-ic">${svgIcon("search", 20)}</span>
+        <input id="inpage-search-input" type="search" value="${esc(state.searchQuery)}" placeholder="${state.searchMode === "USERS" ? "Search AniList usernames…" : "Search anime titles…"}" autocomplete="off" />
+        <button id="inpage-search-clear" class="inpage-search-clear ${state.searchQuery ? "" : "hidden"}" title="Clear">${svgIcon("close", 18)}</button>
+      </div>
+    </div>
+    <div class="chip-bar" id="search-mode-bar">
+      <button class="cr-chip ${state.searchMode === "ANIME" ? "active" : ""}" data-sm="ANIME">Anime</button>
+      <button class="cr-chip ${state.searchMode === "USERS" ? "active" : ""}" data-sm="USERS">AniList Users</button>
+      ${state.searchMode === "ANIME" ? `<button class="cr-chip ${state.searchDubOnly ? "teal-active" : ""}" id="s-dub-btn">Dubbed Only</button>` : ""}
+    </div>
+    <div id="search-results-area"></div>
   `;
-  modeBar.querySelectorAll("[data-sm]").forEach((b) => b.addEventListener("click", () => {
-    state.searchMode = b.dataset.sm;
-    if (state.searchQuery.trim()) runLiveSearch();
-    else renderSearch(container);
-  }));
-  modeBar.querySelector("#s-dub-btn")?.addEventListener("click", () => {
-    state.searchDubOnly = !state.searchDubOnly;
-    renderSearch(container);
-  });
-  container.appendChild(modeBar);
+  container.appendChild(page);
 
+  const inp = page.querySelector("#inpage-search-input");
+  const clr = page.querySelector("#inpage-search-clear");
+  const resArea = page.querySelector("#search-results-area");
+
+  inp.addEventListener("input", () => {
+    state.searchQuery = inp.value;
+    clr.classList.toggle("hidden", !inp.value);
+    clearTimeout(inpageSearchTimer);
+    inpageSearchTimer = setTimeout(runLiveSearch, 400);
+  });
+  clr.addEventListener("click", () => {
+    inp.value = "";
+    state.searchQuery = "";
+    state.searchResults = [];
+    state.searchUsers = [];
+    state.searchError = null;
+    clr.classList.add("hidden");
+    renderSearchResultsArea(resArea);
+    inp.focus();
+  });
+  page.querySelectorAll("[data-sm]").forEach((b) => b.addEventListener("click", () => {
+    state.searchMode = b.dataset.sm;
+    renderSearch(container);
+    if (state.searchQuery.trim()) runLiveSearch();
+  }));
+  page.querySelector("#s-dub-btn")?.addEventListener("click", () => {
+    state.searchDubOnly = !state.searchDubOnly;
+    page.querySelector("#s-dub-btn").classList.toggle("teal-active", state.searchDubOnly);
+    renderSearchResultsArea(resArea);
+  });
+
+  if (opts.focusSearch) setTimeout(() => { inp.focus(); inp.select(); }, 20);
+  renderSearchResultsArea(resArea);
+}
+
+async function renderSearchResultsArea(host) {
+  host.innerHTML = "";
   if (state.searching) {
-    container.innerHTML += `<div class="shimmer-row" style="flex-wrap:wrap">${Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>`;
+    host.innerHTML = `<div class="shimmer-row" style="flex-wrap:wrap">${Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>`;
     return;
   }
   if (state.searchError) {
@@ -1902,32 +2246,34 @@ async function renderSearch(container) {
       <button id="s-retry" class="btn-primary btn-sm">Try Again</button>
     `;
     errBox.querySelector("#s-retry").addEventListener("click", runLiveSearch);
-    container.appendChild(errBox);
+    host.appendChild(errBox);
     return;
   }
 
-  // Empty Query -> Embedded Browse Hub!
+  // Empty Query -> Embedded Browse Hub
   if (!state.searchQuery.trim()) {
     if (state.searchMode === "USERS") {
       const em = document.createElement("div");
       em.className = "empty-state";
-      em.innerHTML = `<h3>Search AniList Users</h3><div>Type a username in the search bar above to view profiles, watchlists, and mutuals.</div>`;
-      container.appendChild(em);
+      em.innerHTML = `<div style="color:var(--accent)">${svgIcon("personOutline", 40)}</div><h3>Search AniList Users</h3><div>Type a username above to view profiles, watchlists, and mutuals.</div>`;
+      host.appendChild(em);
       return;
     }
+
     const cbar = document.createElement("div");
     cbar.className = "chip-bar";
     cbar.style.paddingTop = "2px";
     for (const c of SEARCH_BROWSE_CHIPS) {
       const b = document.createElement("button");
-      b.className = `chip ${state.searchBrowseChip === c.id ? "active" : ""}`;
+      b.className = `cr-chip ${state.searchBrowseChip === c.id ? "active" : ""}`;
       b.textContent = c.label;
-      b.addEventListener("click", () => { state.searchBrowseChip = c.id; renderSearch(container); });
+      b.addEventListener("click", () => { state.searchBrowseChip = c.id; renderSearchResultsArea(host); });
       cbar.appendChild(b);
     }
+    // Discreet standard cr-chip for 3-tap Hentai confirmation (NO red warning styling!)
     if (canShowNsfw()) {
       const hb = document.createElement("button");
-      hb.className = `chip hentai-chip ${state.searchBrowseChip === "hentai" ? "active" : ""}`;
+      hb.className = `cr-chip ${state.searchBrowseChip === "hentai" ? "active" : ""}`;
       hb.textContent = "Hentai";
       hb.addEventListener("click", () => {
         const now = Date.now();
@@ -1940,28 +2286,48 @@ async function renderSearch(container) {
         }
         state.hentaiTapCount = 0;
         state.searchBrowseChip = "hentai";
-        renderSearch(container);
+        renderSearchResultsArea(host);
       });
       cbar.appendChild(hb);
     }
-    container.appendChild(cbar);
+    host.appendChild(cbar);
+
+    const seeds = getLibrarySeedIds();
+    const chipDef = SEARCH_BROWSE_CHIPS.find((c) => c.id === state.searchBrowseChip);
+    const headingText = state.searchBrowseChip === "for_you"
+      ? (activeUser()?.name ? `For You, ${activeUser().name}` : (seeds.length ? "Recommended From Your Watchlist" : "Popular & Trending Picks"))
+      : (state.searchBrowseChip === "hentai" ? "NSFW Anime Suggestions" : (chipDef?.label || "Browse Anime"));
+    const heading = document.createElement("div");
+    heading.className = "search-browse-heading";
+    heading.textContent = headingText;
+    host.appendChild(heading);
+
+    if (state.searchBrowseChip === "for_you" && !activeToken() && !seeds.length) {
+      const guestCard = document.createElement("div");
+      guestCard.style.cssText = "margin:8px 18px 2px;padding:12px 14px;border-radius:6px;background:var(--card);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px";
+      guestCard.innerHTML = `<div style="font-size:12px;color:var(--muted)">Connect AniList or save shows to unlock personalized recommendations tailored to your watchlist.</div><button class="text-link-orange">Connect</button>`;
+      guestCard.querySelector("button").addEventListener("click", openAniListAuthModal);
+      host.appendChild(guestCard);
+    }
 
     const grid = document.createElement("div");
     grid.className = "poster-grid";
     grid.innerHTML = Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster" style="width:100%"></div>`).join("");
-    container.appendChild(grid);
+    host.appendChild(grid);
 
-    const cacheKey = `${state.searchBrowseChip}:${canShowNsfw()}`;
+    const cacheKey = `${state.searchBrowseChip}:${canShowNsfw()}:${state.searchBrowseChip === "for_you" ? seeds.slice(0, 4).join(",") : ""}`;
     let items = state.searchBrowseCache.get(cacheKey);
     if (!items) {
       try {
         if (state.searchBrowseChip === "calendar") items = await fetchSimulcastCalendar(activeToken());
         else if (state.searchBrowseChip === "hentai") items = await browseHentaiSuggestions(activeToken());
         else if (state.searchBrowseChip === "for_you") {
-          const res = await fetchBrowsePage({ sort: "TRENDING_DESC" }, 1, canShowNsfw(), activeToken());
-          items = res.items;
+          items = seeds.length ? await fetchRecommendationsForSeeds(seeds, canShowNsfw(), activeToken()).catch(() => []) : [];
+          if (!items.length) {
+            const res = await fetchBrowsePage({ sort: "TRENDING_DESC" }, 1, canShowNsfw(), activeToken());
+            items = res.items;
+          }
         } else {
-          const chipDef = SEARCH_BROWSE_CHIPS.find((c) => c.id === state.searchBrowseChip);
           const res = await fetchBrowsePage(chipDef?.spec || { sort: "POPULARITY_DESC" }, 1, canShowNsfw(), activeToken());
           items = res.items;
         }
@@ -1978,51 +2344,36 @@ async function renderSearch(container) {
       const cd = state.searchBrowseChip === "calendar" && a.nextAiring
         ? `Ep ${a.nextAiring.episode} in ${fmtCountdown(a.nextAiring.airingAt)}`
         : null;
-      grid.appendChild(createAnimeCard(a, { countdownLabel: cd, watched: isAnimeCompleted(a.id) }));
+      grid.appendChild(createAnimeCard(a, { countdownLabel: cd }));
     }
     return;
   }
 
   if (state.searchMode === "USERS") {
     if (!state.searchUsers.length) {
-      container.innerHTML += `<div class="empty-state"><h3>No Users Found</h3><div>No AniList user matched “${esc(state.searchQuery)}”.</div></div>`;
+      host.innerHTML = `<div class="empty-state"><h3>No Users Found</h3><div>No AniList user matched “${esc(state.searchQuery)}”.</div></div>`;
       return;
     }
     const list = document.createElement("div");
-    list.style.cssText = "padding:12px 24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px";
-    for (const u of state.searchUsers) {
-      const row = document.createElement("div");
-      row.className = "user-row";
-      row.innerHTML = `
-        <div style="display:flex;align-items:center;gap:10px">
-          <img src="${esc(u.avatar?.medium || "")}" style="width:38px;height:38px;border-radius:50%;object-fit:cover" />
-          <div>
-            <div style="font-weight:800;font-size:13.5px">${esc(u.name)}</div>
-            <div style="font-size:11px;color:var(--muted)">${u.statistics?.anime?.count || 0} Anime · ★ ${u.statistics?.anime?.meanScore || 0}%</div>
-          </div>
-        </div>
-        ${u.isFollowing && u.isFollower ? `<span class="mutual-pill">Mutual</span>` : ""}
-      `;
-      row.addEventListener("click", () => openUserProfile(u.id, u.name));
-      list.appendChild(row);
-    }
-    container.appendChild(list);
+    list.className = "user-list-col";
+    for (const u of state.searchUsers) list.appendChild(createUserCardRow(u));
+    host.appendChild(list);
     return;
   }
 
   const filtered = state.searchDubOnly ? state.searchResults.filter((a) => a.hasEnglishDub) : state.searchResults;
   if (!filtered.length) {
-    container.innerHTML += `<div class="empty-state"><h3>No Anime Found</h3><div>Nothing matched “${esc(state.searchQuery)}”.</div></div>`;
+    host.innerHTML = `<div class="empty-state"><h3>No Anime Found</h3><div>Nothing matched “${esc(state.searchQuery)}”.</div></div>`;
     return;
   }
   const grid = document.createElement("div");
   grid.className = "poster-grid";
-  for (const a of filtered) grid.appendChild(createAnimeCard(a, { watched: isAnimeCompleted(a.id) }));
-  container.appendChild(grid);
+  for (const a of filtered) grid.appendChild(createAnimeCard(a));
+  host.appendChild(grid);
 }
 
 // ============================================================================
-// Account & Settings (Multi-Account AniList, NSFW, Tracking, Diagnostics, Updater)
+// Account & Settings (Exact Android SettingsScreen.kt 5-Card Layout, 720px max)
 // ============================================================================
 function renderSettings(container) {
   const s = state.settings;
@@ -2033,116 +2384,210 @@ function renderSettings(container) {
 
   container.innerHTML = `
     <div class="settings-wrap">
+      <!-- 1. AniList Accounts & Sync -->
       <div class="card-panel">
-        <h3 class="panel-title">AniList Accounts &amp; Cloud Sync</h3>
-        <div class="setting-row">
-          <div>
-            <div class="setting-label">${acc ? `Active: ${esc(acc.user?.name || "AniList")}` : "Local Guest Mode"}</div>
-            <div class="setting-sub">Sync split lists, progress, ratings, and AniList Social.</div>
+        <div class="section-head">
+          <span class="section-head-ic">${svgIcon("accountCircle", 20)}</span>
+          <h3 class="section-head-title">AniList Accounts &amp; Sync</h3>
+        </div>
+        <div class="account-hero-row">
+          <div class="account-avatar-lg">
+            ${acc?.user?.avatar?.medium ? `<img src="${esc(acc.user.avatar.medium)}" alt="" />` : svgIcon("personOutline", 28)}
           </div>
-          <button id="btn-al-add" class="btn-primary btn-sm">+ Add AniList Account</button>
+          <div style="min-width:0;flex:1">
+            <div style="font-size:15.5px;font-weight:800;color:#fff">${acc ? esc(acc.user?.name || "AniList Account") : "Local Guest Mode"}</div>
+            <div class="setting-sub">${acc ? "Connected · Syncing split lists, ratings, progress, and AniList Social." : "Sign in to AniList to sync lists, progress, and Social across devices."}</div>
+          </div>
         </div>
         ${state.anilistAccounts.length ? `
-          <div class="modal-list">
-            ${state.anilistAccounts.map((a) => `
-              <div class="diag-row">
-                <span><b>${esc(a.user?.name || "AniList")}</b> ${String(a.id) === String(acc?.id) ? `<span style="color:var(--teal);font-size:11px;margin-left:6px">ACTIVE</span>` : ""}</span>
-                <div style="display:flex;gap:6px">
-                  ${String(a.id) !== String(acc?.id) ? `<button class="btn-ghost btn-sm" data-use-al="${esc(a.id)}">Use</button>` : `<button class="btn-ghost btn-sm" data-al-guest="1">Guest</button>`}
-                  <button class="btn-danger btn-sm" data-del-al="${esc(a.id)}">Remove</button>
+          <div class="card-divider"></div>
+          <div class="saved-acc-kicker">Saved Accounts</div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            ${state.anilistAccounts.map((a) => {
+              const isAct = String(a.id) === String(acc?.id);
+              return `
+                <div class="saved-acc-row ${isAct ? "active" : ""}" data-use-al="${esc(a.id)}">
+                  <div style="display:flex;align-items:center;gap:10px;min-width:0">
+                    <div class="saved-acc-avatar">${a.user?.avatar?.medium ? `<img src="${esc(a.user.avatar.medium)}" alt="" />` : svgIcon("personOutline", 18)}</div>
+                    <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                      <span style="font-size:13.5px;font-weight:700;color:#fff">${esc(a.user?.name || "AniList")}</span>
+                      ${isAct ? `<span class="active-pill-orange">ACTIVE</span>` : ""}
+                    </div>
+                  </div>
+                  <button class="icon-muted-btn" data-del-al="${esc(a.id)}" title="Remove Account">${svgIcon("deleteOutline", 18)}</button>
                 </div>
-              </div>
-            `).join("")}
+              `;
+            }).join("")}
           </div>
         ` : ""}
+        <button id="btn-al-add" class="btn-primary btn-full">${svgIcon("add", 17)}<span>Add AniList Account</span></button>
+        ${acc ? `<button id="btn-al-guest" class="btn-ghost btn-full">Switch to Local Guest Mode</button>` : ""}
       </div>
 
+      <!-- 2. NSFW Content -->
       <div class="card-panel">
-        <h3 class="panel-title">Anime Playback &amp; Subtitles</h3>
-        <div class="setting-row">
-          <div><div class="setting-label">Preferred Quality</div><div class="setting-sub">Prioritizes healthy Torrentio / Nyaa streams.</div></div>
-          <div class="seg-group">${["720p", "1080p", "4K"].map((q) => `<button class="seg-btn ${s.preferredQuality === q ? "active" : ""}" data-q="${q}">${q}</button>`).join("")}</div>
+        <div class="section-head">
+          <span class="section-head-ic">${svgIcon("visibilityOff", 20)}</span>
+          <h3 class="section-head-title">NSFW Content</h3>
         </div>
         <div class="setting-row">
-          <div><div class="setting-label">Preferred Audio Language</div><div class="setting-sub">Ranks Japanese Sub or English Dub / Dual-Audio first.</div></div>
-          <div class="seg-group">
-            <button class="seg-btn ${!s.preferDub ? "active" : ""}" data-dub="0">Japanese (Sub)</button>
-            <button class="seg-btn ${s.preferDub ? "active" : ""}" data-dub="1">English Dub</button>
+          <div>
+            <div class="setting-label">Hide NSFW Content</div>
+            <div class="setting-sub">${canUnlockNsfw ? "Adult 18+ content is enabled on your AniList account." : "Locked ON in Guest Mode or when AniList 18+ is disabled."}</div>
           </div>
+          ${renderSwitch("set-hnsfw", !canUnlockNsfw || s.hideNsfw, !canUnlockNsfw)}
         </div>
+        <div class="card-divider"></div>
         <div class="setting-row">
-          <div><div class="setting-label">Default Playback Speed</div><div class="setting-sub">Persisted across episodes and sessions.</div></div>
-          <div class="seg-group">${[0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => `<button class="seg-btn ${Math.abs((s.defaultSpeed || 1) - sp) < 0.05 ? "active" : ""}" data-sp="${sp}">${sp}×</button>`).join("")}</div>
+          <div>
+            <div class="setting-label">Do Not Track NSFW Anime</div>
+            <div class="setting-sub">Never record local history or AniList progress for 18+ titles.</div>
+          </div>
+          ${renderSwitch("set-dntnsfw", s.doNotTrackNsfw)}
         </div>
-        <div class="setting-row">
-          <div><div class="setting-label">Subtitle Size</div><div class="setting-sub">Native libmpv ASS/SSA + SRT rendering.</div></div>
-          <div class="seg-group">${SUB_SIZES.map((sz) => `<button class="seg-btn ${Math.abs((s.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-ssz="${sz.scale}">${sz.label}</button>`).join("")}</div>
-        </div>
-        <div class="setting-row"><div><div class="setting-label">Black Fill Behind Subtitles</div></div><input id="set-subbg" type="checkbox" ${s.subBlackFill ? "checked" : ""} /></div>
-        <div class="setting-row"><div><div class="setting-label">Autoplay Next Episode</div></div><input id="set-autoplay" type="checkbox" ${s.autoplay ? "checked" : ""} /></div>
-        <div class="setting-row"><div><div class="setting-label">Auto-Skip Opening (AniSkip)</div></div><input id="set-autoskip" type="checkbox" ${s.autoSkipOp ? "checked" : ""} /></div>
-        <div class="setting-row"><div><div class="setting-label">Persistent Fullscreen Progress Bar</div></div><input id="set-pprog" type="checkbox" ${s.persistentProgress ? "checked" : ""} /></div>
       </div>
 
+      <!-- 3. Streaming Preferences -->
       <div class="card-panel">
-        <h3 class="panel-title">Tracking, Downloads &amp; NSFW</h3>
-        <div class="setting-row"><div><div class="setting-label">Report Progress / Mark Watched</div><div class="setting-sub">Auto-update local history and AniList on completion.</div></div><input id="set-rep" type="checkbox" ${s.reportProgress ? "checked" : ""} /></div>
-        <div class="setting-row">
-          <div><div class="setting-label">Track Watched at <span id="set-comp-lbl">${s.completionPct}%</span></div></div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <input id="set-comp" type="range" min="10" max="100" step="5" value="${s.completionPct}" style="width:120px;accent-color:var(--accent)" />
-            <div class="seg-group">${[50, 75, 80, 90, 95].map((p) => `<button class="seg-btn ${s.completionPct === p ? "active" : ""}" data-cp="${p}">${p}%</button>`).join("")}</div>
+        <div class="section-head">
+          <span class="section-head-ic">${svgIcon("playCircleOutline", 20)}</span>
+          <h3 class="section-head-title">Streaming Preferences</h3>
+        </div>
+        <div class="choice-block">
+          <div class="choice-label"><span>Preferred Quality</span><span style="color:var(--muted);font-weight:500">Torrentio / Nyaa ranking</span></div>
+          <div class="choice-grid">${["720p", "1080p", "4K"].map((q) => `<button class="choice-tile ${s.preferredQuality === q ? "active" : ""}" data-q="${q}">${q}</button>`).join("")}</div>
+        </div>
+        <div class="card-divider"></div>
+        <div class="choice-block">
+          <div class="choice-label"><span>Preferred Audio Language</span></div>
+          <div class="choice-grid">
+            <button class="choice-tile ${!s.preferDub ? "active" : ""}" data-dub="0">Japanese (Sub)</button>
+            <button class="choice-tile ${s.preferDub ? "active" : ""}" data-dub="1">English Dub</button>
           </div>
         </div>
-        <div class="setting-row"><div><div class="setting-label">Remember Playback Position</div></div><input id="set-rem" type="checkbox" ${s.rememberPosition ? "checked" : ""} /></div>
-        <div class="setting-row"><div><div class="setting-label">Confirm Before Deleting Downloads</div><div class="setting-sub">${dlDone.length} offline episodes (${fmtBytes(dlBytes) || "0 MB"} used).</div></div><input id="set-confdl" type="checkbox" ${s.confirmDeleteDownloads ? "checked" : ""} /></div>
-        <div class="setting-row"><div><div class="setting-label">Hide NSFW Content</div><div class="setting-sub">${canUnlockNsfw ? "Adult content is allowed on your AniList account." : "Locked ON in Guest Mode or when AniList 18+ is disabled."}</div></div><input id="set-hnsfw" type="checkbox" ${!canUnlockNsfw || s.hideNsfw ? "checked" : ""} ${!canUnlockNsfw ? "disabled" : ""} /></div>
-        <div class="setting-row"><div><div class="setting-label">Do Not Track NSFW Anime</div><div class="setting-sub">Never record progress or list updates for 18+ titles.</div></div><input id="set-dntnsfw" type="checkbox" ${s.doNotTrackNsfw ? "checked" : ""} /></div>
+        <div class="card-divider"></div>
+        <div class="choice-block">
+          <div class="choice-label"><span>Default Playback Speed</span></div>
+          <div class="choice-grid">${[0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => `<button class="choice-tile ${Math.abs((s.defaultSpeed || 1) - sp) < 0.05 ? "active" : ""}" data-sp="${sp}">${sp}×</button>`).join("")}</div>
+        </div>
+        <div class="card-divider"></div>
+        <div class="choice-block">
+          <div class="choice-label"><span>Subtitle Size</span><span style="color:var(--muted);font-weight:500">libmpv ASS / SRT</span></div>
+          <div class="choice-grid">${SUB_SIZES.map((sz) => `<button class="choice-tile ${Math.abs((s.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-ssz="${sz.scale}">${sz.label}</button>`).join("")}</div>
+        </div>
+        <div class="card-divider"></div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Black Fill Behind Subtitles</div>
+            <div class="setting-sub">Improves readability over bright anime scenes.</div>
+          </div>
+          ${renderSwitch("set-subbg", s.subBlackFill)}
+        </div>
       </div>
 
+      <!-- 4. Playback & Tracking -->
       <div class="card-panel">
-        <h3 class="panel-title">Diagnostics &amp; App Updates</h3>
+        <div class="section-head">
+          <span class="section-head-ic">${svgIcon("trackChanges", 20)}</span>
+          <h3 class="section-head-title">Playback &amp; Tracking</h3>
+        </div>
         <div class="setting-row">
-          <div><div class="setting-label">Service Health Diagnostics</div><div id="diag-status" class="setting-sub">Test AniList, ANI.ZIP, Torrentio, Nyaa, and AniSkip.</div></div>
-          <div style="display:flex;gap:8px">
-            <button id="btn-run-diag" class="btn-ghost btn-sm">Run Diagnostics</button>
-            <button id="btn-copy-diag" class="btn-ghost btn-sm hidden">Copy Log Dump</button>
+          <div><div class="setting-label">Autoplay Next Episode</div></div>
+          ${renderSwitch("set-autoplay", s.autoplay)}
+        </div>
+        <div class="card-divider"></div>
+        <div class="setting-row">
+          <div><div class="setting-label">Auto-Skip Opening (AniSkip)</div></div>
+          ${renderSwitch("set-autoskip", s.autoSkipOp)}
+        </div>
+        <div class="card-divider"></div>
+        <div class="setting-row">
+          <div><div class="setting-label">Persistent Bottom Progress Bar</div></div>
+          ${renderSwitch("set-pprog", s.persistentProgress)}
+        </div>
+        <div class="card-divider"></div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Report Progress / Mark Watched</div>
+            <div class="setting-sub">Auto-update local history and AniList on completion.</div>
           </div>
+          ${renderSwitch("set-rep", s.reportProgress)}
+        </div>
+        <div class="card-divider"></div>
+        <div class="choice-block">
+          <div class="choice-label"><span>Track Watched at Percentage</span><span id="set-comp-lbl" style="color:var(--accent);font-weight:800">${s.completionPct}%</span></div>
+          <input id="set-comp" class="full-slider" type="range" min="10" max="100" step="5" value="${s.completionPct}" />
+          <div class="choice-grid">${[50, 75, 80, 90, 95].map((p) => `<button class="choice-tile ${s.completionPct === p ? "active" : ""}" data-cp="${p}">${p}%</button>`).join("")}</div>
+        </div>
+        <div class="card-divider"></div>
+        <div class="setting-row">
+          <div><div class="setting-label">Remember Playback Position</div></div>
+          ${renderSwitch("set-rem", s.rememberPosition)}
+        </div>
+      </div>
+
+      <!-- 5. Private Offline Vault & About -->
+      <div class="card-panel">
+        <div class="section-head">
+          <span class="section-head-ic teal">${svgIcon("cloudDownload", 20)}</span>
+          <h3 class="section-head-title">Private Offline Vault &amp; About</h3>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-label">Confirm Before Deleting Downloads</div>
+            <div class="setting-sub" style="color:var(--teal);font-weight:600">${dlDone.length} offline episodes · ${fmtBytes(dlBytes) || "0 MB"} used</div>
+          </div>
+          ${renderSwitch("set-confdl", s.confirmDeleteDownloads)}
+        </div>
+        <button id="btn-open-dl" class="btn-ghost btn-full">${svgIcon("cloudDownload", 16)}<span>Open Downloads</span></button>
+        <div class="card-divider"></div>
+        <div>
+          <div class="setting-label">Nanami Anime Desktop v${esc(state.appVersion)}</div>
+          <div id="update-status-text" class="setting-sub">Native libmpv (full .ass subtitles) + librqbit. SHA-256 verified updates.</div>
+          <div id="diag-status" class="setting-sub" style="margin-top:4px"></div>
+        </div>
+        <div class="btn-row-equal">
+          <button id="btn-check-update" class="btn-primary">Check for Updates</button>
+          <button id="btn-run-diag" class="btn-ghost">Generate Log Dump</button>
         </div>
         <div id="diag-results" class="modal-list hidden"></div>
-        <div class="acc-drop-div"></div>
-        <div class="setting-row">
-          <div><div class="setting-label">Nanami Anime Desktop v${esc(state.appVersion)}</div><div id="update-status-text" class="setting-sub">Native libmpv (full .ass subtitles) + librqbit. SHA-256 verified updates.</div></div>
-          <button id="btn-check-update" class="btn-ghost btn-sm">Check for Updates</button>
-        </div>
-        <div class="setting-sub" style="line-height:1.65;padding-top:4px">
-          <b>Shortcuts:</b> Space/K Play · J/L/Arrows Seek · Up/Down Volume · M Mute · F Fullscreen · Shift+N/P Next/Prev · S Skip OP/ED · C Subs · [/] Speed · Alt+Left Back · Ctrl+K Search · Ctrl+B Sidebar
+        <button id="btn-copy-diag" class="btn-ghost btn-full hidden">Copy Diagnostic Log Dump</button>
+        <div class="setting-sub" style="line-height:1.6;padding-top:2px">
+          <b>Shortcuts:</b> Space/K Play · J/L/Arrows Seek · Up/Down Volume · M Mute · F Fullscreen · Shift+N/P Next/Prev · S Skip OP/ED · C Subs · [/] Speed · Alt+Left Back · Ctrl+K Search
         </div>
       </div>
     </div>
   `;
 
   container.querySelector("#btn-al-add").addEventListener("click", openAniListAuthModal);
-  container.querySelectorAll("[data-use-al]").forEach((b) => b.addEventListener("click", async () => {
-    state.activeAniListId = b.dataset.useAl; state.userLists = null;
+  container.querySelectorAll("[data-use-al]").forEach((row) => row.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-del-al]")) return;
+    state.activeAniListId = row.dataset.useAl; state.userLists = null;
     await saveStore("activeAniListId", state.activeAniListId);
-    updateRailUI(); ensureUserListsLoaded(); renderSettings(container);
+    updateTopbar(); ensureUserListsLoaded(); renderSettings(container);
   }));
-  container.querySelector("[data-al-guest]")?.addEventListener("click", async () => {
+  container.querySelector("#btn-al-guest")?.addEventListener("click", async () => {
     state.activeAniListId = null; state.userLists = null;
     await saveStore("activeAniListId", null);
-    updateRailUI(); renderSettings(container);
+    updateTopbar(); renderSettings(container);
   });
-  container.querySelectorAll("[data-del-al]").forEach((b) => b.addEventListener("click", async () => {
+  container.querySelectorAll("[data-del-al]").forEach((b) => b.addEventListener("click", async (e) => {
+    e.stopPropagation();
     const id = b.dataset.delAl;
     state.anilistAccounts = state.anilistAccounts.filter((a) => String(a.id) !== String(id));
     if (String(state.activeAniListId) === String(id)) state.activeAniListId = state.anilistAccounts[0]?.id || null;
     state.userLists = null;
     await saveStore("anilistAccounts", state.anilistAccounts);
     await saveStore("activeAniListId", state.activeAniListId);
-    updateRailUI(); renderSettings(container);
+    updateTopbar(); renderSettings(container);
     toast("Removed AniList account.");
   }));
+  container.querySelector("#btn-open-dl").addEventListener("click", () => {
+    state.tab = "list";
+    state.listSubTab = "__downloads__";
+    state.detailStack = [];
+    renderCurrentView();
+  });
 
   container.querySelectorAll("[data-q]").forEach((b) => b.addEventListener("click", () => { s.preferredQuality = b.dataset.q; saveStore("settings", s); renderSettings(container); }));
   container.querySelectorAll("[data-dub]").forEach((b) => b.addEventListener("click", () => { s.preferDub = b.dataset.dub === "1"; saveStore("settings", s); renderSettings(container); }));
@@ -2159,7 +2604,7 @@ function renderSettings(container) {
   container.querySelector("#set-rep").addEventListener("change", (e) => { s.reportProgress = e.target.checked; saveStore("settings", s); });
   container.querySelector("#set-rem").addEventListener("change", (e) => { s.rememberPosition = e.target.checked; saveStore("settings", s); });
   container.querySelector("#set-confdl").addEventListener("change", (e) => { s.confirmDeleteDownloads = e.target.checked; saveStore("settings", s); });
-  container.querySelector("#set-hnsfw").addEventListener("change", (e) => { s.hideNsfw = e.target.checked; saveStore("settings", s); state.homeCache.clear(); });
+  container.querySelector("#set-hnsfw").addEventListener("change", (e) => { s.hideNsfw = e.target.checked; saveStore("settings", s); state.homeCache.clear(); state.searchBrowseCache.clear(); });
   container.querySelector("#set-dntnsfw").addEventListener("change", (e) => { s.doNotTrackNsfw = e.target.checked; saveStore("settings", s); });
   container.querySelector("#set-comp").addEventListener("input", (e) => { s.completionPct = parseInt(e.target.value, 10); container.querySelector("#set-comp-lbl").textContent = `${s.completionPct}%`; saveStore("settings", s); });
   container.querySelectorAll("[data-cp]").forEach((b) => b.addEventListener("click", () => { s.completionPct = parseInt(b.dataset.cp, 10); saveStore("settings", s); renderSettings(container); }));
@@ -2170,9 +2615,10 @@ function renderSettings(container) {
     const box = container.querySelector("#diag-results");
     const cp = container.querySelector("#btn-copy-diag");
     box.classList.remove("hidden");
-    box.innerHTML = `<div class="diag-row">Running checks…</div>`;
+    box.innerHTML = `<div class="diag-row">Running service checks…</div>`;
     const res = await runAnimeDiagnostics((i, tot, m) => { st.textContent = `[${i}/${tot}] ${m}`; });
-    box.innerHTML = res.map((r) => `<div class="diag-row"><span>${esc(r.name)}</span><span style="color:${r.ok ? "var(--green)" : "#ff8e85"};font-weight:700">${r.ok ? `OK (${r.ms}ms)` : esc(r.detail)}</span></div>`).join("");
+    st.textContent = "Diagnostics complete.";
+    box.innerHTML = res.map((r) => `<div class="diag-row"><span>${esc(r.name)}</span><span style="color:${r.ok ? "var(--teal)" : "#FF8A80"};font-weight:700">${r.ok ? `OK (${r.ms}ms)` : esc(r.detail)}</span></div>`).join("");
     lastDiag = [`Nanami Anime Desktop v${state.appVersion} Diagnostics (${new Date().toISOString()})`, `AniList: ${activeUser() ? "Connected (redacted)" : "Guest"}`, `Vault: ${dlDone.length} items (${fmtBytes(dlBytes) || "0 MB"})`, ...res.map((r) => `- ${r.name}: ${r.ok ? `OK (${r.ms}ms)` : `FAIL (${r.detail})`}`)].join("\n");
     cp.classList.remove("hidden");
   });
@@ -2299,7 +2745,8 @@ function showOpeningAdvisory(anime) {
   if (p.advisoryTimer) clearTimeout(p.advisoryTimer);
   const adv = deriveAnimeAdvisory(anime);
   const strip = $("watch-advisory-strip");
-  strip.innerHTML = `<span class="advisory-badge ${adv.level === "mature" ? "mature" : ""}">RATED ${esc(adv.badge)}</span><span>${esc(adv.summary)}</span>`;
+  strip.className = `watch-advisory-strip ${adv.level === "mature" ? "mature" : (adv.badge === "PG" || adv.badge === "G" ? "general" : "")}`;
+  strip.innerHTML = `<div class="adv-rated">RATED ${esc(adv.badge)}</div><div class="adv-warn">${esc(adv.summary)}</div>`;
   strip.classList.remove("hidden");
   syncMpvRect(true);
   p.advisoryTimer = setTimeout(() => { strip.classList.add("hidden"); syncMpvRect(true); }, 3800);
@@ -2311,6 +2758,7 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
   $("watch-advisory-strip").classList.add("hidden");
+  closePlayerSheet();
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
 
@@ -2319,6 +2767,7 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
 
   p.active = true;
   p.minimized = false;
+  p.drawerOverviewExpanded = false;
   p.anime = anime;
   p.mapping = mapping;
   p.episode = ep;
@@ -2334,10 +2783,9 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   p.prebufferPct = 0;
   p.loadingText = `Finding fastest ${state.settings.preferDub ? "Dub" : "Sub"} source…`;
   p.loadingSub = "";
-  p.mpv = { ...p.mpv, ready: false, position: 0, duration: 0, buffered: 0, eof: false, paused: false, speed: state.settings.defaultSpeed || 1.0 };
+  p.mpv = { ...p.mpv, ready: false, position: 0, duration: 0, buffered: 0, eof: false, paused: false, buffering: true, speed: state.settings.defaultSpeed || 1.0 };
   $("btn-player-speed").textContent = `${p.mpv.speed}×`;
   $("btn-player-subdub").textContent = state.settings.preferDub ? "DUB" : "SUB";
-  $("btn-player-fit").textContent = (state.settings.videoFit || "fit")[0].toUpperCase() + (state.settings.videoFit || "fit").slice(1);
 
   updateWatchOverlayUI();
   renderWatchDrawer();
@@ -2566,21 +3014,27 @@ function handleMpvStateUpdate(snap) {
     syncMpvRect(true);
   }
 
-  $("time-current").textContent = fmtTime(snap.position);
-  $("time-duration").textContent = p.showRemaining && snap.duration > 0
+  const durText = p.showRemaining && snap.duration > 0
     ? `-${fmtTime(Math.max(0, snap.duration - snap.position))}`
     : fmtTime(snap.duration);
+  $("time-combined").textContent = `${fmtTime(snap.position)} / ${durText}`;
+
   const pct = snap.duration > 0 ? Math.min(100, (snap.position / snap.duration) * 100) : 0;
   const bufPct = snap.duration > 0 ? Math.min(100, (snap.buffered / snap.duration) * 100) : 0;
   $("seekbar-progress").style.width = `${pct}%`;
   $("seekbar-buffered").style.width = `${bufPct}%`;
   $("seekbar-thumb").style.left = `${pct}%`;
   $("mini-progress-bar").style.width = `${pct}%`;
+  $("fullscreen-thin-buf").style.width = `${bufPct}%`;
   $("fullscreen-thin-fill").style.width = `${pct}%`;
 
-  const playSvg = snap.paused ? `<path d="M8 5v14l11-7z"/>` : `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`;
+  const playSvg = snap.paused ? ICONS.play : ICONS.pause;
   $("ic-play-pause").innerHTML = playSvg;
   $("mini-play-icon").innerHTML = playSvg;
+  const isMiniBuf = !snap.ready || !!snap.buffering;
+  $("mini-buf-spinner").classList.toggle("hidden", !isMiniBuf);
+  $("mini-play-icon").classList.toggle("hidden", isMiniBuf);
+  $("ic-volume").innerHTML = (snap.muted || snap.volume === 0) ? ICONS.volumeOff : ICONS.volumeUp;
 
   updateContextBanner();
 
@@ -2637,17 +3091,20 @@ function updateWatchOverlayUI() {
   $("watch-overlay").classList.toggle("hidden", !p.active || p.minimized);
   $("watch-overlay").classList.toggle("fullscreen-mode", p.fullscreen);
   $("left-rail").classList.toggle("hidden", p.active && p.fullscreen && !p.minimized);
-  $("topbar").classList.toggle("hidden", p.active && !p.minimized);
   $("miniplayer").classList.toggle("hidden", !p.active || !p.minimized);
   $("app").classList.toggle("has-miniplayer", p.active && p.minimized);
   $("watch-drawer").classList.toggle("collapsed", !p.drawerOpen || p.fullscreen);
+  $("ic-fullscreen").innerHTML = p.fullscreen ? ICONS.fullscreenExit : ICONS.fullscreen;
+  updateRailUI();
+  updateTopbar();
 
   const showStatus = p.active && !p.minimized && (!p.mpv.ready || !!p.errorText);
   $("video-status-layer").classList.toggle("hidden", !showStatus);
   if (showStatus) {
     $("video-status-text").textContent = p.errorText || p.loadingText || "Buffering…";
     $("video-status-sub").textContent = p.errorText ? "Try another source or switch Sub/Dub." : (p.loadingSub || "");
-    $("video-status-layer").querySelector(".spinner").classList.toggle("hidden", !!p.errorText);
+    $("video-spinner").classList.toggle("hidden", !!p.errorText);
+    $("video-error-icon").classList.toggle("hidden", !p.errorText);
     $("video-prebuffer-wrap").classList.toggle("hidden", !!p.errorText || p.prebufferPct <= 0);
     $("video-error-actions").classList.toggle("hidden", !p.errorText);
   }
@@ -2674,10 +3131,15 @@ function updateContextBanner() {
   if (p.nextCountdown != null && nextEp) {
     banner.classList.remove("hidden");
     banner.innerHTML = `
-      <div><b>Next: Episode ${nextEp.number} · ${esc(nextEp.title)}</b> starting in ${p.nextCountdown}s</div>
-      <div style="display:flex;gap:8px">
-        <button class="btn-primary btn-sm" id="ctx-play-next">Play Now</button>
-        <button class="btn-ghost btn-sm" id="ctx-cancel-next">Cancel</button>
+      <div class="upnext-card">
+        <div style="min-width:0">
+          <div class="upnext-title">Up Next · Episode ${nextEp.number}</div>
+          <div class="upnext-sub">${esc(nextEp.title)} · Starting in ${p.nextCountdown}s</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+          <button class="btn-primary btn-sm" id="ctx-play-next">${svgIcon("play", 15)}<span>Play Now</span></button>
+          <button class="icon-muted-btn" id="ctx-cancel-next" title="Dismiss">${svgIcon("close", 18)}</button>
+        </div>
       </div>
     `;
     banner.querySelector("#ctx-play-next").addEventListener("click", () => { clearNextCountdown(); startAnimePlayback(p.anime, nextEp.number, p.mapping); });
@@ -2687,8 +3149,9 @@ function updateContextBanner() {
 
   const seg = p.segments.find((s) => p.mpv.position >= s.start && p.mpv.position < s.end);
   if (seg) {
+    const label = seg.type === "op" ? "SKIP INTRO" : seg.type === "ed" ? "SKIP ENDING" : String(seg.action || "SKIP").toUpperCase();
     banner.classList.remove("hidden");
-    banner.innerHTML = `<div><b>${esc(seg.action)}</b></div><button class="btn-primary btn-sm" id="ctx-skip-seg">${esc(seg.action)} ›</button>`;
+    banner.innerHTML = `<button class="skip-white-btn" id="ctx-skip-seg">${svgIcon("skipNext", 18)}<span>${esc(label)}</span></button>`;
     banner.querySelector("#ctx-skip-seg").addEventListener("click", () => invoke("mpv_seek", { seconds: seg.end }).catch(() => {}));
     return;
   }
@@ -2722,20 +3185,31 @@ function renderWatchDrawer() {
   ].filter(Boolean).join(" · ");
   const entry = getAnimeListEntry(p.anime.id);
   const watchedUpTo = entry?.progress || 0;
+  const hasOverview = Boolean(p.anime.overview);
 
   host.innerHTML = `
-    <div style="font-size:15.5px;font-weight:800">${esc(p.anime.title)}</div>
-    <div style="font-size:11.5px;color:var(--muted)">${esc(metaLine)}</div>
-    <div style="display:flex;gap:6px">
-      <button id="dw-series-btn" class="btn-ghost btn-sm" style="flex:1">Series Page</button>
-      <button id="dw-list-btn" class="btn-ghost btn-sm" style="flex:1">${entry?.status ? "✓ Edit List" : "+ My List"}</button>
+    <div>
+      <div style="font-size:16px;font-weight:800;color:#fff;line-height:1.25">${esc(p.anime.title)}</div>
+      <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(metaLine)}</div>
     </div>
-    ${p.anime.genres?.length ? `<div style="display:flex;gap:5px;flex-wrap:wrap">${p.anime.genres.slice(0, 4).map((g) => `<span class="chip" style="padding:3px 8px;font-size:11px">${esc(g)}</span>`).join("")}</div>` : ""}
-    <div style="font-size:12px;color:var(--muted);line-height:1.45">${esc(p.anime.overview || "")}</div>
-    <div style="font-size:13px;font-weight:800;color:var(--accent);margin-top:4px">Episodes (${p.mapping?.episodes?.length || 0})</div>
+    <div class="drawer-quiet-row">
+      <button id="dw-series-btn" class="drawer-quiet-pill">${svgIcon("info", 14)}<span>Series Page</span></button>
+      <button id="dw-list-btn" class="drawer-quiet-pill ${entry?.status ? "active" : ""}">${svgIcon(entry?.status ? "bookmark" : "bookmarkBorder", 14)}<span>${entry?.status ? "In My List" : "My List"}</span></button>
+    </div>
+    ${(hasOverview || p.anime.genres?.length) ? `
+      <div class="drawer-overview-card">
+        ${p.anime.genres?.length ? `<div class="drawer-genre-row">${p.anime.genres.slice(0, 4).map((g) => `<span class="drawer-genre-tag">${esc(g)}</span>`).join("")}</div>` : ""}
+        ${hasOverview ? `
+          <div style="font-size:12px;color:#C7CBD6;line-height:1.48;${p.drawerOverviewExpanded ? "" : "display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden"}">${esc(p.anime.overview)}</div>
+          ${p.anime.overview.length > 140 ? `<button id="dw-toggle-ov" class="text-link-orange" style="align-self:flex-start;padding:0">${p.drawerOverviewExpanded ? "Show less" : "Show more"}</button>` : ""}
+        ` : ""}
+      </div>
+    ` : ""}
+    <div class="drawer-ep-heading">Episodes (${p.mapping?.episodes?.length || 0})</div>
   `;
   host.querySelector("#dw-series-btn").addEventListener("click", () => { minimizePlayer(true); openAnimeDetail(p.anime); });
   host.querySelector("#dw-list-btn").addEventListener("click", () => openFullListEditorModal(p.anime, renderWatchDrawer));
+  host.querySelector("#dw-toggle-ov")?.addEventListener("click", () => { p.drawerOverviewExpanded = !p.drawerOverviewExpanded; renderWatchDrawer(); });
 
   for (const ep of (p.mapping?.episodes || [])) {
     const isNow = p.episode?.number === ep.number;
@@ -2745,12 +3219,18 @@ function renderWatchDrawer() {
     row.innerHTML = `
       <div class="drawer-ep-thumb">
         <img src="${esc(ep.thumbnail || p.anime.banner || p.anime.poster || "")}" loading="lazy" alt="" />
-        ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : (isWatched ? `<span class="ep-watched-tl" style="width:16px;height:16px;font-size:10px">✓</span>` : "")}
+        <span class="drawer-ep-num">E${ep.number}</span>
+        ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
       </div>
       <div style="flex:1;min-width:0">
-        <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">E${ep.number} · ${esc(ep.title)}</div>
-        <div style="font-size:11px;color:var(--muted);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(ep.overview || "")}</div>
+        <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${ep.number}. ${esc(ep.title)}</div>
+        <div style="font-size:11px;color:${isWatched ? "var(--teal)" : "var(--muted)"};margin-top:3px;font-weight:${isWatched ? "700" : "500"}">
+          ${[ep.runtime ? `${ep.runtime}m` : null, isWatched ? "Watched" : null].filter(Boolean).join(" · ") || (ep.overview ? esc(ep.overview).slice(0, 60) : "")}
+        </div>
       </div>
+      ${isNow
+        ? `<span style="color:var(--accent);display:inline-flex;flex-shrink:0">${svgIcon("graphicEq", 20)}</span>`
+        : (isWatched ? `<span style="color:var(--teal);display:inline-flex;flex-shrink:0">${svgIcon("checkCircle", 18)}</span>` : "")}
     `;
     row.addEventListener("click", () => { if (!isNow) startAnimePlayback(p.anime, ep.number, p.mapping); });
     host.appendChild(row);
@@ -2758,7 +3238,7 @@ function renderWatchDrawer() {
 }
 
 // ============================================================================
-// Modals (Sources, Audio, Subtitles + Style + OpenSubtitles, Playback Options)
+// Unified Right-Side Slide-In Playback Settings Sheet + Modals
 // ============================================================================
 function openModal({ title, html, actions = [], onMount = null }) {
   const root = $("modal-root");
@@ -2782,122 +3262,187 @@ function closeModal() {
   syncMpvRect(true);
 }
 
-function openSourcesModal() {
+function closePlayerSheet() {
+  const root = $("player-sheet-root");
+  if (!root) return;
+  root.classList.add("hidden");
+  root.innerHTML = "";
+  syncMpvRect(true);
+}
+
+function openPlayerSheet(focusSection = null) {
+  const root = $("player-sheet-root");
   const p = state.player;
-  openModal({
-    title: "Anime Video Sources",
-    html: `<div class="modal-list">
-      ${p.offlinePath ? `<button class="modal-option ${!p.selectedSource ? "selected" : ""}" id="src-off"><div><div style="font-weight:700">Saved on Device</div><div style="font-size:11.5px;color:var(--teal)">Offline file</div></div><span>${!p.selectedSource ? "✓" : ""}</span></button>` : ""}
-      ${p.sources.length ? p.sources.slice(0, 14).map((s, i) => {
-        const q = streamQuality(s) || "HD";
-        const seeds = streamSeeds(s);
-        const dub = streamIsDub(s) ? "Dual/Dub" : "Sub";
-        const firstLine = String(s.title || s.name || "").split("\n")[0].slice(0, 70);
-        return `<button class="modal-option ${i === p.sourceIdx && p.selectedSource ? "selected" : ""}" data-idx="${i}">
-          <div><div style="font-weight:700">Source ${i + 1} · ${esc(q)} · ${dub} · ${seeds} peers</div><div style="font-size:11.5px;color:var(--muted)">${esc(firstLine)}</div></div>
-          <span>${i === p.sourceIdx && p.selectedSource ? "✓" : ""}</span>
-        </button>`;
-      }).join("") : `<div style="color:var(--muted);font-size:13px">No online sources loaded yet.</div>`}
-    </div>`,
-    actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
-    onMount(root) {
-      root.querySelector("#src-off")?.addEventListener("click", () => { closeModal(); if (p.offlinePath) { p.selectedSource = null; loadIntoMpv(p.offlinePath); } });
-      root.querySelectorAll("[data-idx]").forEach((b) => b.addEventListener("click", () => { closeModal(); openSourceAtIndex(parseInt(b.dataset.idx, 10), true); }));
-    },
-  });
-}
-
-function openAudioModal() {
-  const tracks = state.player.mpv.audioTracks || [];
-  openModal({
-    title: "Audio Tracks",
-    html: `<div class="modal-list">${tracks.length ? tracks.map((t) => `
-      <button class="modal-option ${t.selected ? "selected" : ""}" data-aid="${t.id}">
-        <span>${esc([t.title, t.lang?.toUpperCase(), t.codec].filter(Boolean).join(" · ") || `Track ${t.id}`)}</span>
-        <span>${t.selected ? "✓" : ""}</span>
-      </button>`).join("") : `<div style="color:var(--muted);font-size:13px">Audio tracks appear once playback starts.</div>`}</div>`,
-    actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
-    onMount(root) {
-      root.querySelectorAll("[data-aid]").forEach((b) => b.addEventListener("click", () => { invoke("mpv_set_audio_track", { id: parseInt(b.dataset.aid, 10) }).catch(() => {}); closeModal(); }));
-    },
-  });
-}
-
-function openSubsModal() {
-  const p = state.player;
-  const embedded = p.mpv.subTracks || [];
-  const ext = p.extSubs || [];
-  openModal({
-    title: "Subtitles & Appearance (libmpv ASS / SRT)",
-    html: `
-      <div class="setting-row" style="margin-bottom:10px">
-        <span style="font-size:12.5px;font-weight:700">Size</span>
-        <div class="seg-group">${SUB_SIZES.map((sz) => `<button class="seg-btn ${Math.abs((state.settings.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-pssz="${sz.scale}">${sz.label}</button>`).join("")}</div>
-      </div>
-      <div class="setting-row" style="margin-bottom:12px">
-        <span style="font-size:12.5px;font-weight:700">Black Fill Behind Subtitles</span>
-        <input id="p-subbg" type="checkbox" ${state.settings.subBlackFill ? "checked" : ""} />
-      </div>
-      <div class="modal-list">
-        <button class="modal-option ${embedded.every((t) => !t.selected) && !p.activeExtSubUrl ? "selected" : ""}" data-sid="0"><span>Off</span><span>${embedded.every((t) => !t.selected) && !p.activeExtSubUrl ? "✓" : ""}</span></button>
-        ${embedded.map((t) => `<button class="modal-option ${t.selected ? "selected" : ""}" data-sid="${t.id}">
-          <span>${esc([t.title, t.lang?.toUpperCase(), t.external ? "External" : "Embedded"].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
-          <span>${t.selected ? "✓" : ""}</span>
-        </button>`).join("")}
-        ${ext.length ? `<div style="font-size:11.5px;color:var(--accent);font-weight:800;margin-top:8px">OpenSubtitles Online</div>` : ""}
-        ${ext.slice(0, 12).map((s, i) => `<button class="modal-option ${p.activeExtSubUrl === s.url ? "selected" : ""}" data-ext="${i}"><span>${esc((s.lang || "EN").toUpperCase())} (Cloud #${i + 1})</span><span>${p.activeExtSubUrl === s.url ? "✓" : "+"}</span></button>`).join("")}
-      </div>
-    `,
-    actions: [{ label: "Close", cls: "btn-ghost", onClick: closeModal }],
-    onMount(root) {
-      root.querySelectorAll("[data-pssz]").forEach((b) => b.addEventListener("click", () => {
-        state.settings.subScale = parseFloat(b.dataset.pssz); saveStore("settings", state.settings);
-        invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
-        openSubsModal();
-      }));
-      root.querySelector("#p-subbg").addEventListener("change", (e) => {
-        state.settings.subBlackFill = e.target.checked; saveStore("settings", state.settings);
-        invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
-      });
-      root.querySelectorAll("[data-sid]").forEach((b) => b.addEventListener("click", () => { p.activeExtSubUrl = null; invoke("mpv_set_sub_track", { id: parseInt(b.dataset.sid, 10) }).catch(() => {}); closeModal(); }));
-      root.querySelectorAll("[data-ext]").forEach((b) => b.addEventListener("click", () => { const s = ext[parseInt(b.dataset.ext, 10)]; if (s?.url) { p.activeExtSubUrl = s.url; invoke("mpv_add_external_sub", { url: s.url }).catch(() => {}); } closeModal(); }));
-    },
-  });
-}
-
-function openPlaybackOptionsModal() {
   const s = state.settings;
-  openModal({
-    title: "Playback Options",
-    html: `
-      <div style="display:flex;flex-direction:column;gap:12px">
-        <div class="setting-row"><span class="setting-label">Autoplay Next Episode</span><input id="po-auto" type="checkbox" ${s.autoplay ? "checked" : ""} /></div>
-        <div class="setting-row"><span class="setting-label">Auto-Skip Openings (AniSkip)</span><input id="po-skip" type="checkbox" ${s.autoSkipOp ? "checked" : ""} /></div>
-        <div class="setting-row"><span class="setting-label">Persistent Fullscreen Progress Bar</span><input id="po-prog" type="checkbox" ${s.persistentProgress ? "checked" : ""} /></div>
+  const audioTracks = p.mpv.audioTracks || [];
+  const subTracks = p.mpv.subTracks || [];
+  const extSubs = p.extSubs || [];
+  const subOff = subTracks.every((t) => !t.selected) && !p.activeExtSubUrl;
+
+  root.classList.remove("hidden");
+  root.innerHTML = `
+    <div class="player-sheet">
+      <div class="player-sheet-header">
+        <h3 class="player-sheet-title">Playback Settings</h3>
+        <button id="ps-close" class="icon-muted-btn" title="Close">${svgIcon("close", 20)}</button>
       </div>
-    `,
-    actions: [{ label: "Done", cls: "btn-primary", onClick: closeModal }],
-    onMount(root) {
-      root.querySelector("#po-auto").addEventListener("change", (e) => { s.autoplay = e.target.checked; saveStore("settings", s); });
-      root.querySelector("#po-skip").addEventListener("change", (e) => { s.autoSkipOp = e.target.checked; saveStore("settings", s); });
-      root.querySelector("#po-prog").addEventListener("change", (e) => { s.persistentProgress = e.target.checked; saveStore("settings", s); });
-    },
+      <div class="player-sheet-body" id="ps-body">
+        <div class="sheet-section" id="ps-sec-speed">
+          <div class="sheet-sec-label">Playback Speed</div>
+          <div class="choice-grid">${[0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => `<button class="choice-tile ${Math.abs((p.mpv.speed || s.defaultSpeed || 1) - sp) < 0.05 ? "active" : ""}" data-ps-sp="${sp}">${sp}×</button>`).join("")}</div>
+        </div>
+
+        <div class="sheet-section" id="ps-sec-fit">
+          <div class="sheet-sec-label">Video Fit</div>
+          <div class="choice-grid">
+            ${[["fit", "Fit"], ["crop", "Crop"], ["stretch", "Stretch"]].map(([id, lbl]) =>
+              `<button class="choice-tile ${s.videoFit === id ? "soft-active" : ""}" data-ps-fit="${id}">${lbl}</button>`
+            ).join("")}
+          </div>
+        </div>
+
+        <div class="sheet-section" id="ps-sec-options">
+          <div class="sheet-sec-label">Playback Options</div>
+          <div class="setting-row"><span class="setting-label">Autoplay Next Episode</span>${renderSwitch("ps-auto", s.autoplay)}</div>
+          <div class="setting-row"><span class="setting-label">Auto-Skip Opening (AniSkip)</span>${renderSwitch("ps-skip", s.autoSkipOp)}</div>
+          <div class="setting-row"><span class="setting-label">Persistent Fullscreen Progress Bar</span>${renderSwitch("ps-prog", s.persistentProgress)}</div>
+        </div>
+
+        <div class="sheet-section" id="ps-sec-audio">
+          <div class="sheet-sec-label">Audio Tracks</div>
+          <div class="modal-list">
+            ${audioTracks.length ? audioTracks.map((t) => `
+              <button class="modal-option ${t.selected ? "selected" : ""}" data-ps-aid="${t.id}">
+                <span>${esc([t.title, t.lang?.toUpperCase(), t.codec].filter(Boolean).join(" · ") || `Track ${t.id}`)}</span>
+                <span style="color:var(--accent);display:inline-flex">${t.selected ? svgIcon("check", 16) : ""}</span>
+              </button>
+            `).join("") : `<div style="color:var(--muted);font-size:12.5px">Audio tracks appear once playback starts.</div>`}
+          </div>
+        </div>
+
+        <div class="sheet-section" id="ps-sec-subs">
+          <div class="sheet-sec-label">Subtitles &amp; Appearance (libmpv ASS / SRT)</div>
+          <div class="choice-grid">${SUB_SIZES.map((sz) => `<button class="choice-tile ${Math.abs((s.subScale || 1) - sz.scale) < 0.05 ? "active" : ""}" data-ps-ssz="${sz.scale}">${sz.label}</button>`).join("")}</div>
+          <div class="setting-row"><span class="setting-label">Black Fill Behind Subtitles</span>${renderSwitch("ps-subbg", s.subBlackFill)}</div>
+          <div class="modal-list">
+            <button class="modal-option ${subOff ? "selected" : ""}" data-ps-sid="0">
+              <span>Off</span>
+              <span style="color:var(--accent);display:inline-flex">${subOff ? svgIcon("check", 16) : ""}</span>
+            </button>
+            ${subTracks.map((t) => `
+              <button class="modal-option ${t.selected ? "selected" : ""}" data-ps-sid="${t.id}">
+                <span>${esc([t.title, t.lang?.toUpperCase(), t.external ? "External" : "Embedded"].filter(Boolean).join(" · ") || `Subtitle ${t.id}`)}</span>
+                <span style="color:var(--accent);display:inline-flex">${t.selected ? svgIcon("check", 16) : ""}</span>
+              </button>
+            `).join("")}
+            ${extSubs.length ? `<div class="sheet-sec-label" style="margin-top:6px">OpenSubtitles Online</div>` : ""}
+            ${extSubs.slice(0, 12).map((sub, i) => `
+              <button class="modal-option ${p.activeExtSubUrl === sub.url ? "selected" : ""}" data-ps-ext="${i}">
+                <span>${esc((sub.lang || "EN").toUpperCase())} (Cloud #${i + 1})</span>
+                <span style="color:var(--accent);display:inline-flex">${p.activeExtSubUrl === sub.url ? svgIcon("check", 16) : svgIcon("add", 16)}</span>
+              </button>
+            `).join("")}
+          </div>
+        </div>
+
+        <div class="sheet-section" id="ps-sec-sources">
+          <div class="sheet-sec-label">Video Sources</div>
+          <div class="modal-list">
+            ${p.offlinePath ? `
+              <button class="modal-option ${!p.selectedSource ? "selected" : ""}" id="ps-src-off">
+                <div><div style="font-weight:700">Saved on Device</div><div style="font-size:11.5px;color:var(--teal)">Offline file</div></div>
+                <span style="color:var(--accent);display:inline-flex">${!p.selectedSource ? svgIcon("check", 16) : ""}</span>
+              </button>
+            ` : ""}
+            ${p.sources.length ? p.sources.slice(0, 14).map((src, i) => {
+              const q = streamQuality(src) || "HD";
+              const seeds = streamSeeds(src);
+              const dub = streamIsDub(src) ? "Dual/Dub" : "Sub";
+              const firstLine = String(src.title || src.name || "").split("\n")[0].slice(0, 70);
+              const sel = i === p.sourceIdx && p.selectedSource;
+              return `
+                <button class="modal-option ${sel ? "selected" : ""}" data-ps-src="${i}">
+                  <div style="min-width:0"><div style="font-weight:700">Source ${i + 1} · ${esc(q)} · ${dub} · ${seeds} peers</div><div style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(firstLine)}</div></div>
+                  <span style="color:var(--accent);display:inline-flex;flex-shrink:0">${sel ? svgIcon("check", 16) : ""}</span>
+                </button>
+              `;
+            }).join("") : `<div style="color:var(--muted);font-size:12.5px">No online sources loaded yet.</div>`}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  root.onclick = (e) => { if (e.target === root) closePlayerSheet(); };
+  root.querySelector("#ps-close").addEventListener("click", closePlayerSheet);
+
+  root.querySelectorAll("[data-ps-sp]").forEach((b) => b.addEventListener("click", () => {
+    const sp = parseFloat(b.dataset.psSp);
+    s.defaultSpeed = sp; saveStore("settings", s);
+    p.mpv.speed = sp;
+    $("btn-player-speed").textContent = `${sp}×`;
+    invoke("mpv_set_speed", { speed: sp }).catch(() => {});
+    openPlayerSheet();
+  }));
+  root.querySelectorAll("[data-ps-fit]").forEach((b) => b.addEventListener("click", () => {
+    s.videoFit = b.dataset.psFit; saveStore("settings", s);
+    invoke("mpv_set_video_fit", { mode: s.videoFit }).catch(() => {});
+    openPlayerSheet();
+  }));
+  root.querySelector("#ps-auto").addEventListener("change", (e) => { s.autoplay = e.target.checked; saveStore("settings", s); });
+  root.querySelector("#ps-skip").addEventListener("change", (e) => { s.autoSkipOp = e.target.checked; saveStore("settings", s); });
+  root.querySelector("#ps-prog").addEventListener("change", (e) => { s.persistentProgress = e.target.checked; saveStore("settings", s); });
+  root.querySelectorAll("[data-ps-aid]").forEach((b) => b.addEventListener("click", () => {
+    invoke("mpv_set_audio_track", { id: parseInt(b.dataset.psAid, 10) }).catch(() => {});
+    closePlayerSheet();
+  }));
+  root.querySelectorAll("[data-ps-ssz]").forEach((b) => b.addEventListener("click", () => {
+    s.subScale = parseFloat(b.dataset.psSsz); saveStore("settings", s);
+    invoke("mpv_set_sub_style", { scale: s.subScale, blackFill: s.subBlackFill }).catch(() => {});
+    openPlayerSheet("subs");
+  }));
+  root.querySelector("#ps-subbg").addEventListener("change", (e) => {
+    s.subBlackFill = e.target.checked; saveStore("settings", s);
+    invoke("mpv_set_sub_style", { scale: s.subScale, blackFill: s.subBlackFill }).catch(() => {});
   });
+  root.querySelectorAll("[data-ps-sid]").forEach((b) => b.addEventListener("click", () => {
+    p.activeExtSubUrl = null;
+    invoke("mpv_set_sub_track", { id: parseInt(b.dataset.psSid, 10) }).catch(() => {});
+    closePlayerSheet();
+  }));
+  root.querySelectorAll("[data-ps-ext]").forEach((b) => b.addEventListener("click", () => {
+    const sub = extSubs[parseInt(b.dataset.psExt, 10)];
+    if (sub?.url) { p.activeExtSubUrl = sub.url; invoke("mpv_add_external_sub", { url: sub.url }).catch(() => {}); }
+    closePlayerSheet();
+  }));
+  root.querySelector("#ps-src-off")?.addEventListener("click", () => {
+    closePlayerSheet();
+    if (p.offlinePath) { p.selectedSource = null; loadIntoMpv(p.offlinePath); }
+  });
+  root.querySelectorAll("[data-ps-src]").forEach((b) => b.addEventListener("click", () => {
+    closePlayerSheet();
+    openSourceAtIndex(parseInt(b.dataset.psSrc, 10), true);
+  }));
+
+  if (focusSection) {
+    const target = root.querySelector(`#ps-sec-${focusSection}`);
+    if (target) setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "start" }), 20);
+  }
+  syncMpvRect(true);
 }
 
 // ============================================================================
 // Routing & Initialization
 // ============================================================================
-function renderCurrentView() {
+function renderCurrentView(opts = {}) {
   updateRailUI();
   updateTopbar();
   const container = $("view-container");
   if (state.detailStack.length > 0) { renderDetail(container, state.detailStack[state.detailStack.length - 1]); return; }
   if (state.tab === "home") renderHome(container);
   else if (state.tab === "list") renderMyLists(container);
-  else if (state.tab === "downloads") renderDownloads(container);
   else if (state.tab === "social") renderSocial(container, false);
-  else if (state.tab === "search") renderSearch(container);
+  else if (state.tab === "search") renderSearch(container, opts);
   else if (state.tab === "settings") renderSettings(container);
 }
 
@@ -2927,13 +3472,13 @@ async function init() {
   setInterval(refreshDownloads, 4000);
   if (activeToken()) ensureUserListsLoaded();
 
-  $("btn-rail-toggle").addEventListener("click", () => {
-    state.settings.railExpanded = !state.settings.railExpanded;
-    saveStore("settings", state.settings);
-    updateRailUI();
-    setTimeout(() => syncMpvRect(true), 200);
+  $("btn-rail-logo").addEventListener("click", () => {
+    state.tab = "home";
+    state.detailStack = [];
+    if (state.player.active && !state.player.minimized) minimizePlayer(true);
+    renderCurrentView();
   });
-  document.querySelectorAll(".rail-btn[data-tab]").forEach((btn) => {
+  document.querySelectorAll(".rail-item[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.tab = btn.dataset.tab;
       state.detailStack = [];
@@ -2942,40 +3487,14 @@ async function init() {
     });
   });
 
-  $("btn-back").addEventListener("click", navigateBack);
   $("brand-lockup").addEventListener("click", () => { state.tab = "home"; state.detailStack = []; renderCurrentView(); });
-  $("btn-refresh-view").addEventListener("click", () => {
-    if (state.tab === "home" && state.detailStack.length === 0) {
-      state.homeCache.delete(state.homeFilter);
-      renderHome($("view-container"), true);
-      toast("Refreshed catalog");
-    } else if (state.tab === "list") {
-      state.userLists = null;
-      renderMyLists($("view-container"));
-    } else {
-      renderCurrentView();
-    }
-  });
   $("btn-account-chip").addEventListener("click", (e) => { e.stopPropagation(); toggleAccountDropdown(); });
   document.addEventListener("click", (e) => {
     if (!$("account-dropdown").classList.contains("hidden") && !e.target.closest(".account-menu-wrap")) toggleAccountDropdown(false);
+    document.querySelectorAll(".sort-menu:not(.hidden)").forEach((m) => {
+      if (!e.target.closest(".sort-wrap")) m.classList.add("hidden");
+    });
   });
-
-  let searchTimer = null;
-  const searchInput = $("global-search-input");
-  const clearBtn = $("global-search-clear");
-  searchInput.addEventListener("input", () => {
-    state.searchQuery = searchInput.value;
-    clearBtn.classList.toggle("hidden", !searchInput.value);
-    clearTimeout(searchTimer);
-    if (state.tab !== "search" || state.detailStack.length > 0) {
-      state.tab = "search";
-      state.detailStack = [];
-      if (state.player.active && !state.player.minimized) minimizePlayer(true);
-    }
-    searchTimer = setTimeout(runLiveSearch, 420);
-  });
-  clearBtn.addEventListener("click", () => { searchInput.value = ""; state.searchQuery = ""; state.searchResults = []; state.searchUsers = []; state.searchError = null; clearBtn.classList.add("hidden"); renderCurrentView(); });
 
   // Player Controls
   $("btn-player-minimize").addEventListener("click", () => minimizePlayer(true));
@@ -2993,10 +3512,10 @@ async function init() {
     $("btn-player-subdub").textContent = state.settings.preferDub ? "DUB" : "SUB";
     if (state.player.anime && state.player.episode) startAnimePlayback(state.player.anime, state.player.episode.number, state.player.mapping);
   });
-  $("btn-player-sources").addEventListener("click", openSourcesModal);
-  $("btn-player-audio").addEventListener("click", openAudioModal);
-  $("btn-player-subs").addEventListener("click", openSubsModal);
-  $("btn-player-opts").addEventListener("click", openPlaybackOptionsModal);
+  $("btn-player-sources").addEventListener("click", () => openPlayerSheet("sources"));
+  $("btn-player-audio").addEventListener("click", () => openPlayerSheet("audio"));
+  $("btn-player-subs").addEventListener("click", () => openPlayerSheet("subs"));
+  $("btn-player-opts").addEventListener("click", () => openPlayerSheet("options"));
   const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
   const stepSpeed = (delta) => {
     const cur = state.player.mpv.speed || 1.0;
@@ -3004,26 +3523,20 @@ async function init() {
     const next = speeds[(idx + delta + speeds.length) % speeds.length];
     state.settings.defaultSpeed = next;
     saveStore("settings", state.settings);
+    state.player.mpv.speed = next;
     $("btn-player-speed").textContent = `${next}×`;
     invoke("mpv_set_speed", { speed: next }).catch(() => {});
   };
   $("btn-player-speed").addEventListener("click", () => stepSpeed(1));
-  const fits = ["fit", "crop", "stretch"];
-  $("btn-player-fit").addEventListener("click", () => {
-    const next = fits[(fits.indexOf(state.settings.videoFit) + 1) % fits.length];
-    state.settings.videoFit = next;
-    saveStore("settings", state.settings);
-    $("btn-player-fit").textContent = next[0].toUpperCase() + next.slice(1);
-    invoke("mpv_set_video_fit", { mode: next }).catch(() => {});
-  });
   $("btn-player-drawer").addEventListener("click", () => { state.player.drawerOpen = !state.player.drawerOpen; updateWatchOverlayUI(); setTimeout(() => syncMpvRect(true), 30); });
   $("btn-player-fullscreen").addEventListener("click", () => toggleFullscreen());
   $("btn-video-retry").addEventListener("click", () => openSourceAtIndex(state.player.sourceIdx));
-  $("btn-video-pick-source").addEventListener("click", openSourcesModal);
-  $("time-duration").addEventListener("click", () => {
+  $("btn-video-pick-source").addEventListener("click", () => openPlayerSheet("sources"));
+  $("time-combined").addEventListener("click", () => {
     state.player.showRemaining = !state.player.showRemaining;
     const s = state.player.mpv;
-    $("time-duration").textContent = state.player.showRemaining && s.duration > 0 ? `-${fmtTime(Math.max(0, s.duration - s.position))}` : fmtTime(s.duration);
+    const durText = state.player.showRemaining && s.duration > 0 ? `-${fmtTime(Math.max(0, s.duration - s.position))}` : fmtTime(s.duration);
+    $("time-combined").textContent = `${fmtTime(s.position)} / ${durText}`;
   });
 
   const track = $("seekbar-track");
@@ -3044,9 +3557,14 @@ async function init() {
   });
   track.addEventListener("mouseleave", () => preview.classList.add("hidden"));
   track.addEventListener("mousedown", (e) => {
+    track.classList.add("scrubbing");
     seekFromEvent(e);
     const onMove = (ev) => seekFromEvent(ev);
-    const onUp = () => { window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+    const onUp = () => {
+      track.classList.remove("scrubbing");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
   });
@@ -3072,12 +3590,19 @@ async function init() {
 
   window.addEventListener("keydown", (e) => {
     const inInput = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); searchInput.focus(); searchInput.select(); return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); $("btn-rail-toggle").click(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      state.tab = "search";
+      state.detailStack = [];
+      if (state.player.active && !state.player.minimized) minimizePlayer(true);
+      renderCurrentView({ focusSearch: true });
+      return;
+    }
     if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); navigateBack(); return; }
     if (inInput) return;
     if (e.key === "Escape") {
       if (!$("lightbox-root").classList.contains("hidden")) { $("lightbox-root").click(); return; }
+      if (!$("player-sheet-root").classList.contains("hidden")) { closePlayerSheet(); return; }
       if (!$("modal-root").classList.contains("hidden")) closeModal();
       else if (state.player.active && state.player.fullscreen) toggleFullscreen(false);
       else if (state.player.active && !state.player.minimized) minimizePlayer(true);
@@ -3096,7 +3621,7 @@ async function init() {
     else if (e.shiftKey && k === "n") { const n = getAdjacentEpisode(1); if (n) startAnimePlayback(state.player.anime, n.number, state.player.mapping); }
     else if (e.shiftKey && k === "p") { const pr = getAdjacentEpisode(-1); if (pr) startAnimePlayback(state.player.anime, pr.number, state.player.mapping); }
     else if (k === "s") { const seg = state.player.segments.find((x) => state.player.mpv.position >= x.start && state.player.mpv.position < x.end); if (seg) invoke("mpv_seek", { seconds: seg.end }).catch(() => {}); }
-    else if (k === "c") { openSubsModal(); }
+    else if (k === "c") { openPlayerSheet("subs"); }
     else if (e.key === "]") { stepSpeed(1); }
     else if (e.key === "[") { stepSpeed(-1); }
   });

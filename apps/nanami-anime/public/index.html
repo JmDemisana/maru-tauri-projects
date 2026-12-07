@@ -8,79 +8,67 @@
   </head>
   <body>
     <div id="app" class="app-shell">
-      <!-- Left-Side Navigation Rail (Matches Android Tablet/TV & BetterFacebook! Ctrl+B expands) -->
-      <nav id="left-rail" class="left-rail collapsed" aria-label="Main navigation">
-        <div class="rail-group">
-          <button id="btn-rail-toggle" class="rail-btn rail-brand-btn" title="Toggle Sidebar (Ctrl+B)">
-            <img src="./icon.png" alt="Nanami Anime" class="rail-brand-icon" />
-            <span class="rail-label rail-brand-text"><span class="brand-accent">nanami</span>anime</span>
-          </button>
-        </div>
+      <!-- Left NavigationRail (Exact 1:1 Android Tablet/TV Material 3 NavigationRail) -->
+      <nav id="left-rail" class="left-rail" aria-label="Main navigation">
+        <button id="btn-rail-logo" class="rail-header-btn" title="Nanami Anime">
+          <img src="./icon.png" alt="Nanami Anime" class="rail-brand-icon" />
+        </button>
 
-        <div class="rail-group" style="margin-top:8px">
-          <button class="rail-btn active" data-tab="home" title="Home">
-            <svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
+        <div class="rail-items">
+          <button class="rail-item active" data-tab="home" title="Home">
+            <span class="rail-pill">
+              <svg viewBox="0 0 24 24" width="23" height="23"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
+            </span>
             <span class="rail-label">Home</span>
           </button>
-          <button class="rail-btn" data-tab="list" title="My Lists">
-            <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"/></svg>
+
+          <button class="rail-item" data-tab="list" title="My Lists &amp; Downloads">
+            <span class="rail-pill">
+              <svg viewBox="0 0 24 24" width="23" height="23"><path d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2zm0 15-5-2.18L7 18V5h10v13z"/></svg>
+              <span id="rail-dl-badge" class="rail-badge hidden">0</span>
+            </span>
             <span class="rail-label">My Lists</span>
           </button>
-          <button class="rail-btn" data-tab="downloads" title="Downloads">
-            <svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
-            <span class="rail-label">Downloads</span>
-            <span id="rail-dl-badge" class="rail-badge hidden">0</span>
-          </button>
-          <button class="rail-btn" data-tab="search" title="Search &amp; Browse (Ctrl+K)">
-            <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+
+          <button class="rail-item" data-tab="search" title="Search (Ctrl+K)">
+            <span class="rail-pill">
+              <svg viewBox="0 0 24 24" width="23" height="23"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+            </span>
             <span class="rail-label">Search</span>
           </button>
-          <button class="rail-btn" data-tab="social" title="AniList Social">
-            <svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 12H6v-2h12v2zm0-3H6V9h12v2zm0-3H6V6h12v2z"/></svg>
+
+          <button class="rail-item" data-tab="social" title="Social">
+            <span class="rail-pill">
+              <svg viewBox="0 0 24 24" width="23" height="23"><path d="M21 6h-2v9H6v2c0 .55.45 1 1 1h11l4 4V7c0-.55-.45-1-1-1zm-4 6V3c0-.55-.45-1-1-1H3c-.55 0-1 .45-1 1v14l4-4h10c.55 0 1-.45 1-1z"/></svg>
+            </span>
             <span class="rail-label">Social</span>
           </button>
-        </div>
 
-        <div class="rail-spacer"></div>
-
-        <div class="rail-group">
-          <button class="rail-btn" data-tab="settings" title="Account &amp; Settings">
-            <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+          <button class="rail-item" data-tab="settings" title="Account">
+            <span class="rail-pill">
+              <svg viewBox="0 0 24 24" width="23" height="23"><path d="M12 5.9a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 0 1 0-4.2m0 9c2.97 0 6.1 1.46 6.1 2.1v1.1H5.9V17c0-.64 3.13-2.1 6.1-2.1M12 4C9.79 4 8 5.79 8 8s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm0 9c-2.67 0-8 1.34-8 4v3h16v-3c0-2.66-5.33-4-8-4z"/></svg>
+            </span>
             <span class="rail-label">Account</span>
           </button>
         </div>
       </nav>
 
       <div class="main-column">
+        <!-- Top App Bar (Exact Android TopAppBar: Pure #000000, NO border, hidden on Details) -->
         <header id="topbar" class="topbar">
           <div class="topbar-left">
-            <button id="btn-back" class="icon-btn hidden" title="Back (Alt+Left)" aria-label="Back">
-              <svg viewBox="0 0 24 24"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
-            </button>
             <div id="brand-lockup" class="brand-lockup">
-              <img src="./icon.png" alt="" class="topbar-brand-icon" />
-              <span class="brand-text"><span class="brand-accent">nanami</span>anime</span>
+              <span class="brand-accent">nanami</span><span class="brand-plain">anime</span>
             </div>
             <span id="page-title" class="page-title hidden"></span>
           </div>
 
-          <div class="topbar-center">
-            <div class="search-box">
-              <svg class="search-icon" viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
-              <input id="global-search-input" type="search" placeholder="Search anime or AniList users… (Ctrl+K)" autocomplete="off" />
-              <button id="global-search-clear" class="search-clear hidden" title="Clear">✕</button>
-            </div>
-          </div>
-
           <div class="topbar-right">
-            <button id="btn-refresh-view" class="icon-btn" title="Refresh">
-              <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
-            </button>
-            <div class="account-menu-wrap">
+            <div id="account-menu-wrap" class="account-menu-wrap">
               <button id="btn-account-chip" class="account-chip" title="AniList Account">
-                <span class="account-dot" id="account-avatar-slot"></span>
+                <span id="account-avatar-slot" class="account-avatar-slot"></span>
                 <span id="account-chip-label">Sign In</span>
-                <svg class="chev-ic" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>
+                <svg id="account-chev" class="chev-ic hidden" viewBox="0 0 24 24" width="16" height="16"><path d="M7 10l5 5 5-5z"/></svg>
               </button>
               <div id="account-dropdown" class="account-dropdown hidden"></div>
             </div>
@@ -93,8 +81,11 @@
         <section id="watch-overlay" class="watch-overlay hidden">
           <div class="watch-main-col">
             <div id="video-slot" class="video-slot">
-              <div id="video-status-layer" class="video-status-layer">
-                <div class="spinner"></div>
+              <div id="video-status-layer" class="video-status-layer hidden">
+                <div id="video-spinner" class="spinner"></div>
+                <div id="video-error-icon" class="video-error-icon hidden">
+                  <svg viewBox="0 0 24 24" width="36" height="36"><path d="M11 15h2v2h-2zm0-8h2v6h-2zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z"/></svg>
+                </div>
                 <div id="video-status-text" class="video-status-text">Finding fastest anime source…</div>
                 <div id="video-status-sub" class="video-status-sub"></div>
                 <div id="video-prebuffer-wrap" class="prebuffer-bar hidden"><div id="video-prebuffer-fill"></div></div>
@@ -106,13 +97,15 @@
             </div>
 
             <div id="watch-advisory-strip" class="watch-advisory-strip hidden"></div>
-            <div id="fullscreen-thin-progress" class="fullscreen-thin-progress hidden"><div id="fullscreen-thin-fill"></div></div>
+            <div id="fullscreen-thin-progress" class="fullscreen-thin-progress hidden">
+              <div id="fullscreen-thin-buf" class="fullscreen-thin-buf"></div>
+              <div id="fullscreen-thin-fill" class="fullscreen-thin-fill"></div>
+            </div>
 
             <div id="player-deck" class="player-deck">
               <div id="player-context-banner" class="player-context-banner hidden"></div>
 
               <div class="seekbar-row">
-                <span id="time-current" class="time-label">0:00</span>
                 <div id="seekbar-track" class="seekbar-track">
                   <div id="seekbar-buffered" class="seekbar-buffered"></div>
                   <div id="seekbar-segments" class="seekbar-segments"></div>
@@ -120,33 +113,34 @@
                   <div id="seekbar-thumb" class="seekbar-thumb"></div>
                   <div id="seekbar-preview" class="seekbar-preview hidden">0:00</div>
                 </div>
-                <span id="time-duration" class="time-label clickable-time" title="Click to toggle remaining time">0:00</span>
               </div>
 
               <div class="transport-row">
                 <div class="transport-left">
                   <button id="btn-player-minimize" class="deck-btn" title="Minimize to Miniplayer (Esc)">
-                    <svg viewBox="0 0 24 24"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>
+                    <svg viewBox="0 0 24 24" width="22" height="22"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6z"/></svg>
                   </button>
-                  <button id="btn-player-prev" class="deck-btn" title="Previous Episode (Shift+P)">
-                    <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+                  <button id="btn-player-prev" class="deck-circle hidden" title="Previous Episode (Shift+P)">
+                    <svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
                   </button>
-                  <button id="btn-player-rw" class="deck-btn" title="Back 10s (Left / J)">
-                    <svg viewBox="0 0 24 24"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>
+                  <button id="btn-player-rw" class="deck-circle" title="Back 10s (Left / J)">
+                    <svg viewBox="0 0 24 24" width="20" height="20"><path d="M11.99 5V1l-5 5 5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6h-2c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8zm-1.1 11h-.85v-3.26l-1.01.31v-.69l1.77-.63h.09V16zm4.28-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82v.74zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.12-.14-.2-.17-.16-.05-.26-.05-.18.02-.26.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.12.14.2.17.16.05.26.05.18-.02.26-.05.14-.09.19-.17.09-.19.12-.32.04-.29.04-.48v-.97z"/></svg>
                   </button>
-                  <button id="btn-player-play" class="deck-btn primary" title="Play / Pause (Space / K)">
-                    <svg id="ic-play-pause" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+                  <button id="btn-player-play" class="deck-circle primary" title="Play / Pause (Space / K)">
+                    <svg id="ic-play-pause" viewBox="0 0 24 24" width="26" height="26"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
                   </button>
-                  <button id="btn-player-ff" class="deck-btn" title="Forward 10s (Right / L)">
-                    <svg viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/></svg>
+                  <button id="btn-player-ff" class="deck-circle" title="Forward 10s (Right / L)">
+                    <svg viewBox="0 0 24 24" width="20" height="20"><path d="M18 13c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6v4l5-5-5-5v4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8h-2zm-7.11 3h-.85v-3.26l-1.01.31v-.69l1.77-.63h.09V16zm4.28-1.76c0 .32-.03.6-.1.82s-.17.42-.29.57-.28.26-.45.33-.37.1-.59.1-.41-.03-.59-.1-.33-.18-.46-.33-.23-.34-.3-.57-.11-.5-.11-.82v-.74c0-.32.03-.6.1-.82s.17-.42.29-.57.28-.26.45-.33.37-.1.59-.1.41.03.59.1.33.18.46.33.23.34.3.57.11.5.11.82v.74zm-.85-.86c0-.19-.01-.35-.04-.48s-.07-.23-.12-.31-.12-.14-.2-.17-.16-.05-.26-.05-.18.02-.26.05-.14.09-.19.17-.09.18-.12.31-.04.29-.04.48v.97c0 .19.01.35.04.48s.07.24.12.32.12.14.2.17.16.05.26.05.18-.02.26-.05.14-.09.19-.17.09-.19.12-.32.04-.29.04-.48v-.97z"/></svg>
                   </button>
-                  <button id="btn-player-next" class="deck-btn" title="Next Episode (Shift+N)">
-                    <svg viewBox="0 0 24 24"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+                  <button id="btn-player-next" class="deck-circle hidden" title="Next Episode (Shift+N)">
+                    <svg viewBox="0 0 24 24" width="20" height="20"><path d="m6 18 8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
                   </button>
+
+                  <span id="time-combined" class="time-combined clickable-time" title="Click to toggle remaining time">0:00 / 0:00</span>
 
                   <div class="volume-group">
                     <button id="btn-player-mute" class="deck-btn" title="Mute (M)">
-                      <svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+                      <svg id="ic-volume" viewBox="0 0 24 24" width="20" height="20"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
                     </button>
                     <input id="volume-slider" class="volume-slider" type="range" min="0" max="150" value="100" title="Volume (Up/Down)" />
                   </div>
@@ -158,18 +152,17 @@
                   <button id="btn-player-audio" class="deck-pill" title="Audio Tracks">Audio</button>
                   <button id="btn-player-subs" class="deck-pill" title="Subtitles &amp; Style (C)">Subs</button>
                   <button id="btn-player-speed" class="deck-pill" title="Playback Speed ([ / ])">1×</button>
-                  <button id="btn-player-fit" class="deck-pill" title="Video Fit">Fit</button>
-                  <button id="btn-player-opts" class="deck-btn" title="Playback Options">
-                    <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+                  <button id="btn-player-opts" class="deck-btn" title="Playback Settings">
+                    <svg viewBox="0 0 24 24" width="20" height="20"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
                   </button>
                   <button id="btn-player-drawer" class="deck-btn" title="Toggle Episodes Drawer">
-                    <svg viewBox="0 0 24 24"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>
+                    <svg viewBox="0 0 24 24" width="20" height="20"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>
                   </button>
                   <button id="btn-player-fullscreen" class="deck-btn" title="Fullscreen (F)">
-                    <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+                    <svg id="ic-fullscreen" viewBox="0 0 24 24" width="20" height="20"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
                   </button>
                   <button id="btn-player-close" class="deck-btn" title="Close Player">
-                    <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+                    <svg viewBox="0 0 24 24" width="20" height="20"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
                   </button>
                 </div>
               </div>
@@ -188,26 +181,28 @@
           </aside>
         </section>
 
-        <!-- Floating Bottom-Right Miniplayer (Clears Left Rail cleanly!) -->
+        <!-- Floating Bottom-Right Miniplayer (Exact Android 68dp card + flush bottom bar!) -->
         <div id="miniplayer" class="miniplayer hidden">
           <div id="mini-video-slot" class="mini-video-slot"></div>
           <div id="mini-expand-area" class="mini-info" title="Click to expand player">
             <div id="mini-title" class="mini-title"></div>
             <div id="mini-subtitle" class="mini-subtitle"></div>
-            <div class="mini-progress-track"><div id="mini-progress-bar" class="mini-progress-bar"></div></div>
           </div>
           <div class="mini-actions">
-            <button id="mini-play-btn" class="icon-btn" title="Play / Pause">
-              <svg id="mini-play-icon" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+            <button id="mini-play-btn" class="mini-icon-btn play" title="Play / Pause">
+              <span id="mini-buf-spinner" class="mini-buf-spinner hidden"></span>
+              <svg id="mini-play-icon" viewBox="0 0 24 24" width="23" height="23"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
             </button>
-            <button id="mini-close-btn" class="icon-btn" title="Close">
-              <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+            <button id="mini-close-btn" class="mini-icon-btn close" title="Close">
+              <svg viewBox="0 0 24 24" width="20" height="20"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
             </button>
           </div>
+          <div class="mini-progress-track"><div id="mini-progress-bar" class="mini-progress-bar"></div></div>
         </div>
       </div>
     </div>
 
+    <div id="player-sheet-root" class="player-sheet-root hidden"></div>
     <div id="modal-root" class="modal-root hidden"></div>
     <div id="lightbox-root" class="lightbox-root hidden"></div>
     <div id="toast-root" class="toast-root"></div>

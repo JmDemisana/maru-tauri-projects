@@ -278,6 +278,24 @@ export async function fetchBrowsePage(spec, page = 1, allowAdult = false, token 
   };
 }
 
+export async function fetchRecommendationsForSeeds(seedIds = [], allowAdult = false, token = null) {
+  const cleanIds = [...new Set(seedIds.map((x) => Number(x)).filter((x) => x > 0))].slice(0, 10);
+  if (!cleanIds.length) return [];
+  const q = `query($ids: [Int]) { Page(page: 1, perPage: 36) { recommendations(mediaId_in: $ids, sort: RATING_DESC) { mediaRecommendation { ${CARD_FIELDS} } } } }`;
+  const data = await aniListQuery(q, { ids: cleanIds }, token);
+  const seedSet = new Set(cleanIds);
+  const seen = new Set();
+  const out = [];
+  for (const row of data.Page?.recommendations || []) {
+    const a = normalizeAnime(row?.mediaRecommendation);
+    if (!a || seedSet.has(a.id) || seen.has(a.id)) continue;
+    if (!allowAdult && a.isAdult) continue;
+    seen.add(a.id);
+    out.push(a);
+  }
+  return out;
+}
+
 export async function fetchSimulcastCalendar(token = null) {
   const now = Math.floor(Date.now() / 1000);
   const q = `query($now: Int) {
