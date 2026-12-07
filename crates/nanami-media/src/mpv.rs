@@ -2,9 +2,9 @@ use libloading::{Library, Symbol};
 use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 const MPV_FORMAT_INT64: c_int = 4;
@@ -87,6 +87,7 @@ struct MpvRuntime {
     syms: Arc<MpvSymbols>,
     handle: *mut c_void,
     child_hwnd: isize,
+    owner_hwnd: isize,
     has_media: bool,
 }
 
@@ -163,6 +164,8 @@ impl Drop for MpvRuntime {
 
 static MPV_EVENT_APP: OnceLock<AppHandle> = OnceLock::new();
 static MPV_CHILD_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+static MPV_OWNER_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+static MPV_LAST_MOUSEMOVE_MS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn mpv_child_wndproc(
@@ -171,14 +174,15 @@ unsafe extern "system" fn mpv_child_wndproc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::Foundation::{HWND, LRESULT};
     use windows::Win32::Graphics::Gdi::{FillRect, GetStockObject, BLACK_BRUSH, HBRUSH};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetClientRect, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-        WM_MOUSEWHEEL,
+        DefWindowProcW, GetClientRect, SetForegroundWindow, MA_NOACTIVATE, WM_ERASEBKGND,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     };
 
     match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_ERASEBKGND => {
             let mut rc = std::mem::zeroed();
             if GetClientRect(hwnd, &mut rc).is_ok() {
@@ -192,6 +196,10 @@ unsafe extern "system" fn mpv_child_wndproc(
             LRESULT(1)
         }
         WM_LBUTTONUP => {
+            let owner = MPV_OWNER_HWND_GLOBAL.load(Ordering::SeqCst);
+            if owner != 0 {
+                let _ = SetForegroundWindow(HWND(owner as *mut c_void));
+            }
             if let Some(app) = MPV_EVENT_APP.get() {
                 let _ = app.emit("mpv:video-click", ());
             }
@@ -211,19 +219,33 @@ unsafe extern "system" fn mpv_child_wndproc(
             }
             LRESULT(0)
         }
+        WM_MOUSEMOVE => {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let prev = MPV_LAST_MOUSEMOVE_MS.load(Ordering::Relaxed);
+            if now_ms.saturating_sub(prev) >= 200 {
+                MPV_LAST_MOUSEMOVE_MS.store(now_ms, Ordering::Relaxed);
+                if let Some(app) = MPV_EVENT_APP.get() {
+                    let _ = app.emit("mpv:video-mousemove", ());
+                }
+            }
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
 
 #[cfg(target_os = "windows")]
-fn create_child_host_hwnd(parent_raw: isize) -> Result<isize, String> {
+fn create_child_host_hwnd(owner_raw: isize) -> Result<isize, String> {
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{HINSTANCE, HWND};
-    use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
+    use windows::Win32::Foundation::{HINSTANCE, HWND, POINT};
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, GetStockObject, BLACK_BRUSH, HBRUSH};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, RegisterClassW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, WINDOW_EX_STYLE,
-        WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+        CreateWindowExW, RegisterClassW, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, WNDCLASSW,
+        WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     unsafe {
@@ -240,16 +262,22 @@ fn create_child_host_hwnd(parent_raw: isize) -> Result<isize, String> {
         };
         let _ = RegisterClassW(&wc);
 
+        let owner = HWND(owner_raw as *mut c_void);
+        let mut init_pt = POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(owner, &mut init_pt);
+
+        // Owned top-level WS_POPUP (NOT WS_CHILD) so DWM composites libmpv's GPU swapchain
+        // ABOVE WebView2's DirectComposition visual tree while staying strictly owned by main_hwnd.
         let hwnd = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             PCWSTR::from_raw(class_name.as_ptr()),
             PCWSTR::null(),
-            WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-            0,
-            0,
-            1,
-            1,
-            Some(HWND(parent_raw as *mut c_void)),
+            WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+            init_pt.x,
+            init_pt.y,
+            640,
+            360,
+            Some(owner),
             None,
             Some(hinstance),
             None,
@@ -258,6 +286,7 @@ fn create_child_host_hwnd(parent_raw: isize) -> Result<isize, String> {
 
         let raw = hwnd.0 as isize;
         MPV_CHILD_HWND_GLOBAL.store(raw, Ordering::SeqCst);
+        MPV_OWNER_HWND_GLOBAL.store(owner_raw, Ordering::SeqCst);
         Ok(raw)
     }
 }
@@ -325,6 +354,7 @@ pub struct NativeMpvPlayer {
     runtime: Arc<Mutex<Option<MpvRuntime>>>,
     polling: Arc<AtomicBool>,
     init_error: Arc<Mutex<Option<String>>>,
+    last_rect: Arc<Mutex<Option<MpvRect>>>,
 }
 
 impl Default for NativeMpvPlayer {
@@ -339,6 +369,7 @@ impl NativeMpvPlayer {
             runtime: Arc::new(Mutex::new(None)),
             polling: Arc::new(AtomicBool::new(false)),
             init_error: Arc::new(Mutex::new(None)),
+            last_rect: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -388,6 +419,7 @@ impl NativeMpvPlayer {
             syms: syms.clone(),
             handle,
             child_hwnd,
+            owner_hwnd: parent_raw,
             has_media: false,
         };
 
@@ -403,7 +435,7 @@ impl NativeMpvPlayer {
             }
         }
         rt.set_opt_str("vo", "gpu");
-        rt.set_opt_str("gpu-api", "d3d11");
+        rt.set_opt_str("gpu-api", "auto");
         rt.set_opt_str("hwdec", "auto-safe");
         rt.set_opt_str("keep-open", "yes");
         rt.set_opt_str("idle", "yes");
@@ -467,41 +499,71 @@ impl NativeMpvPlayer {
         });
     }
 
-    pub fn set_rect(&self, app: &AppHandle, rect: MpvRect) -> Result<(), String> {
-        let hwnd_raw = {
-            let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
-            guard.as_ref().map(|r| r.child_hwnd).unwrap_or(0)
-        };
-        if hwnd_raw == 0 {
-            return Ok(());
+    fn apply_popup_rect(&self, app: &AppHandle, hwnd_raw: isize, owner_raw: isize, rect: MpvRect) {
+        if hwnd_raw == 0 || owner_raw == 0 {
+            return;
         }
         #[cfg(target_os = "windows")]
         {
             let _ = app.run_on_main_thread(move || unsafe {
-                use windows::Win32::Foundation::HWND;
+                use windows::Win32::Foundation::{HWND, POINT};
+                use windows::Win32::Graphics::Gdi::ClientToScreen;
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    MoveWindow, SetWindowPos, ShowWindow, HWND_TOP, SWP_NOACTIVATE, SW_HIDE,
-                    SW_SHOW,
+                    IsIconic, IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
+                    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
                 };
-                let hwnd = HWND(hwnd_raw as *mut c_void);
-                if rect.visible && rect.width > 0 && rect.height > 0 {
-                    let _ = MoveWindow(hwnd, rect.x, rect.y, rect.width, rect.height, true);
+                let owner = HWND(owner_raw as *mut c_void);
+                let popup = HWND(hwnd_raw as *mut c_void);
+                let owner_ok = IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool();
+                if owner_ok && rect.visible && rect.width > 0 && rect.height > 0 {
+                    let mut pt = POINT {
+                        x: rect.x,
+                        y: rect.y,
+                    };
+                    let _ = ClientToScreen(owner, &mut pt);
                     let _ = SetWindowPos(
-                        hwnd,
-                        Some(HWND_TOP),
-                        rect.x,
-                        rect.y,
+                        popup,
+                        None,
+                        pt.x,
+                        pt.y,
                         rect.width,
                         rect.height,
-                        SWP_NOACTIVATE,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
                     );
-                    let _ = ShowWindow(hwnd, SW_SHOW);
                 } else {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    let _ = ShowWindow(popup, SW_HIDE);
                 }
             });
         }
+    }
+
+    pub fn set_rect(&self, app: &AppHandle, rect: MpvRect) -> Result<(), String> {
+        if let Ok(mut lr) = self.last_rect.lock() {
+            *lr = Some(rect.clone());
+        }
+        let (hwnd_raw, owner_raw) = {
+            let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+            guard
+                .as_ref()
+                .map(|r| (r.child_hwnd, r.owner_hwnd))
+                .unwrap_or((0, 0))
+        };
+        self.apply_popup_rect(app, hwnd_raw, owner_raw, rect);
         Ok(())
+    }
+
+    pub fn sync_to_owner(&self, app: &AppHandle) {
+        let Some(rect) = self.last_rect.lock().ok().and_then(|lr| lr.clone()) else {
+            return;
+        };
+        let (hwnd_raw, owner_raw) = match self.runtime.lock() {
+            Ok(guard) => guard
+                .as_ref()
+                .map(|r| (r.child_hwnd, r.owner_hwnd))
+                .unwrap_or((0, 0)),
+            Err(_) => return,
+        };
+        self.apply_popup_rect(app, hwnd_raw, owner_raw, rect);
     }
 
     pub fn load_media(

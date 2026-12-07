@@ -329,18 +329,29 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
-                if window.label() != "main" {
-                    return;
+            if window.label() != "main" {
+                return;
+            }
+            let app = window.app_handle().clone();
+            match event {
+                tauri::WindowEvent::Moved(_)
+                | tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::ScaleFactorChanged { .. }
+                | tauri::WindowEvent::Focused(_) => {
+                    if let Some(rt) = app.try_state::<AppRuntime>() {
+                        rt.mpv.sync_to_owner(&app);
+                    }
                 }
-                let app = window.app_handle().clone();
-                if let Some(rt) = app.try_state::<AppRuntime>() {
-                    let _ = rt.mpv.stop(&app);
-                    let torrent = rt.torrent.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let _ = torrent.stop_stream().await;
-                    });
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    if let Some(rt) = app.try_state::<AppRuntime>() {
+                        let _ = rt.mpv.stop(&app);
+                        let torrent = rt.torrent.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = torrent.stop_stream().await;
+                        });
+                    }
                 }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![

@@ -3550,6 +3550,9 @@ async function init() {
     $("volume-slider").value = String(Math.round(next));
     invoke("mpv_set_volume", { volume: next }).catch(() => {});
   });
+  await listen("mpv:video-mousemove", () => {
+    if (state.player.fullscreen) pulseFullscreenDeck();
+  });
 
   const ro = new ResizeObserver(() => syncMpvRect());
   ro.observe($("video-slot"));
