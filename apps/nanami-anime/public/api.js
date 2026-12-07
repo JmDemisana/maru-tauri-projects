@@ -400,7 +400,7 @@ export async function fetchAnimeDetails(id, token = null) {
       recommendations(page: 1, perPage: 16, sort: RATING_DESC) {
         nodes { mediaRecommendation { ${CARD_FIELDS} } }
       }
-      characters(page: 1, perPage: 20, sort: [ROLE, RELEVANCE]) {
+      cast: characters(page: 1, perPage: 20, sort: [ROLE, RELEVANCE]) {
         edges {
           role
           node { id name { full } image { large medium } }
@@ -422,7 +422,7 @@ export async function fetchAnimeDetails(id, token = null) {
     anime.recommendations = (m.recommendations?.nodes || [])
       .map((n) => normalizeAnime(n.mediaRecommendation))
       .filter(Boolean);
-    anime.characters = (m.characters?.edges || []).map((e) => ({
+    anime.characters = (m.cast?.edges || []).map((e) => ({
       id: e.node?.id,
       role: e.role,
       name: e.node?.name?.full || "Character",
@@ -432,31 +432,30 @@ export async function fetchAnimeDetails(id, token = null) {
     }));
     anime.hasEnglishDub = anime.hasEnglishDub || anime.characters.some((c) => !!c.vaEn);
     anime.friendsWatching = [];
-    if (token) {
-      try {
-        const fq = `query($mediaId: Int!) {
-          Page(page: 1, perPage: 15) {
-            activities(mediaId: $mediaId, isFollowing: true, type_in: [ANIME_LIST], sort: ID_DESC) {
-              ... on ListActivity {
-                status progress
-                user { id name avatar { medium } }
-              }
+    try {
+      const followingClause = token ? ", isFollowing: true" : "";
+      const fq = `query($mediaId: Int!) {
+        Page(page: 1, perPage: 15) {
+          activities(mediaId: $mediaId${followingClause}, type_in: [ANIME_LIST], sort: ID_DESC) {
+            ... on ListActivity {
+              status progress
+              user { id name avatar { medium } }
             }
           }
-        }`;
-        const fData = await aniListQuery(fq, { mediaId: Number(id) }, token);
-        const seen = new Set();
-        for (const act of fData.Page?.activities || []) {
-          if (!act?.user?.id || seen.has(act.user.id)) continue;
-          seen.add(act.user.id);
-          anime.friendsWatching.push({
-            status: act.status || "watched",
-            progress: act.progress || "",
-            user: act.user,
-          });
         }
-      } catch {}
-    }
+      }`;
+      const fData = await aniListQuery(fq, { mediaId: Number(id) }, token);
+      const seen = new Set();
+      for (const act of fData.Page?.activities || []) {
+        if (!act?.user?.id || seen.has(act.user.id)) continue;
+        seen.add(act.user.id);
+        anime.friendsWatching.push({
+          status: act.status || "watched",
+          progress: act.progress || "",
+          user: act.user,
+        });
+      }
+    } catch {}
     detailCache.set(key, anime);
   }
   return anime;

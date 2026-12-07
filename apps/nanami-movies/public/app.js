@@ -1030,8 +1030,10 @@ async function renderDetail(container, entry) {
   const isSeriesWithEps = title.kind === "SERIES" && seasons.length > 0;
 
   container.classList.add("detail-locked");
+  const ambientArt = title.backdrop || title.poster || "";
   container.innerHTML = `
-  <div class="detail-screen">
+  <div class="detail-screen view-fade">
+    ${ambientArt ? `<div class="detail-ambient" style="background-image:url('${esc(ambientArt)}')"></div>` : ""}
     <div class="detail-hero">
       <button id="det-back-btn" class="floating-back-btn" title="Back">${svgIcon("arrowBack", 20)}</button>
       <img class="detail-hero-bg" src="${esc(title.backdrop || title.poster || "")}" alt="" />
@@ -1115,9 +1117,15 @@ async function renderDetail(container, entry) {
   container.querySelector("#det-back-btn").addEventListener("click", navigateBack);
   const detPlayBtn = container.querySelector("#det-play-btn");
   detPlayBtn.addEventListener("click", () => startPlayback(title, heroPlayTarget));
-  const toggleOverview = () => { entry.expandedOverview = !entry.expandedOverview; renderDetail(container, entry); };
-  container.querySelector("#det-more-btn")?.addEventListener("click", toggleOverview);
-  container.querySelector("#det-overview")?.addEventListener("click", () => { if ((title.overview || "").length > 160) toggleOverview(); });
+  const detOvEl = container.querySelector("#det-overview");
+  const detMoreBtn = container.querySelector("#det-more-btn");
+  const toggleOverview = () => {
+    entry.expandedOverview = !entry.expandedOverview;
+    detOvEl?.classList.toggle("clamped", !entry.expandedOverview);
+    if (detMoreBtn) detMoreBtn.textContent = entry.expandedOverview ? "Show less" : "More";
+  };
+  detMoreBtn?.addEventListener("click", toggleOverview);
+  detOvEl?.addEventListener("click", () => { if ((title.overview || "").length > 160) toggleOverview(); });
 
   // Inline My List dropdown matching Android DropdownMenu!
   const listMenu = container.querySelector("#det-status-menu");
@@ -1233,6 +1241,9 @@ async function renderDetail(container, entry) {
 
   const renderTabBody = async () => {
     body.innerHTML = "";
+    body.classList.remove("fade-swap");
+    void body.offsetWidth;
+    body.classList.add("fade-swap");
     if (entry.activeTab === "related") {
       body.innerHTML = `<div class="shimmer-row">${Array.from({ length: 6 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>`;
       const g = title.genres?.[0] || null;
@@ -2560,7 +2571,6 @@ async function startPlayback(title, episode = null) {
   p.loadingSub = "";
   p.prebufferPct = 0;
   p.mpv = { ...p.mpv, ready: false, position: 0, duration: 0, buffered: 0, eof: false, paused: false, speed: state.settings.defaultSpeed || 1.0 };
-  $("btn-player-speed").textContent = `${p.mpv.speed}×`;
 
   updateWatchOverlayUI();
   renderWatchDrawer();
@@ -2583,7 +2593,6 @@ async function startPlayback(title, episode = null) {
         p.coverage = getCachedCoverageForAnchor(title.imdbId, episode.season, episode.episode);
       }
     }
-    $("btn-player-sources").textContent = "Downloaded";
     p.loadingText = "Opening saved offline file…";
     updateWatchOverlayUI();
     renderWatchDrawer();
@@ -2653,9 +2662,6 @@ async function openSourceAtIndex(idx, userPicked = false) {
   }
   p.coverage = cov;
   renderWatchDrawer();
-
-  const qual = streamQuality(src) || "";
-  $("btn-player-sources").textContent = qual ? `Source ${idx + 1} · ${qual}` : `Source ${idx + 1}`;
 
   try {
     if (src.url && src.url.startsWith("https://")) {
@@ -3311,7 +3317,6 @@ function openPlayerSheet(focusSection = null) {
   root.querySelectorAll("[data-ps-spd]").forEach((b) => b.addEventListener("click", () => {
     const val = parseFloat(b.dataset.psSpd);
     s.defaultSpeed = val; saveStore("settings", s);
-    $("btn-player-speed").textContent = `${val}×`;
     invoke("mpv_set_speed", { speed: val }).catch(() => {});
     openPlayerSheet("speed");
   }));
@@ -3378,7 +3383,9 @@ function renderCurrentView(opts = {}) {
   updateRailUI();
   updateTopbar();
   const container = $("view-container");
-  container.classList.remove("detail-locked");
+  container.classList.remove("detail-locked", "view-fade");
+  void container.offsetWidth;
+  container.classList.add("view-fade");
   if (state.detailStack.length > 0) {
     renderDetail(container, state.detailStack[state.detailStack.length - 1]);
     return;
@@ -3466,9 +3473,6 @@ async function init() {
   $("btn-player-prev").addEventListener("click", () => jumpAdjacent(-1));
   $("btn-player-mute").addEventListener("click", () => invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}));
   $("volume-slider").addEventListener("input", (e) => invoke("mpv_set_volume", { volume: Number(e.target.value) }).catch(() => {}));
-  $("btn-player-sources").addEventListener("click", () => openPlayerSheet("sources"));
-  $("btn-player-audio").addEventListener("click", () => openPlayerSheet("audio"));
-  $("btn-player-subs").addEventListener("click", () => openPlayerSheet("subs"));
   $("btn-player-opts").addEventListener("click", () => openPlayerSheet("speed"));
   const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
   const stepSpeed = (delta) => {
@@ -3477,10 +3481,9 @@ async function init() {
     const next = speeds[(idx + delta + speeds.length) % speeds.length];
     state.settings.defaultSpeed = next;
     saveStore("settings", state.settings);
-    $("btn-player-speed").textContent = `${next}×`;
     invoke("mpv_set_speed", { speed: next }).catch(() => {});
+    toast(`Speed ${next}×`);
   };
-  $("btn-player-speed").addEventListener("click", () => openPlayerSheet("speed"));
   $("btn-player-drawer").addEventListener("click", () => {
     state.player.drawerOpen = !state.player.drawerOpen;
     updateWatchOverlayUI();

@@ -945,8 +945,10 @@ async function renderDetail(container, entry) {
   const shownCharacters = entry.showAllCast ? allCharacters : allCharacters.slice(0, 6);
 
   container.classList.add("detail-locked");
+  const ambientArt = anime.banner || anime.poster || "";
   container.innerHTML = `
-    <div class="detail-screen">
+    <div class="detail-screen view-fade">
+      ${ambientArt ? `<div class="detail-ambient" style="background-image:url('${esc(ambientArt)}')"></div>` : ""}
       <div class="detail-hero">
         <button id="det-back-btn" class="floating-back-btn" title="Back (Alt+Left)">${svgIcon("arrowBack", 20)}</button>
         <img class="detail-hero-bg" src="${esc(anime.banner || anime.poster || "")}" alt="" />
@@ -1039,9 +1041,27 @@ async function renderDetail(container, entry) {
   container.querySelector("#det-back-btn").addEventListener("click", navigateBack);
   container.querySelector("#det-play-btn").addEventListener("click", () => { if (!isUnreleased) startAnimePlayback(anime, nextEpNum, mapping); });
   container.querySelector("#det-list-btn").addEventListener("click", () => openFullListEditorModal(anime, () => renderDetail(container, entry)));
-  container.querySelector("#det-sub-btn")?.addEventListener("click", () => { state.settings.preferDub = false; saveStore("settings", state.settings); renderDetail(container, entry); });
-  container.querySelector("#det-dub-btn")?.addEventListener("click", () => { state.settings.preferDub = true; saveStore("settings", state.settings); renderDetail(container, entry); });
-  container.querySelector("#ov-syn-toggle")?.addEventListener("click", () => { entry.expandedOverview = !entry.expandedOverview; renderDetail(container, entry); });
+  const detSubBtn = container.querySelector("#det-sub-btn");
+  const detDubBtn = container.querySelector("#det-dub-btn");
+  detSubBtn?.addEventListener("click", () => {
+    state.settings.preferDub = false; saveStore("settings", state.settings);
+    detSubBtn.classList.add("active"); detDubBtn?.classList.remove("active");
+  });
+  detDubBtn?.addEventListener("click", () => {
+    state.settings.preferDub = true; saveStore("settings", state.settings);
+    detDubBtn.classList.add("active"); detSubBtn?.classList.remove("active");
+  });
+  const synText = container.querySelector("#ov-syn-text");
+  const synToggle = container.querySelector("#ov-syn-toggle");
+  synToggle?.addEventListener("click", () => {
+    entry.expandedOverview = !entry.expandedOverview;
+    if (synText) {
+      synText.style.display = entry.expandedOverview ? "block" : "-webkit-box";
+      synText.style.webkitLineClamp = entry.expandedOverview ? "unset" : "5";
+      synText.style.overflow = entry.expandedOverview ? "visible" : "hidden";
+    }
+    synToggle.textContent = entry.expandedOverview ? "Show less" : "Read more";
+  });
   container.querySelectorAll("[data-rel-idx]").forEach((b) => b.addEventListener("click", () => {
     const r = relatedSeasons[parseInt(b.dataset.relIdx, 10)];
     if (r?.anime) openAnimeDetail(r.anime);
@@ -1050,17 +1070,18 @@ async function renderDetail(container, entry) {
   // Render Friends Watching inside Left Column
   if (anime.friendsWatching?.length) {
     const fwHost = container.querySelector("#det-friends-host");
-    fwHost.innerHTML = `<h3 class="detail-section-title">Friends Watching</h3><div id="fw-list"></div>`;
+    fwHost.innerHTML = `<h3 class="detail-section-title">${activeToken() ? "Friends Watching" : "Recent Activity"}</h3><div id="fw-list"></div>`;
     const fl = fwHost.querySelector("#fw-list");
     for (const f of anime.friendsWatching) {
       const row = document.createElement("div");
       row.className = "friend-flat-row";
+      const stLabel = [f.status ? f.status[0].toUpperCase() + f.status.slice(1) : "Watched", f.progress ? String(f.progress) : ""].filter(Boolean).join(" ");
       row.innerHTML = `
         <div style="display:flex;align-items:center;gap:10px">
-          <img src="${esc(f.user?.avatar?.medium || "")}" style="width:34px;height:34px;border-radius:50%;object-fit:cover;background:var(--card)" />
+          <img src="${esc(f.user?.avatar?.medium || "")}" style="width:36px;height:36px;border-radius:50%;object-fit:cover;background:var(--card)" />
           <div>
             <div style="font-size:13.5px;font-weight:700;color:#fff">${esc(f.user?.name || "User")}</div>
-            <div style="font-size:11.5px;font-weight:600;color:var(--accent)">${esc(f.status)} • Ep ${f.progress || 0}${f.score ? ` • ★ ${f.score}` : ""}</div>
+            <div style="font-size:12px;font-weight:600;color:var(--accent)">${esc(stLabel)}</div>
           </div>
         </div>
         <span style="color:var(--muted)">${svgIcon("chevronRight", 18)}</span>
@@ -1211,6 +1232,9 @@ async function renderDetail(container, entry) {
 
   const drawRightBody = () => {
     rightBody.innerHTML = "";
+    rightBody.classList.remove("fade-swap");
+    void rightBody.offsetWidth;
+    rightBody.classList.add("fade-swap");
     if (entry.activeTab === "related") {
       if (!moreLike.length) {
         rightBody.innerHTML = `<div class="empty-state"><div>No related anime available yet.</div></div>`;
@@ -2915,8 +2939,6 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   p.loadingText = `Finding fastest ${state.settings.preferDub ? "Dub" : "Sub"} source…`;
   p.loadingSub = "";
   p.mpv = { ...p.mpv, ready: false, position: 0, duration: 0, buffered: 0, eof: false, paused: false, buffering: true, speed: state.settings.defaultSpeed || 1.0 };
-  $("btn-player-speed").textContent = `${p.mpv.speed}×`;
-  $("btn-player-subdub").textContent = state.settings.preferDub ? "DUB" : "SUB";
 
   updateWatchOverlayUI();
   renderWatchDrawer();
@@ -2928,7 +2950,6 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
 
   if (offline && offline.filePath) {
     p.offlinePath = offline.filePath;
-    $("btn-player-sources").textContent = "Downloaded";
     p.loadingText = "Opening saved offline episode…";
     updateWatchOverlayUI();
     await loadIntoMpv(offline.filePath);
@@ -2986,10 +3007,6 @@ async function openSourceAtIndex(idx, userPicked = false) {
     };
     saveStore("sourceMemory", state.sourceMemory);
   }
-
-  const q = streamQuality(src) || "";
-  $("btn-player-sources").textContent = q ? `Source ${idx + 1} · ${q}` : `Source ${idx + 1}`;
-  $("btn-player-subdub").textContent = state.settings.preferDub ? "DUB" : "SUB";
 
   try {
     if (src.url && src.url.startsWith("https://")) {
@@ -3419,6 +3436,15 @@ function openPlayerSheet(focusSection = null) {
         <button id="ps-close" class="icon-muted-btn" title="Close">${svgIcon("close", 20)}</button>
       </div>
       <div class="player-sheet-body" id="ps-body">
+        ${p.anime?.hasEnglishDub ? `
+          <div class="sheet-section" id="ps-sec-lang">
+            <div class="sheet-sec-label">Language</div>
+            <div class="choice-grid">
+              <button class="choice-tile ${!s.preferDub ? "active" : ""}" data-ps-dub="0">Japanese (Sub)</button>
+              <button class="choice-tile ${s.preferDub ? "active" : ""}" data-ps-dub="1">English Dub</button>
+            </div>
+          </div>
+        ` : ""}
         <div class="sheet-section" id="ps-sec-speed">
           <div class="sheet-sec-label">Playback Speed</div>
           <div class="choice-grid">${[0.75, 1.0, 1.25, 1.5, 2.0].map((sp) => `<button class="choice-tile ${Math.abs((p.mpv.speed || s.defaultSpeed || 1) - sp) < 0.05 ? "active" : ""}" data-ps-sp="${sp}">${sp}×</button>`).join("")}</div>
@@ -3507,11 +3533,18 @@ function openPlayerSheet(focusSection = null) {
   root.onclick = (e) => { if (e.target === root) closePlayerSheet(); };
   root.querySelector("#ps-close").addEventListener("click", closePlayerSheet);
 
+  root.querySelectorAll("[data-ps-dub]").forEach((b) => b.addEventListener("click", () => {
+    const wantDub = b.dataset.psDub === "1";
+    if (s.preferDub === wantDub) return;
+    s.preferDub = wantDub;
+    saveStore("settings", s);
+    closePlayerSheet();
+    if (p.anime && p.episode) startAnimePlayback(p.anime, p.episode.number, p.mapping);
+  }));
   root.querySelectorAll("[data-ps-sp]").forEach((b) => b.addEventListener("click", () => {
     const sp = parseFloat(b.dataset.psSp);
     s.defaultSpeed = sp; saveStore("settings", s);
     p.mpv.speed = sp;
-    $("btn-player-speed").textContent = `${sp}×`;
     invoke("mpv_set_speed", { speed: sp }).catch(() => {});
     openPlayerSheet();
   }));
@@ -3569,7 +3602,9 @@ function renderCurrentView(opts = {}) {
   updateRailUI();
   updateTopbar();
   const container = $("view-container");
-  container.classList.remove("detail-locked");
+  container.classList.remove("detail-locked", "view-fade");
+  void container.offsetWidth;
+  container.classList.add("view-fade");
   if (state.detailStack.length > 0) { renderDetail(container, state.detailStack[state.detailStack.length - 1]); return; }
   if (state.tab === "home") renderHome(container);
   else if (state.tab === "list") renderMyLists(container);
@@ -3639,16 +3674,7 @@ async function init() {
   $("btn-player-mute").addEventListener("click", () => invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}));
   $("volume-slider").addEventListener("input", (e) => invoke("mpv_set_volume", { volume: Number(e.target.value) }).catch(() => {}));
   $("btn-player-skip85").addEventListener("click", () => invoke("mpv_seek_relative", { deltaSeconds: 85 }).catch(() => {}));
-  $("btn-player-subdub").addEventListener("click", () => {
-    state.settings.preferDub = !state.settings.preferDub;
-    saveStore("settings", state.settings);
-    $("btn-player-subdub").textContent = state.settings.preferDub ? "DUB" : "SUB";
-    if (state.player.anime && state.player.episode) startAnimePlayback(state.player.anime, state.player.episode.number, state.player.mapping);
-  });
-  $("btn-player-sources").addEventListener("click", () => openPlayerSheet("sources"));
-  $("btn-player-audio").addEventListener("click", () => openPlayerSheet("audio"));
-  $("btn-player-subs").addEventListener("click", () => openPlayerSheet("subs"));
-  $("btn-player-opts").addEventListener("click", () => openPlayerSheet("options"));
+  $("btn-player-opts").addEventListener("click", () => openPlayerSheet("speed"));
   const speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
   const stepSpeed = (delta) => {
     const cur = state.player.mpv.speed || 1.0;
@@ -3657,10 +3683,9 @@ async function init() {
     state.settings.defaultSpeed = next;
     saveStore("settings", state.settings);
     state.player.mpv.speed = next;
-    $("btn-player-speed").textContent = `${next}×`;
     invoke("mpv_set_speed", { speed: next }).catch(() => {});
+    toast(`Speed ${next}×`);
   };
-  $("btn-player-speed").addEventListener("click", () => stepSpeed(1));
   $("btn-player-drawer").addEventListener("click", () => { state.player.drawerOpen = !state.player.drawerOpen; updateWatchOverlayUI(); setTimeout(() => syncMpvRect(true), 30); });
   $("btn-player-fullscreen").addEventListener("click", () => toggleFullscreen());
   $("btn-video-retry").addEventListener("click", () => openSourceAtIndex(state.player.sourceIdx));
