@@ -25,6 +25,10 @@ import {
   isMatureTitle,
   deriveMovieAdvisory,
   languageName,
+  SIMKL_CLIENT_ID,
+  SIMKL_REDIRECT_URI,
+  createSimklPkcePair,
+  simklExchangePkceCode,
   simklStartPin,
   simklPollPin,
   simklProfile,
@@ -2200,12 +2204,30 @@ function renderSettings(container) {
   });
 }
 
-async function startSimklPinAuth() {
+async function completeSimklToken(accessToken) {
+  const prof = await simklProfile(accessToken).catch(() => null);
+  const username = prof?.user?.name || "SIMKL";
+  const id = String(prof?.account?.id || username);
+  const avatar = prof?.user?.avatar || null;
+  const entry = { id, token: accessToken, username, avatar };
+  state.simklAccounts = [...state.simklAccounts.filter((a) => a.id !== id), entry];
+  state.activeSimklId = id;
+  await saveStore("simklAccounts", state.simklAccounts);
+  await saveStore("activeSimklId", id);
+  closeModal();
+  updateRailUI();
+  updateTopbar();
+  toast(`Connected to SIMKL as @${username}!`);
+  await syncSimklLibrary(false);
+  renderCurrentView();
+}
+
+async function runLegacySimklPinFlow() {
   try {
     const pin = await simklStartPin();
     let cancelled = false;
     openModal({
-      title: "Connect SIMKL Account",
+      title: "Connect SIMKL with PIN",
       html: `
         <p style="margin:0;color:var(--muted);font-size:13.5px">Open <b>${esc(pin.verification_url)}</b> and enter this code:</p>
         <div style="font-size:28px;font-weight:900;letter-spacing:4px;text-align:center;padding:14px;background:#181822;border-radius:8px;border:1px solid var(--accent)">${esc(pin.user_code)}</div>
@@ -2224,25 +2246,97 @@ async function startSimklPinAuth() {
       if (cancelled) break;
       const poll = await simklPollPin(pin.user_code).catch(() => null);
       if (poll && poll.result === "OK" && poll.access_token) {
-        const prof = await simklProfile(poll.access_token).catch(() => null);
-        const username = prof?.user?.name || "SIMKL";
-        const id = String(prof?.account?.id || username);
-        const entry = { id, token: poll.access_token, username };
-        state.simklAccounts = [...state.simklAccounts.filter((a) => a.id !== id), entry];
-        state.activeSimklId = id;
-        await saveStore("simklAccounts", state.simklAccounts);
-        await saveStore("activeSimklId", id);
-        closeModal();
-        updateRailUI();
-        toast(`Connected to SIMKL as @${username}!`);
-        await syncSimklLibrary(false);
-        renderCurrentView();
+        await completeSimklToken(poll.access_token);
         return;
       }
     }
   } catch (e) {
     toast(`SIMKL sign-in error: ${e.message}`);
   }
+}
+
+function startSimklPinAuth(clearCookies = false) {
+  const freshCookies = Boolean(clearCookies || state.simklAccounts.length > 0);
+  const randomNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  const startOAuth = async (inApp) => {
+    try {
+      const { verifier, challenge } = await createSimklPkcePair();
+      const nonce = randomNonce();
+      const authorizeUrlTemplate =
+        `https://simkl.com/oauth2/authorize?client_id=${encodeURIComponent(SIMKL_CLIENT_ID)}` +
+        `&redirect_uri=${encodeURIComponent(SIMKL_REDIRECT_URI)}` +
+        `&response_type=code&scope=${encodeURIComponent("media:read media:write")}` +
+        `&state=desktop_{PORT}_${nonce}` +
+        `&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256`;
+
+      openModal({
+        title: inApp ? "Sign in to SIMKL" : "Waiting for Browser Sign-In",
+        html: `
+          <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px 0;text-align:center">
+            <div class="spinner"></div>
+            <div style="font-size:13.5px;color:#fff;font-weight:700">${inApp ? "Complete sign-in in the SIMKL window…" : "Approve Nanami Movies in your browser…"}</div>
+            <div style="font-size:12px;color:var(--muted);line-height:1.5">${inApp ? "The sign-in window will close automatically once approved." : "Your browser will hand off right back to Nanami Movies automatically."}</div>
+          </div>
+        `,
+        actions: [
+          {
+            label: "Cancel",
+            cls: "btn-ghost",
+            onClick: () => {
+              invoke("oauth_cancel_flow").catch(() => {});
+              closeModal();
+            },
+          },
+        ],
+      });
+
+      const res = await invoke("oauth_loopback_flow", {
+        authorizeUrlTemplate,
+        path: "/oauth-callback",
+        preferredPort: null,
+        inApp,
+        clearCookies: freshCookies,
+        popupTitle: "Sign in to SIMKL",
+      });
+      if (res?.cancelled) {
+        closeModal();
+        return;
+      }
+      if (res?.error) throw new Error(res.error);
+      if (!res?.code || !String(res.state || "").endsWith(`_${nonce}`)) {
+        throw new Error("Invalid SIMKL OAuth callback state.");
+      }
+      const tokenData = await simklExchangePkceCode(res.code, verifier);
+      await completeSimklToken(tokenData.access_token);
+    } catch (e) {
+      closeModal();
+      const msg = String(e?.message || e || "");
+      if (!/cancel/i.test(msg)) toast(`SIMKL sign-in error: ${msg}`);
+    }
+  };
+
+  openModal({
+    title: "Connect SIMKL Account",
+    html: `
+      <p style="margin:0 0 12px;color:var(--muted);font-size:13px;line-height:1.5">
+        Sync your movies, TV shows, watch history, and 1-10 ratings automatically with one click.
+      </p>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button id="sk-btn-inapp" class="btn-primary btn-full">${svgIcon("accountCircle", 18)}<span>Sign In In-App</span></button>
+        <button id="sk-btn-browser" class="btn-ghost btn-full" style="border-color:var(--accent)">${svgIcon("playCircleOutline", 18)}<span>Continue in Browser (Auto Handoff)</span></button>
+      </div>
+      <div style="margin-top:12px;text-align:center">
+        <button id="sk-pin-fallback" class="text-link-red" style="color:var(--muted);font-size:11.5px;font-weight:600">Use Device PIN Code instead</button>
+      </div>
+    `,
+    actions: [{ label: "Cancel", cls: "btn-ghost", onClick: closeModal }],
+    onMount(root) {
+      root.querySelector("#sk-btn-inapp").addEventListener("click", () => startOAuth(true));
+      root.querySelector("#sk-btn-browser").addEventListener("click", () => startOAuth(false));
+      root.querySelector("#sk-pin-fallback").addEventListener("click", () => runLegacySimklPinFlow());
+    },
+  });
 }
 
 // ============================================================================

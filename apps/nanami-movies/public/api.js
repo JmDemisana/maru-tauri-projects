@@ -8,6 +8,7 @@ export const ANIZIP = "https://api.ani.zip/mappings";
 export const OPENSUBS = ["https://opensubtitles-v3.strem.io", "https://opensubtitles.strem.io"];
 export const INTRODB = "https://api.introdb.app/segments";
 export const SIMKL_CLIENT_ID = "ac2e17ef7382fa9f3113b74345d22eadb36de496d3f2b5b52ebd1d030abce6fe";
+export const SIMKL_REDIRECT_URI = "https://maruchan.pages.dev/simkl-integration";
 
 const DEFAULT_TRACKERS = [
   "udp://tracker.opentrackr.org:1337/announce",
@@ -921,8 +922,50 @@ export async function findIntroSegments(title, episode) {
 }
 
 // ============================================================================
-// SIMKL Sync Helpers (Device PIN Auth + History/Watchlist Sync)
+// SIMKL Sync Helpers (PKCE OAuth + Device PIN Fallback + History/Watchlist Sync)
 // ============================================================================
+function base64UrlEncode(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export async function createSimklPkcePair() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const verifier = base64UrlEncode(bytes);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  const challenge = base64UrlEncode(new Uint8Array(digest));
+  return { verifier, challenge };
+}
+
+export async function simklExchangePkceCode(code, codeVerifier) {
+  const endpoints = [
+    "https://maruchan.pages.dev/api/simkl-token",
+    "https://maru-api-wine.vercel.app/api/simkl-token",
+  ];
+  let lastErr = null;
+  for (const url of endpoints) {
+    try {
+      const data = await proxyJson(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          code,
+          codeVerifier,
+          redirectUri: SIMKL_REDIRECT_URI,
+          clientId: SIMKL_CLIENT_ID,
+        }),
+        timeoutMs: 18000,
+      });
+      if (data?.access_token) return data;
+      lastErr = new Error(data?.error_description || data?.message || data?.error || "SIMKL token exchange failed");
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("SIMKL token exchange failed.");
+}
+
 export async function simklStartPin() {
   return proxyJson(`https://api.simkl.com/oauth/pin?client_id=${SIMKL_CLIENT_ID}`);
 }

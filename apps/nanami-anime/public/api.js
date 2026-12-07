@@ -4,6 +4,35 @@ const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
 
 export const ANILIST_API = "https://graphql.anilist.co";
 export const ANILIST_CLIENT_ID = "52524";
+export const ANILIST_REDIRECT_URI = "https://maruchan.pages.dev/anilist-integration";
+
+export async function exchangeAniListCode(code) {
+  const endpoints = [
+    "https://maruchan.pages.dev/api/anilist-token",
+    "https://maru-api-wine.vercel.app/api/anilist-token",
+  ];
+  let lastErr = null;
+  for (const url of endpoints) {
+    try {
+      const res = await proxyFetchRaw(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          code,
+          redirectUri: ANILIST_REDIRECT_URI,
+          clientId: ANILIST_CLIENT_ID,
+        }),
+        timeoutMs: 18000,
+      });
+      const data = JSON.parse(res.body || "{}");
+      if (res.ok && data.access_token) return data.access_token;
+      lastErr = new Error(data.error_description || data.message || data.error || `HTTP ${res.status}`);
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr || new Error("AniList token exchange failed.");
+}
 export const TORRENTIO = "https://torrentio.strem.fun";
 export const ANIZIP = "https://api.ani.zip/mappings";
 export const ANISKIP = "https://api.aniskip.com/v2/skip-times";

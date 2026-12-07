@@ -1,5 +1,7 @@
 import {
   ANILIST_CLIENT_ID,
+  ANILIST_REDIRECT_URI,
+  exchangeAniListCode,
   AniListError,
   fetchCuratedHomeShelves,
   fetchBrowsePage,
@@ -2559,17 +2561,17 @@ function renderSettings(container) {
     </div>
   `;
 
-  container.querySelector("#btn-al-add").addEventListener("click", openAniListAuthModal);
+  container.querySelector("#btn-al-add").addEventListener("click", () => openAniListAuthModal(state.anilistAccounts.length > 0));
   container.querySelectorAll("[data-use-al]").forEach((row) => row.addEventListener("click", async (e) => {
     if (e.target.closest("[data-del-al]")) return;
     state.activeAniListId = row.dataset.useAl; state.userLists = null;
     await saveStore("activeAniListId", state.activeAniListId);
-    updateTopbar(); ensureUserListsLoaded(); renderSettings(container);
+    updateRailUI(); updateTopbar(); ensureUserListsLoaded(); renderSettings(container);
   }));
   container.querySelector("#btn-al-guest")?.addEventListener("click", async () => {
     state.activeAniListId = null; state.userLists = null;
     await saveStore("activeAniListId", null);
-    updateTopbar(); renderSettings(container);
+    updateRailUI(); updateTopbar(); renderSettings(container);
   });
   container.querySelectorAll("[data-del-al]").forEach((b) => b.addEventListener("click", async (e) => {
     e.stopPropagation();
@@ -2579,7 +2581,7 @@ function renderSettings(container) {
     state.userLists = null;
     await saveStore("anilistAccounts", state.anilistAccounts);
     await saveStore("activeAniListId", state.activeAniListId);
-    updateTopbar(); renderSettings(container);
+    updateRailUI(); updateTopbar(); renderSettings(container);
     toast("Removed AniList account.");
   }));
   container.querySelector("#btn-open-dl").addEventListener("click", () => {
@@ -2644,42 +2646,113 @@ function renderSettings(container) {
   });
 }
 
-function openAniListAuthModal() {
-  const authUrl = `https://anilist.co/api/v2/oauth/authorize?client_id=${ANILIST_CLIENT_ID}&response_type=token`;
+async function completeAniListToken(token) {
+  const viewer = await fetchAniListViewer(token);
+  const acc = { id: viewer.id, token, user: viewer };
+  state.anilistAccounts = [...state.anilistAccounts.filter((a) => String(a.id) !== String(viewer.id)), acc];
+  state.activeAniListId = viewer.id;
+  state.userLists = null;
+  await saveStore("anilistAccounts", state.anilistAccounts);
+  await saveStore("activeAniListId", viewer.id);
+  closeModal();
+  updateRailUI();
+  updateTopbar();
+  await ensureUserListsLoaded(true);
+  renderCurrentView();
+  toast(`Connected to AniList as @${viewer.name}!`);
+}
+
+function openAniListAuthModal(clearCookies = false) {
+  const freshCookies = Boolean(clearCookies || state.anilistAccounts.length > 0);
+  const randomNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+  const startFlow = async (inApp) => {
+    const nonce = randomNonce();
+    const authorizeUrlTemplate =
+      `https://anilist.co/api/v2/oauth/authorize?client_id=${ANILIST_CLIENT_ID}` +
+      `&redirect_uri=${encodeURIComponent(ANILIST_REDIRECT_URI)}` +
+      `&response_type=code&state=desktop_{PORT}_${nonce}`;
+
+    openModal({
+      title: inApp ? "Sign in to AniList" : "Waiting for Browser Sign-In",
+      html: `
+        <div style="display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px 0;text-align:center">
+          <div class="spinner"></div>
+          <div style="font-size:13.5px;color:#fff;font-weight:700">${inApp ? "Complete sign-in in the AniList window…" : "Approve Nanami Anime in your browser…"}</div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.5">${inApp ? "The sign-in window will close automatically once approved." : "Your browser will hand off right back to Nanami Anime automatically."}</div>
+        </div>
+      `,
+      actions: [
+        {
+          label: "Cancel",
+          cls: "btn-ghost",
+          onClick: () => {
+            invoke("oauth_cancel_flow").catch(() => {});
+            closeModal();
+          },
+        },
+      ],
+    });
+
+    try {
+      const res = await invoke("oauth_loopback_flow", {
+        authorizeUrlTemplate,
+        path: "/oauth-callback",
+        preferredPort: null,
+        inApp,
+        clearCookies: freshCookies,
+        popupTitle: "Sign in to AniList",
+      });
+      if (res?.cancelled) {
+        closeModal();
+        return;
+      }
+      if (res?.error) throw new Error(res.error);
+      if (!res?.code || !String(res.state || "").endsWith(`_${nonce}`)) {
+        throw new Error("Invalid OAuth callback state.");
+      }
+      const token = await exchangeAniListCode(res.code);
+      await completeAniListToken(token);
+    } catch (e) {
+      closeModal();
+      const msg = String(e?.message || e || "");
+      if (!/cancel/i.test(msg)) toast(`AniList sign-in failed: ${msg}`);
+    }
+  };
+
   openModal({
     title: "Connect AniList Account",
     html: `
-      <p style="margin:0;color:var(--muted);font-size:13px;line-height:1.5">Click <b>Authorize in Browser</b> to approve Nanami Anime on AniList, then paste the access token (or full callback URL) below:</p>
-      <input id="al-token-input" class="modal-input" type="password" placeholder="Paste AniList access token or callback URL…" />
+      <p style="margin:0 0 12px;color:var(--muted);font-size:13px;line-height:1.5">
+        Sync your watchlists, episode progress, ratings, and AniList Social automatically with one click.
+      </p>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <button id="al-btn-inapp" class="btn-primary btn-full">${svgIcon("accountCircle", 18)}<span>Sign In In-App</span></button>
+        <button id="al-btn-browser" class="btn-teal btn-full">${svgIcon("playCircleOutline", 18)}<span>Continue in Browser (Auto Handoff)</span></button>
+      </div>
+      <div style="margin-top:12px;text-align:center">
+        <button id="al-manual-toggle" class="text-link-orange" style="color:var(--muted);font-size:11.5px;font-weight:600">Having trouble? Paste token manually</button>
+      </div>
+      <div id="al-manual-box" class="hidden" style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+        <input id="al-token-input" class="modal-input" type="password" placeholder="Paste AniList access token…" />
+        <button id="al-manual-submit" class="btn-ghost btn-full">Connect with Token</button>
+      </div>
     `,
-    actions: [
-      { label: "Authorize in Browser", cls: "btn-teal", onClick: () => invoke("open_external_url", { url: authUrl }) },
-      { label: "Cancel", cls: "btn-ghost", onClick: closeModal },
-      {
-        label: "Connect",
-        cls: "btn-primary",
-        onClick: async () => {
-          let raw = ($("al-token-input")?.value || "").trim();
-          const m = /access_token=([^&]+)/.exec(raw);
-          if (m) raw = decodeURIComponent(m[1]);
-          if (!raw) { toast("Please paste your AniList token."); return; }
-          try {
-            const viewer = await fetchAniListViewer(raw);
-            const acc = { id: viewer.id, token: raw, user: viewer };
-            state.anilistAccounts = [...state.anilistAccounts.filter((a) => String(a.id) !== String(viewer.id)), acc];
-            state.activeAniListId = viewer.id;
-            state.userLists = null;
-            await saveStore("anilistAccounts", state.anilistAccounts);
-            await saveStore("activeAniListId", viewer.id);
-            closeModal();
-            updateRailUI();
-            await ensureUserListsLoaded(true);
-            renderCurrentView();
-            toast(`Connected to AniList as ${viewer.name}!`);
-          } catch (e) { toast(`Invalid token: ${e.message}`); }
-        },
-      },
-    ],
+    actions: [{ label: "Cancel", cls: "btn-ghost", onClick: closeModal }],
+    onMount(root) {
+      root.querySelector("#al-btn-inapp").addEventListener("click", () => startFlow(true));
+      root.querySelector("#al-btn-browser").addEventListener("click", () => startFlow(false));
+      root.querySelector("#al-manual-toggle").addEventListener("click", () => {
+        root.querySelector("#al-manual-box").classList.toggle("hidden");
+      });
+      root.querySelector("#al-manual-submit").addEventListener("click", async () => {
+        let raw = (root.querySelector("#al-token-input")?.value || "").trim();
+        const m = /access_token=([^&]+)/.exec(raw);
+        if (m) raw = decodeURIComponent(m[1]);
+        if (!raw) { toast("Please paste your AniList token."); return; }
+        try { await completeAniListToken(raw); } catch (e) { toast(`Invalid token: ${e.message}`); }
+      });
+    },
   });
 }
 

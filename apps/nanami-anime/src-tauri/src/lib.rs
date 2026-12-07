@@ -1,6 +1,9 @@
 use nanami_media::http::{proxy_fetch, HttpProxyRequest, HttpProxyResponse};
 use nanami_media::mpv::{MpvRect, MpvStateSnapshot, NativeMpvPlayer};
-use nanami_media::oauth::{start_loopback_callback, OAuthCallbackResult};
+use nanami_media::oauth::{
+    cancel_active_oauth, finish_oauth_window, open_oauth_popup, start_loopback_callback,
+    OAuthCallbackResult,
+};
 use nanami_media::state::AppJsonStore;
 use nanami_media::torrent::{ActiveStreamInfo, ActiveStreamStats, DownloadItem, TorrentEngine};
 use nanami_media::updater::{
@@ -216,16 +219,40 @@ async fn oauth_loopback_flow(
     authorize_url_template: String,
     path: String,
     preferred_port: Option<u16>,
+    in_app: Option<bool>,
+    clear_cookies: Option<bool>,
+    popup_title: Option<String>,
 ) -> Result<OAuthCallbackResult, String> {
-    let (redirect_uri, rx) = start_loopback_callback(&path, preferred_port, "Nanami Anime").await?;
-    let auth_url = authorize_url_template.replace("{REDIRECT_URI}", &redirect_uri);
-    app.opener()
-        .open_url(auth_url, None::<String>)
-        .map_err(|e| format!("Could not open browser: {e}"))?;
-    tokio::time::timeout(std::time::Duration::from_secs(240), rx)
+    let session =
+        start_loopback_callback(&app, &path, preferred_port, "Nanami Anime", "#F47521").await?;
+    let auth_url = authorize_url_template
+        .replace("{REDIRECT_URI}", &session.redirect_uri)
+        .replace("{PORT}", &session.port.to_string());
+    if in_app.unwrap_or(false) {
+        open_oauth_popup(
+            &app,
+            &auth_url,
+            popup_title.as_deref().unwrap_or("Sign in to AniList"),
+            clear_cookies.unwrap_or(false),
+            session.tx_holder.clone(),
+        )?;
+    } else {
+        app.opener()
+            .open_url(auth_url, None::<String>)
+            .map_err(|e| format!("Could not open browser: {e}"))?;
+    }
+    let res = tokio::time::timeout(std::time::Duration::from_secs(240), session.rx)
         .await
         .map_err(|_| "Sign-in timed out. Please try again.".to_string())?
-        .map_err(|_| "Sign-in callback closed.".to_string())
+        .map_err(|_| "Sign-in cancelled.".to_string())?;
+    finish_oauth_window(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+async fn oauth_cancel_flow(app: AppHandle) -> Result<(), String> {
+    cancel_active_oauth(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -303,6 +330,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
                 let app = window.app_handle().clone();
                 if let Some(rt) = app.try_state::<AppRuntime>() {
                     let _ = rt.mpv.stop(&app);
@@ -343,6 +373,7 @@ pub fn run() {
             store_set,
             store_remove,
             oauth_loopback_flow,
+            oauth_cancel_flow,
             open_external_url,
             window_set_fullscreen,
             window_is_fullscreen,
