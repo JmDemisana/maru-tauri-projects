@@ -54,31 +54,139 @@ const ANIME_TRACKERS = [
 
 const mappingCache = new Map();
 const detailCache = new Map();
-const dubCastCache = new Map();
+const dubCastCache = new Map(); // id -> { dub: boolean, ts: number }
 const knownDubIds = new Set();
 
-export function hydrateKnownDubIds(ids = []) {
+const DUB_POS_TTL_MS = 30 * 24 * 3600 * 1000;
+const DUB_NEG_TTL_MS = 7 * 24 * 3600 * 1000;
+let aniListRateLimitUntil = 0;
+let aniListRemaining = 30;
+let onDubResolvedCb = null;
+let onDubPersistCb = null;
+
+export function setDubUpdateHandlers({ onResolved, onPersist } = {}) {
+  onDubResolvedCb = onResolved || null;
+  onDubPersistCb = onPersist || null;
+}
+
+export function hydrateKnownDubIds(ids = [], cacheObj = null) {
+  const now = Date.now();
+  if (cacheObj && typeof cacheObj === "object") {
+    for (const [k, v] of Object.entries(cacheObj)) {
+      const id = Number(k);
+      if (!id || !v) continue;
+      const dub = !!v.dub;
+      const ts = Number(v.ts || 0);
+      const ttl = dub ? DUB_POS_TTL_MS : DUB_NEG_TTL_MS;
+      if (now - ts < ttl) {
+        dubCastCache.set(id, { dub, ts });
+        if (dub) knownDubIds.add(id);
+      }
+    }
+  }
   for (const id of ids || []) {
     const n = Number(id);
     if (n > 0) {
       knownDubIds.add(n);
-      dubCastCache.set(n, true);
+      dubCastCache.set(n, { dub: true, ts: now });
     }
   }
+}
+
+export function exportDubCacheObject() {
+  const out = {};
+  for (const [id, entry] of dubCastCache.entries()) {
+    out[id] = entry;
+  }
+  return out;
 }
 
 export function recordKnownDub(id) {
   const n = Number(id);
   if (n > 0) {
     knownDubIds.add(n);
-    dubCastCache.set(n, true);
+    dubCastCache.set(n, { dub: true, ts: Date.now() });
+    if (onDubPersistCb) onDubPersistCb(exportDubCacheObject());
   }
   return Array.from(knownDubIds);
 }
 
 export function isKnownDub(id) {
   const n = Number(id);
-  return knownDubIds.has(n) || dubCastCache.get(n) === true;
+  return knownDubIds.has(n) || dubCastCache.get(n)?.dub === true;
+}
+
+const dubQueue = [];
+const dubQueuedSet = new Set();
+let dubWorkerActive = false;
+let dubWorkerToken = null;
+
+export function queueDubHydration(items = [], token = null) {
+  if (token) dubWorkerToken = token;
+  let added = false;
+  for (const item of items || []) {
+    const id = Number(typeof item === "number" ? item : item?.id || 0);
+    if (!id || dubCastCache.has(id) || knownDubIds.has(id) || dubQueuedSet.has(id)) continue;
+    dubQueuedSet.add(id);
+    dubQueue.push(id);
+    added = true;
+  }
+  if (added && !dubWorkerActive) runDubHydrationWorker();
+}
+
+async function runDubHydrationWorker() {
+  if (dubWorkerActive) return;
+  dubWorkerActive = true;
+  try {
+    // Wait briefly so foreground navigation/startup requests finish first
+    await new Promise((r) => setTimeout(r, 2500));
+    while (dubQueue.length > 0) {
+      const now = Date.now();
+      if (now < aniListRateLimitUntil) {
+        await new Promise((r) => setTimeout(r, Math.min(65000, aniListRateLimitUntil - now + 1500)));
+        continue;
+      }
+      if (aniListRemaining < 12) {
+        await new Promise((r) => setTimeout(r, 15000));
+        aniListRemaining = Math.max(aniListRemaining, 20);
+        continue;
+      }
+      const chunk = dubQueue.splice(0, 15);
+      chunk.forEach((id) => dubQueuedSet.delete(id));
+      const todo = chunk.filter((id) => !dubCastCache.has(id) && !knownDubIds.has(id));
+      if (!todo.length) continue;
+      try {
+        const body = todo
+          .map((id, idx) => `m${idx}: Media(id: ${id}, type: ANIME) { id characters(perPage: 10, sort: [ROLE, RELEVANCE, ID]) { edges { voiceActors(language: ENGLISH) { id } } } }`)
+          .join("\n");
+        const data = await aniListQuery(`query { ${body} }`, {}, dubWorkerToken);
+        const ts = Date.now();
+        const newlyDubbed = [];
+        for (const m of Object.values(data || {})) {
+          const id = Number(m?.id || 0);
+          if (!id) continue;
+          const found = (m.characters?.edges || []).some((e) => Array.isArray(e.voiceActors) && e.voiceActors.length > 0);
+          dubCastCache.set(id, { dub: found, ts });
+          if (found) {
+            knownDubIds.add(id);
+            newlyDubbed.push(id);
+          }
+        }
+        if (onDubPersistCb) onDubPersistCb(exportDubCacheObject());
+        if (newlyDubbed.length && onDubResolvedCb) onDubResolvedCb(newlyDubbed);
+      } catch (e) {
+        // Put IDs back at tail if rate-limited and wait cleanly
+        if (e?.kind === "rate_limit") {
+          for (const id of todo) {
+            if (!dubQueuedSet.has(id)) { dubQueuedSet.add(id); dubQueue.push(id); }
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  } finally {
+    dubWorkerActive = false;
+  }
 }
 
 export class AniListError extends Error {
@@ -125,9 +233,15 @@ export async function aniListQuery(query, variables = {}, token = null) {
   } catch (e) {
     throw new AniListError("Could not reach AniList right now. Check your internet connection.", "network", 0);
   }
+  const remHdr = res.headers?.["x-ratelimit-remaining"] || res.headers?.["X-RateLimit-Remaining"];
+  if (remHdr != null && !Number.isNaN(parseInt(remHdr, 10))) {
+    aniListRemaining = parseInt(remHdr, 10);
+  }
   if (res.status === 429) {
     const retryHdr = res.headers?.["retry-after"] || res.headers?.["Retry-After"];
     const sec = Math.max(10, Math.min(120, parseInt(retryHdr || "60", 10) || 60));
+    aniListRateLimitUntil = Date.now() + sec * 1000;
+    aniListRemaining = 0;
     throw new AniListError(`AniList is busy right now. Trying again in ${sec}s…`, "rate_limit", sec);
   }
   if (res.status >= 500) {
@@ -197,11 +311,11 @@ export function normalizeAnime(m) {
   });
   if (engVas || explicitDubLink) {
     knownDubIds.add(Number(m.id));
-    dubCastCache.set(Number(m.id), true);
+    dubCastCache.set(Number(m.id), { dub: true, ts: Date.now() });
   } else if (m.characters && Array.isArray(m.characters.edges) && !dubCastCache.has(Number(m.id))) {
-    dubCastCache.set(Number(m.id), false);
+    dubCastCache.set(Number(m.id), { dub: false, ts: Date.now() });
   }
-  const hasEnglishDub = engVas || explicitDubLink || knownDubIds.has(Number(m.id)) || dubCastCache.get(Number(m.id)) === true;
+  const hasEnglishDub = engVas || explicitDubLink || knownDubIds.has(Number(m.id)) || dubCastCache.get(Number(m.id))?.dub === true;
   return {
     id: m.id,
     idMal: m.idMal || null,
@@ -243,44 +357,11 @@ const CARD_FIELDS_NO_DUB = `
 
 const CARD_FIELDS = CARD_FIELDS_NO_DUB;
 
-export async function hydrateDubCastMap(mediaIds = [], token = null) {
-  // AniList returns voiceActors: null inside Page { media(...) }!
-  // Batching 25 aliased root Media(id: N) queries in a single GraphQL request resolves English VAs accurately.
-  const uncached = [...new Set(mediaIds.map((x) => Number(x)).filter((x) => x > 0 && !dubCastCache.has(x)))];
-  if (!uncached.length) return dubCastCache;
-  const chunks = [];
-  for (let i = 0; i < uncached.length && chunks.length < 8; i += 25) {
-    chunks.push(uncached.slice(i, i + 25));
-  }
-  for (let c = 0; c < chunks.length; c += 2) {
-    const pair = chunks.slice(c, c + 2);
-    await Promise.all(pair.map(async (chunk) => {
-      try {
-        const body = chunk
-          .map((id, idx) => `m${idx}: Media(id: ${id}, type: ANIME) { id characters(perPage: 10, sort: [ROLE, RELEVANCE, ID]) { edges { voiceActors(language: ENGLISH) { id } } } }`)
-          .join("\n");
-        const data = await aniListQuery(`query { ${body} }`, {}, token);
-        for (const m of Object.values(data || {})) {
-          const id = Number(m?.id || 0);
-          if (!id) continue;
-          const found = (m.characters?.edges || []).some((e) => Array.isArray(e.voiceActors) && e.voiceActors.length > 0);
-          dubCastCache.set(id, found);
-          if (found) knownDubIds.add(id);
-        }
-      } catch {}
-    }));
-  }
-  return dubCastCache;
-}
-
 export async function hydrateDubCast(items = [], token = null) {
   if (!items.length) return items;
-  await hydrateDubCastMap(items.map((a) => a.id), token);
+  queueDubHydration(items, token);
   return items.map((a) => {
-    const cached = dubCastCache.get(Number(a.id));
-    if (cached === true || knownDubIds.has(Number(a.id))) {
-      return a.hasEnglishDub ? a : { ...a, hasEnglishDub: true };
-    }
+    if (isKnownDub(a.id)) return a.hasEnglishDub ? a : { ...a, hasEnglishDub: true };
     return a;
   });
 }
@@ -373,9 +454,9 @@ function buildMediaFilterArgs(spec, allowAdult = false) {
 export async function fetchCuratedHomeShelves(filter = "All", allowAdult = false, token = null) {
   const specs = buildHomeShelfSpecs(filter);
   const out = [];
-  // Batch 4-5 aliases per GraphQL query (fast + gentle on AniList quota!)
-  for (let i = 0; i < specs.length; i += 5) {
-    const chunk = specs.slice(i, i + 5);
+  // Batch 7 aliases per GraphQL query (only 2 requests for the entire Home dashboard!)
+  for (let i = 0; i < specs.length; i += 7) {
+    const chunk = specs.slice(i, i + 7);
     const body = chunk.map((s) => `${s.key}: Page(page: 1, perPage: 24) { media(${buildMediaFilterArgs(s, allowAdult)}) { ${CARD_FIELDS} } }`).join("\n");
     const data = await aniListQuery(`query { ${body} }`, {}, token);
     for (const s of chunk) {
@@ -383,13 +464,8 @@ export async function fetchCuratedHomeShelves(filter = "All", allowAdult = false
       out.push({ ...s, items });
     }
   }
-  const allHomeIds = out.flatMap((s) => s.items.map((a) => a.id));
-  await hydrateDubCastMap(allHomeIds, token);
-  for (const s of out) {
-    for (const a of s.items) {
-      if (dubCastCache.get(Number(a.id)) === true || knownDubIds.has(Number(a.id))) a.hasEnglishDub = true;
-    }
-  }
+  // Gentle background dub hydration (never blocks Home or bursts AniList!)
+  queueDubHydration(out.flatMap((s) => s.items.slice(0, 12)), token);
   return out;
 }
 
@@ -545,6 +621,11 @@ export async function fetchAnimeDetails(id, token = null) {
       vaEn: (e.voiceActors || []).find((v) => /english/i.test(v.languageV2 || "")) || null,
     }));
     anime.hasEnglishDub = anime.hasEnglishDub || anime.characters.some((c) => !!c.vaEn);
+    if (anime.hasEnglishDub) recordKnownDub(anime.id);
+    else {
+      dubCastCache.set(Number(anime.id), { dub: false, ts: Date.now() });
+      if (onDubPersistCb) onDubPersistCb(exportDubCacheObject());
+    }
     anime.friendsWatching = [];
     try {
       const followingClause = token ? ", isFollowing: true" : "";
@@ -657,16 +738,9 @@ export async function fetchUserAnimeLists(userId, token) {
       items,
     });
   }
-  // Hydrate English VA cast dub flags in clean 50-item batches (exact match to Android AniListClient.kt:861!)
+  // Queue gentle background dub hydration for user lists (never blocks or triggers 429!)
   if (allItems.length) {
-    await hydrateDubCastMap(allItems.map((a) => a.id), token);
-    for (const b of buckets) {
-      for (const a of b.items) {
-        if (dubCastCache.get(Number(a.id)) === true || knownDubIds.has(Number(a.id))) {
-          a.hasEnglishDub = true;
-        }
-      }
-    }
+    queueDubHydration(allItems, token);
   }
   return buckets;
 }

@@ -41,6 +41,7 @@ import {
   runAnimeDiagnostics,
   hydrateKnownDubIds,
   recordKnownDub,
+  setDubUpdateHandlers,
 } from "./api.js";
 
 const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
@@ -544,7 +545,7 @@ function createAnimeCard(anime, opts = {}) {
     </div>
     ${extProgBar}
     <div class="poster-name">${esc(anime.title)}</div>
-    <div class="poster-sub ${anime.hasEnglishDub && opts.subtitleOverride == null ? "dub" : ""}">${esc(subText)}</div>
+    <div class="poster-sub ${anime.hasEnglishDub && opts.subtitleOverride == null ? "dub" : ""}" data-dub-id="${anime.id}">${esc(subText)}</div>
   `;
 
   if (opts.onBulkDelete) {
@@ -633,8 +634,21 @@ async function renderHome(container, forceRefresh = false) {
       cached = { ts: Date.now(), shelves };
       state.homeCache.set(state.homeFilter, cached);
     } catch (e) {
-      body.innerHTML = `<div class="empty-state"><h3>Couldn't reach AniList</h3><div>${esc(e.message)}</div><button id="home-retry" class="btn-primary btn-sm">Try Again</button></div>`;
-      body.querySelector("#home-retry")?.addEventListener("click", () => renderHome(container, true));
+      const retrySec = e instanceof AniListError && e.kind === "rate_limit" ? Math.max(5, e.retryAfterSec || 60) : 0;
+      body.innerHTML = `<div class="empty-state"><h3>Couldn't reach AniList</h3><div id="home-err-msg">${esc(e.message)}</div><button id="home-retry" class="btn-primary btn-sm">Try Again</button></div>`;
+      let cdTimer = null;
+      const retryNow = () => { if (cdTimer) clearInterval(cdTimer); renderHome(container, true); };
+      body.querySelector("#home-retry")?.addEventListener("click", retryNow);
+      if (retrySec > 0) {
+        let left = retrySec;
+        cdTimer = setInterval(() => {
+          if (state.tab !== "home" || state.detailStack.length > 0) { clearInterval(cdTimer); return; }
+          left--;
+          const msgEl = body.querySelector("#home-err-msg");
+          if (left <= 0) { retryNow(); }
+          else if (msgEl) { msgEl.textContent = `AniList is busy right now. Trying again in ${left}s…`; }
+        }, 1000);
+      }
       return;
     }
   }
@@ -3872,7 +3886,29 @@ async function init() {
   if (savedStore.progress) state.progress = savedStore.progress;
   if (savedStore.vaultMeta) state.vaultMeta = savedStore.vaultMeta;
   if (savedStore.sourceMemory) state.sourceMemory = savedStore.sourceMemory;
-  if (Array.isArray(savedStore.knownDubIds)) hydrateKnownDubIds(savedStore.knownDubIds);
+  hydrateKnownDubIds(Array.isArray(savedStore.knownDubIds) ? savedStore.knownDubIds : [], savedStore.dubCastStore || null);
+  setDubUpdateHandlers({
+    onPersist: (cacheObj) => saveStore("dubCastStore", cacheObj),
+    onResolved: (newlyDubbedIds) => {
+      const idSet = new Set(newlyDubbedIds.map(Number));
+      for (const cached of state.homeCache.values()) {
+        for (const sh of cached.shelves || []) {
+          for (const a of sh.items || []) if (idSet.has(Number(a.id))) a.hasEnglishDub = true;
+        }
+      }
+      for (const b of state.userLists || []) {
+        for (const a of b.items || []) if (idSet.has(Number(a.id))) a.hasEnglishDub = true;
+      }
+      for (const id of idSet) {
+        document.querySelectorAll(`.poster-sub[data-dub-id="${id}"]`).forEach((el) => {
+          if (el.textContent && el.textContent.includes("Subtitled")) {
+            el.textContent = el.textContent.replace("Subtitled", "Dub | Sub");
+            el.classList.add("dub");
+          }
+        });
+      }
+    },
+  });
   if (savedStore.settings) state.settings = { ...state.settings, ...savedStore.settings };
   if (Array.isArray(savedStore.anilistAccounts)) state.anilistAccounts = savedStore.anilistAccounts;
   else if (savedStore.anilist?.token && savedStore.anilist?.user) {
@@ -3883,7 +3919,7 @@ async function init() {
 
   await refreshDownloads();
   setInterval(refreshDownloads, 4000);
-  if (activeToken()) ensureUserListsLoaded();
+  if (activeToken()) setTimeout(() => ensureUserListsLoaded(), 900);
 
   $("btn-rail-logo").addEventListener("click", () => {
     state.tab = "home";
