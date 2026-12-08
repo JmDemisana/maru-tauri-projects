@@ -2559,6 +2559,7 @@ async function startPlayback(title, episode = null) {
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
   $("watch-advisory-strip").classList.add("hidden");
+  closeClipStudio();
   if (p.pip) await togglePip(false);
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
@@ -2760,6 +2761,7 @@ async function loadIntoMpv(urlOrPath, sid = state.player.sessionId) {
 async function closePlayer() {
   const p = state.player;
   p.sessionId = (p.sessionId || 0) + 1;
+  closeClipStudio();
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
@@ -2981,6 +2983,7 @@ function handleMpvStateUpdate(snap) {
   $("ic-volume").innerHTML = snap.muted || snap.volume <= 0 ? ICONS.volumeOff : ICONS.volumeUp;
 
   updateContextBanner();
+  if (p.clip) updateClipStudioPlayhead(snap);
   if (p.fullscreen && p.fsHudVisible) emitFsHudState();
   if (p.pip && p.pipHudVisible) emitPipHudState();
 
@@ -3374,147 +3377,329 @@ function closeModal() {
   if (state.player.active && state.player.fullscreen) pulseFullscreenDeck();
 }
 
+function closeClipStudio() {
+  const p = state.player;
+  if (!p.clip) return;
+  if (p.clip.unlisten) { try { p.clip.unlisten(); } catch {} }
+  p.clip = null;
+  $("watch-overlay")?.classList.remove("clip-mode");
+  const dock = $("clip-studio-dock");
+  if (dock) { dock.classList.add("hidden"); dock.innerHTML = ""; }
+  requestAnimationFrame(() => syncMpvRect(true));
+}
+
+function updateClipStudioPlayhead(snap) {
+  const c = state.player.clip;
+  if (!c || !c.dur) return;
+  const pos = Math.max(0, Math.min(c.dur, snap.position || 0));
+  const ph = document.querySelector("#clip-studio-dock .clip-playhead");
+  if (ph) ph.style.left = `${(pos / c.dur) * 100}%`;
+  if (c.previewing && !snap.paused && pos >= c.endSec - 0.15) {
+    invoke("mpv_seek", { seconds: c.startSec }).catch(() => {});
+  }
+  if (c.previewing && snap.paused && Date.now() - (c.previewToggledAt || 0) > 600) {
+    c.previewing = false;
+    renderClipStudioDock();
+  }
+}
+
 function openClipStudioModal() {
   const p = state.player;
   if (!p.active || !p.mpv.ready) {
     toast("Wait for the video to start playing before clipping.");
     return;
   }
+  if (p.clip) { closeClipStudio(); return; }
+  if (p.fullscreen) toggleFullscreen(false);
+  if (p.minimized) minimizePlayer(false);
+  if (p.pip) togglePip(false);
+
   const dur = Math.max(1, p.mpv.duration || 0);
   const nowPos = Math.max(0, Math.min(dur, p.mpv.position || 0));
-  let startSec = Math.max(0, Math.floor(nowPos - 10));
-  let endSec = Math.min(dur, Math.max(startSec + 5, Math.ceil(nowPos + 5)));
-  let burnSubs = (p.mpv.subTracks || []).some((t) => t.selected) || !!p.activeExtSubUrl;
-  let exporting = false;
-  let savedPath = null;
+  const startSec = Math.max(0, Math.floor(nowPos - 10));
+  const endSec = Math.min(dur, Math.max(startSec + 5, Math.ceil(nowPos + 5)));
+  const hasSubs = ((p.mpv.subTracks || []).length > 0) || !!p.activeExtSubUrl;
+  const burnSubs = (p.mpv.subTracks || []).some((t) => t.selected) || !!p.activeExtSubUrl;
 
+  p.clip = {
+    startSec, endSec, dur,
+    hasSubs, burnSubs,
+    collapsed: false,
+    previewing: false,
+    previewToggledAt: 0,
+    exporting: false,
+    progressPct: 0,
+    progressLabel: "Preparing clip…",
+    savedPath: null,
+    errorText: null,
+    unlisten: null,
+  };
+  invoke("mpv_set_pause", { paused: true }).catch(() => {});
+  $("watch-overlay").classList.add("clip-mode");
+  $("clip-studio-dock").classList.remove("hidden");
+  renderClipStudioDock();
+  requestAnimationFrame(() => syncMpvRect(true));
+}
+
+function renderClipStudioDock() {
+  const p = state.player;
+  const c = p.clip;
+  const dock = $("clip-studio-dock");
+  if (!c || !dock) return;
+
+  const dur = Math.max(1, c.dur);
+  const len = Math.max(1, Math.round(c.endSec - c.startSec));
+  const sPct = (c.startSec / dur) * 100;
+  const ePct = (c.endSec / dur) * 100;
+  const posPct = Math.max(0, Math.min(100, ((p.mpv.position || c.startSec) / dur) * 100));
   const baseName = p.title
     ? `${p.title.title}${p.episode ? ` S${p.episode.season}E${p.episode.episode}` : ""}`
     : "Nanami Movies Clip";
 
-  const drawBody = (root) => {
-    const len = Math.max(1, Math.round(endSec - startSec));
-    root.querySelector("#clip-start-val").textContent = fmtTime(startSec);
-    root.querySelector("#clip-end-val").textContent = fmtTime(endSec);
-    root.querySelector("#clip-dur-badge").textContent = `${len}s clip`;
+  const segMarksHtml = (p.segments || []).map((seg) => {
+    const l = Math.max(0, Math.min(100, (seg.start / dur) * 100));
+    const w = Math.max(0.5, Math.min(100 - l, ((seg.end - seg.start) / dur) * 100));
+    return `<div class="clip-seg-mark" style="left:${l}%;width:${w}%"></div>`;
+  }).join("");
+
+  const presets = [5, 10, 15, 30, 60].filter((sec) => sec <= dur || sec === 5);
+
+  dock.innerHTML = `
+    <div class="clip-dock-head">
+      <div class="clip-dock-left">
+        <span style="color:var(--accent);display:inline-flex">${svgIcon("cut", 16)}</span>
+        ${!c.collapsed ? `<span class="clip-dock-title">Save Snippet</span>` : ""}
+        <span id="clip-range-text" class="clip-dock-times">${fmtTime(c.startSec)} → ${fmtTime(c.endSec)}</span>
+        <span id="clip-dur-badge" class="clip-dur-pill">${len}s</span>
+      </div>
+      <div class="clip-dock-right">
+        ${c.collapsed && !c.exporting && !c.savedPath ? `
+          <button id="clip-mini-prev" class="clip-head-btn icon-only" title="${c.previewing ? "Pause Loop" : "Preview Clip"}">${svgIcon(c.previewing ? "pause" : "play", 15)}</button>
+          <button id="clip-mini-save" class="clip-head-btn icon-only accent" title="Save MP4">${svgIcon("download", 15)}</button>
+        ` : ""}
+        <button id="clip-toggle-collapse" class="clip-head-btn">${c.collapsed ? "Expand" : "Hide Controls"}</button>
+        <button id="clip-close-btn" class="clip-head-btn">${svgIcon("close", 14)}<span>Close</span></button>
+      </div>
+    </div>
+
+    <div id="clip-range-bar" class="clip-range-bar">
+      <div class="clip-range-segs">${segMarksHtml}</div>
+      <div id="clip-out-l" class="clip-range-outside left" style="width:${sPct}%"></div>
+      <div id="clip-out-r" class="clip-range-outside right" style="width:${100 - ePct}%"></div>
+      <div id="clip-win" class="clip-range-window" style="left:${sPct}%;width:${Math.max(0.5, ePct - sPct)}%"></div>
+      <div id="clip-h-start" class="clip-handle start" style="left:${sPct}%" title="Drag Start"></div>
+      <div id="clip-h-end" class="clip-handle end" style="left:${ePct}%" title="Drag End"></div>
+      <div class="clip-playhead" style="left:${posPct}%"></div>
+    </div>
+
+    ${!c.collapsed ? `
+      <div class="clip-tools-row">
+        <button id="clip-set-start" class="clip-chip accent">Set Start</button>
+        <button id="clip-set-end" class="clip-chip accent">Set End</button>
+        <div class="clip-nudge-pair">
+          <button class="clip-nudge-btn" data-cs="-1">-1s</button>
+          <span>Start</span>
+          <button class="clip-nudge-btn" data-cs="1">+1s</button>
+        </div>
+        <div class="clip-nudge-pair">
+          <button class="clip-nudge-btn" data-ce="-1">-1s</button>
+          <span>End</span>
+          <button class="clip-nudge-btn" data-ce="1">+1s</button>
+        </div>
+        ${presets.map((sec) => `<button class="clip-chip ${Math.abs(len - sec) <= 0.5 ? "accent" : ""}" data-cp="${sec}">${sec}s</button>`).join("")}
+        <button class="clip-chip ${c.startSec <= 0.5 && c.endSec >= dur - 0.5 ? "accent" : ""}" id="clip-full-btn">Full</button>
+        ${c.hasSubs ? `<button id="clip-subs-btn" class="clip-chip ${c.burnSubs ? "teal" : ""}">${c.burnSubs ? "Subs: On" : "Subs: Off"}</button>` : ""}
+      </div>
+    ` : ""}
+
+    ${c.exporting ? `
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
+          <span id="clip-prog-label">${esc(c.progressLabel)}</span>
+          <span id="clip-prog-pct">${c.progressPct}%</span>
+        </div>
+        <div class="clip-progress-track"><div id="clip-prog-fill" class="clip-progress-fill" style="width:${c.progressPct}%"></div></div>
+      </div>
+    ` : c.savedPath ? `
+      <div class="clip-saved-bar">
+        <span style="color:#6CE58C;display:inline-flex">${svgIcon("checkCircle", 20)}</span>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:12.5px;font-weight:800;color:#6CE58C">Saved MP4 to Videos/Nanami Clips!</div>
+          <div style="font-size:11px;color:#BFC4D0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.savedPath)}</div>
+        </div>
+        <button id="clip-open-folder" class="btn-ghost btn-sm">Open Folder</button>
+        <button id="clip-reset-btn" class="btn-primary btn-sm">Clip Another</button>
+      </div>
+    ` : !c.collapsed ? `
+      <div class="clip-actions-row">
+        <button id="clip-preview-btn" class="btn-ghost">${svgIcon(c.previewing ? "pause" : "play", 17)}<span>${c.previewing ? "Pause Loop" : "Preview Clip"}</span></button>
+        <button id="clip-save-btn" class="btn-primary">${svgIcon("download", 17)}<span>Save MP4</span></button>
+      </div>
+    ` : ""}
+  `;
+
+  let lastSeekAt = 0;
+  const liveSeek = (sec, force = false) => {
+    const now = Date.now();
+    if (!force && now - lastSeekAt < 65) return;
+    lastSeekAt = now;
+    invoke("mpv_seek", { seconds: sec }).catch(() => {});
   };
 
-  openModal({
-    title: "Clip Studio",
-    html: `
-      <div style="display:flex;flex-direction:column;gap:14px">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
-          <span style="font-size:12.5px;color:var(--muted)">Save an MP4 clip to Videos/Nanami Clips</span>
-          <span id="clip-dur-badge" style="font-size:12px;font-weight:800;color:var(--accent)"></span>
-        </div>
-        <div class="clip-range-row">
-          <div class="clip-time-box">
-            <span class="clip-time-label">Start Time</span>
-            <div class="clip-time-controls">
-              <button class="clip-nudge-btn" data-cs="-5">-5s</button>
-              <button class="clip-nudge-btn" data-cs="-1">-1s</button>
-              <span id="clip-start-val" class="clip-time-val"></span>
-              <button class="clip-nudge-btn" data-cs="1">+1s</button>
-              <button class="clip-nudge-btn" data-cs="5">+5s</button>
-            </div>
-          </div>
-          <div class="clip-time-box">
-            <span class="clip-time-label">End Time</span>
-            <div class="clip-time-controls">
-              <button class="clip-nudge-btn" data-ce="-5">-5s</button>
-              <button class="clip-nudge-btn" data-ce="-1">-1s</button>
-              <span id="clip-end-val" class="clip-time-val"></span>
-              <button class="clip-nudge-btn" data-ce="1">+1s</button>
-              <button class="clip-nudge-btn" data-ce="5">+5s</button>
-            </div>
-          </div>
-        </div>
-        <div class="clip-presets">
-          ${[5, 10, 15, 30, 60].map((sec) => `<button class="chip" data-cp="${sec}">Last ${sec}s</button>`).join("")}
-        </div>
-        <div class="setting-row" style="min-height:36px">
-          <div>
-            <div class="setting-label">Include Subtitles</div>
-            <div class="setting-sub">Burn currently active subtitles into the exported clip</div>
-          </div>
-          ${renderSwitch("clip-subs-sw", burnSubs)}
-        </div>
-        <div id="clip-progress-box" class="hidden" style="display:flex;flex-direction:column;gap:6px">
-          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
-            <span id="clip-prog-label">Preparing clip…</span>
-            <span id="clip-prog-pct">0%</span>
-          </div>
-          <div class="clip-progress-track"><div id="clip-prog-fill" class="clip-progress-fill"></div></div>
-        </div>
-      </div>
-    `,
-    actions: [
-      { label: "Close", cls: "btn-ghost", onClick: () => { if (!exporting) closeModal(); } },
-      { label: "Open Folder", cls: "btn-ghost hidden", onClick: () => { if (savedPath) invoke("open_file_location", { path: savedPath }).catch(() => {}); } },
-      {
-        label: "Export MP4",
-        cls: "btn-primary",
-        onClick: async () => {
-          if (exporting) return;
-          exporting = true;
-          const root = $("modal-root");
-          const exportBtn = root.querySelector('[data-act="2"]');
-          const openBtn = root.querySelector('[data-act="1"]');
-          const progBox = root.querySelector("#clip-progress-box");
-          if (exportBtn) { exportBtn.disabled = true; exportBtn.textContent = "Exporting…"; }
-          progBox?.classList.remove("hidden");
-          let unlisten = null;
-          try {
-            unlisten = await listen("mpv:clip-progress", (ev) => {
-              const pct = Math.max(0, Math.min(100, Number(ev.payload?.percent || 0)));
-              const st = ev.payload?.status || "Saving clip…";
-              const lbl = root.querySelector("#clip-prog-label");
-              const pEl = root.querySelector("#clip-prog-pct");
-              const fEl = root.querySelector("#clip-prog-fill");
-              if (lbl) lbl.textContent = st;
-              if (pEl) pEl.textContent = `${pct}%`;
-              if (fEl) fEl.style.width = `${pct}%`;
-            });
-            savedPath = await invoke("mpv_export_clip", {
-              startSec,
-              endSec,
-              burnSubtitles: burnSubs,
-              outputName: baseName,
-            });
-            toast("Clip saved to Videos/Nanami Clips!");
-            if (openBtn) openBtn.classList.remove("hidden");
-            if (exportBtn) { exportBtn.disabled = false; exportBtn.textContent = "Export Another"; }
-          } catch (e) {
-            toast(typeof e === "string" ? e : (e?.message || "Could not export clip."));
-            if (exportBtn) { exportBtn.disabled = false; exportBtn.textContent = "Retry Export"; }
-          } finally {
-            exporting = false;
-            if (unlisten) unlisten();
-          }
-        },
-      },
-    ],
-    onMount: (root) => {
-      drawBody(root);
-      root.querySelectorAll("[data-cs]").forEach((b) => b.addEventListener("click", () => {
-        const d = Number(b.dataset.cs);
-        startSec = Math.max(0, Math.min(endSec - 1, startSec + d));
-        drawBody(root);
-      }));
-      root.querySelectorAll("[data-ce]").forEach((b) => b.addEventListener("click", () => {
-        const d = Number(b.dataset.ce);
-        endSec = Math.min(dur, Math.max(startSec + 1, Math.min(startSec + 180, endSec + d)));
-        drawBody(root);
-      }));
-      root.querySelectorAll("[data-cp]").forEach((b) => b.addEventListener("click", () => {
-        const len = Number(b.dataset.cp);
-        endSec = Math.min(dur, Math.max(len, Math.ceil(nowPos)));
-        startSec = Math.max(0, endSec - len);
-        drawBody(root);
-      }));
-      root.querySelector("#clip-subs-sw")?.addEventListener("change", (e) => { burnSubs = e.target.checked; });
-    },
+  const applyRange = (ns, ne, seekTarget, rerender = true) => {
+    c.startSec = Math.max(0, Math.min(dur - 1, ns));
+    c.endSec = Math.max(c.startSec + 1, Math.min(dur, ne));
+    c.savedPath = null;
+    if (seekTarget != null) liveSeek(seekTarget, rerender);
+    if (rerender) renderClipStudioDock();
+    else {
+      const sp = (c.startSec / dur) * 100;
+      const ep = (c.endSec / dur) * 100;
+      const rTxt = dock.querySelector("#clip-range-text");
+      const dBdg = dock.querySelector("#clip-dur-badge");
+      if (rTxt) rTxt.textContent = `${fmtTime(c.startSec)} → ${fmtTime(c.endSec)}`;
+      if (dBdg) dBdg.textContent = `${Math.max(1, Math.round(c.endSec - c.startSec))}s`;
+      dock.querySelector("#clip-out-l").style.width = `${sp}%`;
+      dock.querySelector("#clip-out-r").style.width = `${100 - ep}%`;
+      dock.querySelector("#clip-win").style.left = `${sp}%`;
+      dock.querySelector("#clip-win").style.width = `${Math.max(0.5, ep - sp)}%`;
+      dock.querySelector("#clip-h-start").style.left = `${sp}%`;
+      dock.querySelector("#clip-h-end").style.left = `${ep}%`;
+    }
+  };
+
+  const togglePreview = () => {
+    if (c.exporting) return;
+    c.previewing = !c.previewing;
+    c.previewToggledAt = Date.now();
+    if (c.previewing) {
+      invoke("mpv_seek", { seconds: c.startSec }).catch(() => {});
+      invoke("mpv_set_pause", { paused: false }).catch(() => {});
+    } else {
+      invoke("mpv_set_pause", { paused: true }).catch(() => {});
+    }
+    renderClipStudioDock();
+  };
+
+  const startExport = async () => {
+    if (c.exporting) return;
+    c.exporting = true;
+    c.previewing = false;
+    c.savedPath = null;
+    c.progressPct = 2;
+    c.progressLabel = "Preparing clip…";
+    invoke("mpv_set_pause", { paused: true }).catch(() => {});
+    renderClipStudioDock();
+    try {
+      c.unlisten = await listen("mpv:clip-progress", (ev) => {
+        if (!state.player.clip) return;
+        c.progressPct = Math.max(0, Math.min(100, Number(ev.payload?.percent || 0)));
+        c.progressLabel = ev.payload?.status || "Saving clip…";
+        const lbl = dock.querySelector("#clip-prog-label");
+        const pEl = dock.querySelector("#clip-prog-pct");
+        const fEl = dock.querySelector("#clip-prog-fill");
+        if (lbl) lbl.textContent = c.progressLabel;
+        if (pEl) pEl.textContent = `${c.progressPct}%`;
+        if (fEl) fEl.style.width = `${c.progressPct}%`;
+      });
+      c.savedPath = await invoke("mpv_export_clip", {
+        startSec: c.startSec,
+        endSec: c.endSec,
+        burnSubtitles: c.burnSubs,
+        outputName: baseName,
+      });
+      toast("Clip saved to Videos/Nanami Clips!");
+    } catch (e) {
+      toast(typeof e === "string" ? e : (e?.message || "Could not export clip."));
+    } finally {
+      if (c.unlisten) { try { c.unlisten(); } catch {} c.unlisten = null; }
+      c.exporting = false;
+      if (state.player.clip === c) renderClipStudioDock();
+    }
+  };
+
+  dock.querySelector("#clip-close-btn")?.addEventListener("click", () => { if (!c.exporting) closeClipStudio(); });
+  dock.querySelector("#clip-toggle-collapse")?.addEventListener("click", () => { c.collapsed = !c.collapsed; renderClipStudioDock(); requestAnimationFrame(() => syncMpvRect(true)); });
+  dock.querySelector("#clip-mini-prev")?.addEventListener("click", togglePreview);
+  dock.querySelector("#clip-mini-save")?.addEventListener("click", startExport);
+  dock.querySelector("#clip-preview-btn")?.addEventListener("click", togglePreview);
+  dock.querySelector("#clip-save-btn")?.addEventListener("click", startExport);
+  dock.querySelector("#clip-open-folder")?.addEventListener("click", () => { if (c.savedPath) invoke("open_file_location", { path: c.savedPath }).catch(() => {}); });
+  dock.querySelector("#clip-reset-btn")?.addEventListener("click", () => { c.savedPath = null; renderClipStudioDock(); });
+  dock.querySelector("#clip-set-start")?.addEventListener("click", () => {
+    const pos = p.mpv.position || 0;
+    applyRange(pos, Math.max(pos + 1, c.endSec), pos, true);
   });
+  dock.querySelector("#clip-set-end")?.addEventListener("click", () => {
+    const pos = p.mpv.position || 0;
+    applyRange(Math.min(c.startSec, Math.max(0, pos - 1)), Math.max(1, pos), pos, true);
+  });
+  dock.querySelectorAll("[data-cs]").forEach((b) => b.addEventListener("click", () => {
+    const ns = c.startSec + Number(b.dataset.cs);
+    applyRange(ns, Math.max(ns + 1, c.endSec), Math.max(0, ns), true);
+  }));
+  dock.querySelectorAll("[data-ce]").forEach((b) => b.addEventListener("click", () => {
+    const ne = c.endSec + Number(b.dataset.ce);
+    applyRange(Math.min(c.startSec, Math.max(0, ne - 1)), ne, Math.min(dur, ne), true);
+  }));
+  dock.querySelectorAll("[data-cp]").forEach((b) => b.addEventListener("click", () => {
+    const sec = Number(b.dataset.cp);
+    const ne = Math.min(dur, Math.max(sec, c.endSec));
+    const ns = Math.max(0, ne - sec);
+    applyRange(ns, ne, ns, true);
+  }));
+  dock.querySelector("#clip-full-btn")?.addEventListener("click", () => applyRange(0, dur, 0, true));
+  dock.querySelector("#clip-subs-btn")?.addEventListener("click", () => { c.burnSubs = !c.burnSubs; renderClipStudioDock(); });
+
+  const bar = dock.querySelector("#clip-range-bar");
+  const secFromEvt = (ev) => {
+    const r = bar.getBoundingClientRect();
+    return Math.max(0, Math.min(dur, ((ev.clientX - r.left) / Math.max(1, r.width)) * dur));
+  };
+  bar?.addEventListener("mousedown", (e) => {
+    if (c.exporting) return;
+    e.stopPropagation();
+    const target = e.target;
+    let mode = "seek";
+    if (target.id === "clip-h-start") mode = "start";
+    else if (target.id === "clip-h-end") mode = "end";
+    else if (target.id === "clip-win") mode = "window";
+
+    if (mode === "seek") {
+      const s = secFromEvt(e);
+      liveSeek(s, true);
+      return;
+    }
+    const initSec = secFromEvt(e);
+    const origStart = c.startSec;
+    const origEnd = c.endSec;
+    const origSpan = origEnd - origStart;
+    if (c.previewing) { c.previewing = false; invoke("mpv_set_pause", { paused: true }).catch(() => {}); }
+
+    const onMove = (ev) => {
+      const cur = secFromEvt(ev);
+      if (mode === "start") {
+        const ns = Math.max(0, Math.min(origEnd - 1, cur));
+        applyRange(ns, origEnd, ns, false);
+      } else if (mode === "end") {
+        const ne = Math.max(origStart + 1, Math.min(dur, cur));
+        applyRange(origStart, ne, ne, false);
+      } else if (mode === "window") {
+        const delta = cur - initSec;
+        const ns = Math.max(0, Math.min(dur - origSpan, origStart + delta));
+        applyRange(ns, ns + origSpan, ns, false);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      renderClipStudioDock();
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+
+  requestAnimationFrame(() => syncMpvRect(true));
 }
 
 function closePlayerSheet() {
@@ -3734,6 +3919,7 @@ function handlePhoneBack() {
   if (openSort) { openSort.classList.add("hidden"); return; }
   if (!$("player-sheet-root").classList.contains("hidden")) { closePlayerSheet(); return; }
   if (!$("modal-root").classList.contains("hidden")) { closeModal(); return; }
+  if (state.player.clip) { if (!state.player.clip.exporting) closeClipStudio(); return; }
   if (state.player.active && state.player.pip) { togglePip(false); return; }
   if (state.player.active && state.player.fullscreen) { toggleFullscreen(false); return; }
   if (state.player.active && !state.player.minimized) { closePlayer(); return; }
@@ -3782,7 +3968,7 @@ function installAndroidInertiaScroll() {
 
   window.addEventListener("mousedown", (e) => {
     if (e.button !== 0) return;
-    if (e.target.closest("input, textarea, select, option, .seekbar-track, .volume-slider, .full-slider, [contenteditable='true']")) return;
+    if (e.target.closest("input, textarea, select, option, .seekbar-track, .clip-range-bar, .volume-slider, .full-slider, [contenteditable='true']")) return;
     stopFling();
     activeElY = findScrollable(e.target, "y");
     activeElX = findScrollable(e.target, "x");

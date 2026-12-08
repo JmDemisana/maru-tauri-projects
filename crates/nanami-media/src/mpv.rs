@@ -1206,7 +1206,7 @@ impl NativeMpvPlayer {
         };
 
         let start = start_sec.max(0.0);
-        let end = end_sec.max(start + 0.5).min(start + 180.0);
+        let end = end_sec.max(start + 0.5).min(start + 7200.0);
         let clip_dur = (end - start).max(0.5);
 
         let base_dir = app
