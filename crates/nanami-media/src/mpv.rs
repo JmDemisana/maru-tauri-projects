@@ -180,6 +180,7 @@ impl Drop for MpvRuntime {
 static MPV_EVENT_APP: OnceLock<AppHandle> = OnceLock::new();
 static MPV_CHILD_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static MPV_OWNER_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+static MPV_HUD_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static MPV_LAST_MOUSEMOVE_MS: AtomicU64 = AtomicU64::new(0);
 static MPV_PIP_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -546,14 +547,16 @@ impl NativeMpvPlayer {
                 use windows::Win32::Foundation::{HWND, POINT};
                 use windows::Win32::Graphics::Gdi::ClientToScreen;
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    IsIconic, IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
-                    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+                    GetForegroundWindow, IsIconic, IsWindowVisible, SetWindowPos, ShowWindow,
+                    HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    SWP_SHOWWINDOW, SW_HIDE,
                 };
                 if MPV_PIP_ACTIVE.load(Ordering::SeqCst) {
                     return;
                 }
                 let owner = HWND(owner_raw as *mut c_void);
                 let popup = HWND(hwnd_raw as *mut c_void);
+                let hud_raw = MPV_HUD_HWND_GLOBAL.load(Ordering::Relaxed);
                 let owner_ok = IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool();
                 if owner_ok && rect.visible && rect.width > 0 && rect.height > 0 {
                     let mut pt = POINT {
@@ -561,16 +564,47 @@ impl NativeMpvPlayer {
                         y: rect.y,
                     };
                     let _ = ClientToScreen(owner, &mut pt);
+                    let fg = GetForegroundWindow().0 as isize;
+                    let app_has_focus =
+                        fg == owner_raw || fg == hwnd_raw || (hud_raw != 0 && fg == hud_raw);
+                    let z_after = if app_has_focus {
+                        HWND_TOPMOST
+                    } else {
+                        HWND_NOTOPMOST
+                    };
                     let _ = SetWindowPos(
                         popup,
-                        None,
+                        Some(z_after),
                         pt.x,
                         pt.y,
                         rect.width,
                         rect.height,
-                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
+                    if hud_raw != 0 {
+                        let hud_h = HWND(hud_raw as *mut c_void);
+                        if IsWindowVisible(hud_h).as_bool() {
+                            let _ = SetWindowPos(
+                                hud_h,
+                                Some(z_after),
+                                0,
+                                0,
+                                0,
+                                0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
                 } else {
+                    let _ = SetWindowPos(
+                        popup,
+                        Some(HWND_NOTOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
                     let _ = ShowWindow(popup, SW_HIDE);
                 }
             });
@@ -628,7 +662,7 @@ impl NativeMpvPlayer {
                         | WS_CLIPSIBLINGS
                         | WS_CLIPCHILDREN)
                         .0 as isize;
-                    let pip_ex = (WS_EX_TOPMOST | WS_EX_TOOLWINDOW).0 as isize;
+                    let pip_ex = WS_EX_TOPMOST.0 as isize;
                     let _ = SetWindowLongPtrW(popup, GWL_STYLE, pip_style);
                     let _ = SetWindowLongPtrW(popup, GWL_EXSTYLE, pip_ex);
                     let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
@@ -853,8 +887,10 @@ impl NativeMpvPlayer {
                 use windows::Win32::Graphics::Gdi::ClientToScreen;
                 use windows::Win32::UI::WindowsAndMessaging::{
                     GetClientRect, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT,
-                    HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+                    HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    SWP_SHOWWINDOW, SW_HIDE,
                 };
+                MPV_HUD_HWND_GLOBAL.store(hud_raw, Ordering::Relaxed);
                 let main_h = HWND(main_raw as *mut c_void);
                 let hud_h = HWND(hud_raw as *mut c_void);
                 let _ = SetWindowLongPtrW(hud_h, GWLP_HWNDPARENT, owner_raw);
@@ -867,7 +903,7 @@ impl NativeMpvPlayer {
                     let h = (rc.bottom - rc.top).max(1);
                     let _ = SetWindowPos(
                         hud_h,
-                        Some(HWND_TOP),
+                        Some(HWND_TOPMOST),
                         pt.x,
                         pt.y,
                         w,
@@ -875,6 +911,15 @@ impl NativeMpvPlayer {
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 } else {
+                    let _ = SetWindowPos(
+                        hud_h,
+                        Some(HWND_NOTOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
                     let _ = ShowWindow(hud_h, SW_HIDE);
                 }
             });
