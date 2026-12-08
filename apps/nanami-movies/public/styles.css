@@ -1564,7 +1564,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .player-sheet {
   width: 100%;
-  max-width: 380px;
+  max-width: 360px;
   height: 100%;
   background: rgba(14, 14, 18, 0.97);
   border-left: 1px solid var(--border);

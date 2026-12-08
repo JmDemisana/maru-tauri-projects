@@ -351,7 +351,7 @@ async function syncMpvRect(force = false) {
   let effWidth = r.width;
   if (sheetOpen && !p.minimized) {
     const sheetEl = document.querySelector("#player-sheet-root .player-sheet");
-    const sheetW = sheetEl ? (sheetEl.offsetWidth || 380) : 380;
+    const sheetW = sheetEl ? (sheetEl.offsetWidth || 360) : 360;
     const maxRight = Math.max(r.left, window.innerWidth - sheetW);
     effWidth = Math.max(0, Math.min(r.right, maxRight) - r.left);
   }
@@ -2684,15 +2684,15 @@ async function openSourceAtIndex(idx, userPicked = false) {
 
   try {
     if (src.url && src.url.startsWith("https://")) {
-      p.loadingText = "Loading video…";
+      p.loadingText = "Starting playback…";
       p.loadingSub = "";
       updateWatchOverlayUI();
       await loadIntoMpv(src.url, sid);
     } else {
       const magnet = streamMagnet(src);
       if (!magnet) throw new Error("This source isn't available right now.");
-      p.loadingText = "Loading video…";
-      p.loadingSub = `Trying source ${idx + 1} of ${p.sources.length}`;
+      p.loadingText = `Connecting to Source ${idx + 1} of ${p.sources.length}…`;
+      p.loadingSub = "";
       updateWatchOverlayUI();
       const info = await invoke("torrent_start_stream", {
         magnetUri: magnet,
@@ -2706,16 +2706,18 @@ async function openSourceAtIndex(idx, userPicked = false) {
         return;
       }
       p.torrentId = info.torrentId;
-      p.loadingText = "Loading video…";
-      p.loadingSub = "Preparing playback…";
+      p.loadingText = "Preparing playback…";
+      p.loadingSub = "";
       updateWatchOverlayUI();
       p.statsInterval = setInterval(async () => {
         if (p.sessionId !== sid || !p.active || p.torrentId == null) return;
         const st = await invoke("torrent_stream_stats", { torrentId: p.torrentId }).catch(() => null);
         if (st && !p.mpv.ready && p.sessionId === sid && p.active) {
           p.prebufferPct = Math.min(99, Math.round(st.percent || 0));
-          p.loadingSub = p.prebufferPct > 0 ? `Loading… ${p.prebufferPct}%` : "Preparing playback…";
-          $("video-status-sub").textContent = p.loadingSub;
+          p.loadingText = p.prebufferPct > 0 ? `Buffering… ${p.prebufferPct}%` : "Preparing playback…";
+          p.loadingSub = "";
+          $("video-status-text").textContent = p.loadingText;
+          $("video-status-sub").textContent = "";
           $("video-prebuffer-wrap").classList.remove("hidden");
           $("video-prebuffer-fill").style.width = `${p.prebufferPct}%`;
         }
