@@ -1,7 +1,20 @@
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Duration;
+
+fn shared_http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let built = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+    Ok(CLIENT.get_or_init(|| built))
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,11 +47,7 @@ pub async fn proxy_fetch(req: HttpProxyRequest) -> Result<HttpProxyResponse, Str
     }
 
     let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(20_000).clamp(2_000, 60_000));
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
+    let client = shared_http_client()?;
 
     let method_str = req.method.as_deref().unwrap_or("GET").to_uppercase();
     let method = reqwest::Method::from_bytes(method_str.as_bytes())
@@ -54,7 +63,7 @@ pub async fn proxy_fetch(req: HttpProxyRequest) -> Result<HttpProxyResponse, Str
         }
     }
 
-    let mut builder = client.request(method, parsed).headers(header_map);
+    let mut builder = client.request(method, parsed).timeout(timeout).headers(header_map);
     if let Some(body) = req.body {
         builder = builder.body(body);
     }

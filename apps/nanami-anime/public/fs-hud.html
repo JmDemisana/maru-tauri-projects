@@ -317,9 +317,10 @@
       $("fs-sub").textContent = s.subtitle || "";
       $("btn-prev").classList.toggle("hidden", !s.hasPrev);
       $("btn-next").classList.toggle("hidden", !s.hasNext);
-      const canPip = s.ready !== false;
-      $("btn-phone-pip").classList.toggle("hidden", !canPip);
-      $("btn-pip").classList.toggle("hidden", !canPip);
+      const isReady = s.ready !== false;
+      $("btn-phone-pip").classList.toggle("hidden", !isReady);
+      $("btn-pip").classList.toggle("hidden", !isReady);
+      $("btn-clip").classList.toggle("hidden", !isReady);
 
       $("ic-play").innerHTML = s.paused
         ? '<path d="M8 5v14l11-7z"/>'
@@ -361,7 +362,7 @@
       } else {
         skipBtn.classList.add("hidden");
       }
-      $("btn-skip-85").classList.toggle("hidden", !!s.activeSkipLabel || !!s.upNextLabel);
+      $("btn-skip-85").classList.toggle("hidden", !isReady || !!s.activeSkipLabel || !!s.upNextLabel);
       const upBtn = $("btn-upnext");
       if (s.upNextLabel) {
         upBtn.textContent = s.upNextLabel;

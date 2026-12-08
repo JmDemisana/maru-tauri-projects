@@ -10,6 +10,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
@@ -83,6 +84,7 @@ pub struct TorrentEngine {
     cache_dir: PathBuf,
     vault_dir: PathBuf,
     inner: Arc<Mutex<Option<EngineInner>>>,
+    stream_gen: Arc<AtomicU64>,
 }
 
 impl TorrentEngine {
@@ -93,6 +95,7 @@ impl TorrentEngine {
             cache_dir,
             vault_dir,
             inner: Arc::new(Mutex::new(None)),
+            stream_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -165,6 +168,7 @@ impl TorrentEngine {
         episode: Option<i32>,
     ) -> Result<ActiveStreamInfo, String> {
         self.ensure_started().await?;
+        let my_gen = self.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let (api, session, port, prev_id) = {
             let mut guard = self.inner.lock().await;
             let eng = guard.as_mut().ok_or("Torrent engine unavailable")?;
@@ -189,6 +193,10 @@ impl TorrentEngine {
             .api_add_torrent(AddTorrent::from_url(&magnet_uri), Some(list_opts))
             .await
             .map_err(|e| format!("Could not resolve torrent metadata: {e}"))?;
+
+        if self.stream_gen.load(Ordering::SeqCst) != my_gen {
+            return Err("Stream cancelled.".into());
+        }
 
         let files = listed.details.files.unwrap_or_default();
         let chosen_idx = choose_video_file_index(
@@ -221,9 +229,19 @@ impl TorrentEngine {
             .id
             .ok_or_else(|| "Torrent engine did not return a stream ID.".to_string())?;
 
+        if self.stream_gen.load(Ordering::SeqCst) != my_gen {
+            let _ = session.delete(TorrentIdOrHash::Id(torrent_id), true).await;
+            return Err("Stream cancelled.".into());
+        }
+
         {
             let mut guard = self.inner.lock().await;
             if let Some(eng) = guard.as_mut() {
+                if self.stream_gen.load(Ordering::SeqCst) != my_gen {
+                    drop(guard);
+                    let _ = session.delete(TorrentIdOrHash::Id(torrent_id), true).await;
+                    return Err("Stream cancelled.".into());
+                }
                 eng.active_stream_torrent = Some(torrent_id);
             }
         }
@@ -238,6 +256,7 @@ impl TorrentEngine {
     }
 
     pub async fn stop_stream(&self) -> Result<(), String> {
+        self.stream_gen.fetch_add(1, Ordering::SeqCst);
         let (session, prev_id) = {
             let mut guard = self.inner.lock().await;
             let Some(eng) = guard.as_mut() else {
@@ -289,27 +308,39 @@ impl TorrentEngine {
     pub async fn get_completed_file(
         &self,
         key: &str,
-        _series_id: &str,
-        _season: Option<i32>,
-        _episode: Option<i32>,
+        series_id: &str,
+        season: Option<i32>,
+        episode: Option<i32>,
     ) -> Result<Option<DownloadItem>, String> {
         self.ensure_started().await?;
         let guard = self.inner.lock().await;
         let Some(eng) = guard.as_ref() else {
             return Ok(None);
         };
-        if let Some(exact) = eng
-            .downloads
-            .iter()
-            .find(|d| d.key == key && d.state == "COMPLETE")
-        {
-            if exact
-                .file_path
+        let has_file = |d: &DownloadItem| {
+            d.file_path
                 .as_deref()
                 .map(|p| Path::new(p).is_file())
                 .unwrap_or(false)
-            {
-                return Ok(Some(exact.clone()));
+        };
+        if let Some(exact) = eng
+            .downloads
+            .iter()
+            .find(|d| d.key == key && d.state == "COMPLETE" && has_file(d))
+        {
+            return Ok(Some(exact.clone()));
+        }
+        if let Some(ep) = episode {
+            if !series_id.is_empty() {
+                if let Some(multi) = eng.downloads.iter().find(|d| {
+                    d.state == "COMPLETE"
+                        && d.series_id == series_id
+                        && (season.is_none() || d.season == season)
+                        && d.covered_episodes.contains(&ep)
+                        && has_file(d)
+                }) {
+                    return Ok(Some(multi.clone()));
+                }
             }
         }
         Ok(None)
@@ -470,12 +501,32 @@ async fn download_direct_to_vault(
         .map_err(|e| e.to_string())?;
     use tokio::io::AsyncWriteExt;
     let mut written: u64 = 0;
+    let mut chunks_since_check: u32 = 0;
     while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        chunks_since_check += 1;
+        if chunks_since_check >= 8 {
+            chunks_since_check = 0;
+            let still_active = {
+                let guard = inner_arc.lock().await;
+                guard
+                    .as_ref()
+                    .map(|e| e.downloads.iter().any(|d| d.key == key && d.state == "DOWNLOADING"))
+                    .unwrap_or(false)
+            };
+            if !still_active {
+                drop(file);
+                let _ = tokio::fs::remove_file(&dest).await;
+                return Err("Download canceled.".into());
+            }
+        }
         file.write_all(&chunk).await.map_err(|e| e.to_string())?;
         written += chunk.len() as u64;
         if let Ok(mut guard) = inner_arc.try_lock() {
             if let Some(eng) = guard.as_mut() {
                 if let Some(d) = eng.downloads.iter_mut().find(|d| d.key == key) {
+                    let denom = total.max(written).max(1);
+                    let pct = ((written as f64 / denom as f64) * 100.0).clamp(0.0, 100.0) as u64;
+                    d.message = Some(format!("Downloading… {pct}%"));
                     d.progress = Some(DownloadProgress {
                         bytes: written,
                         total: total.max(written),
@@ -591,7 +642,7 @@ async fn download_torrent_to_vault(
                     } else {
                         0
                     };
-                    d.message = Some(format!("{pct}% • {peers} peers"));
+                    d.message = Some(format!("Downloading… {pct}%"));
                     d.progress = Some(DownloadProgress {
                         bytes: stats.progress_bytes,
                         total: stats.total_bytes,
@@ -705,14 +756,14 @@ pub fn choose_video_file_index(
 fn matches_episode_filename(name: &str, season: i32, episode: i32) -> bool {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let exact = format!(
-        r"(?i)(?:^|[^a-z0-9])(?:s0*{season}[ ._\-]*e0*{episode}|0*{season}x0*{episode})(?!\d)"
+        r"(?i)(?:^|[^a-z0-9])(?:s0*{season}[ ._\-]*e0*{episode}|0*{season}x0*{episode})(?:$|[^0-9])"
     );
     if Regex::new(&exact).map(|r| r.is_match(base)).unwrap_or(false) {
         return true;
     }
     // Also match multi-episode ranges like S01E01-E02, S01E01E02, 1x01-02
     if let Ok(re) = Regex::new(
-        r"(?i)(?:^|[^a-z0-9])s0*(\d{1,3})[ ._\-]*e0*(\d{1,3})\s*(?:[-–+&]|to)\s*(?:e0*)?(\d{1,3})(?!\d)",
+        r"(?i)(?:^|[^a-z0-9])s0*(\d{1,3})[ ._\-]*e0*(\d{1,3})\s*(?:[-–+&]|to)\s*(?:e0*)?(\d{1,3})(?:$|[^0-9])",
     ) {
         if let Some(cap) = re.captures(base) {
             let s: i32 = cap[1].parse().unwrap_or(-1);
@@ -723,7 +774,7 @@ fn matches_episode_filename(name: &str, season: i32, episode: i32) -> bool {
             }
         }
     }
-    if let Ok(re) = Regex::new(r"(?i)(?:^|[^a-z0-9])s0*(\d{1,3})((?:[ ._\-]*e0*\d{1,3}){2,4})(?!\d)") {
+    if let Ok(re) = Regex::new(r"(?i)(?:^|[^a-z0-9])s0*(\d{1,3})((?:[ ._\-]*e0*\d{1,3}){2,4})(?:$|[^0-9])") {
         if let Some(cap) = re.captures(base) {
             let s: i32 = cap[1].parse().unwrap_or(-1);
             if s == season {
@@ -742,6 +793,28 @@ fn matches_episode_filename(name: &str, season: i32, episode: i32) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{choose_video_file_index, matches_episode_filename};
+
+    #[test]
+    fn episode_filename_matching_works_without_lookahead() {
+        assert!(matches_episode_filename("Show.S01E01.1080p.mkv", 1, 1));
+        assert!(matches_episode_filename("Show.1x02.720p.mkv", 1, 2));
+        assert!(!matches_episode_filename("Show.S01E10.1080p.mkv", 1, 1));
+        assert!(matches_episode_filename("Show.S01E01-E02.mkv", 1, 2));
+        assert!(matches_episode_filename("Show.S02E05E06.mkv", 2, 6));
+        let files = [
+            ("Season 1/Show.S01E01.mkv", 1_000_000_000u64),
+            ("Season 1/Show.S01E02.mkv", 500_000_000u64),
+        ];
+        assert_eq!(
+            choose_video_file_index(&files, None, None, Some(1), Some(2)).unwrap(),
+            1
+        );
+    }
 }
 
 async fn handle_stream_request(

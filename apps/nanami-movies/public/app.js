@@ -167,6 +167,7 @@ const ICONS = {
   pause: `<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>`,
   add: `<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>`,
   check: `<path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>`,
+  checkCircle: `<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"/>`,
   info: `<path d="M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z"/>`,
   download: `<path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>`,
   downloadDone: `<path d="M5 18h14v2H5v-2zm4.6-2.7L5 10.7l2-1.9 2.6 2.6L17 4l2 2-9.4 9.3z"/>`,
@@ -2559,6 +2560,7 @@ async function startPlayback(title, episode = null) {
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
   $("watch-advisory-strip").classList.add("hidden");
+  if (p.clip?.exporting) invoke("mpv_cancel_clip").catch(() => {});
   closeClipStudio();
   if (p.pip) await togglePip(false);
   await invoke("mpv_stop").catch(() => {});
@@ -2761,6 +2763,7 @@ async function loadIntoMpv(urlOrPath, sid = state.player.sessionId) {
 async function closePlayer() {
   const p = state.player;
   p.sessionId = (p.sessionId || 0) + 1;
+  if (p.clip?.exporting) invoke("mpv_cancel_clip").catch(() => {});
   closeClipStudio();
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
@@ -2786,6 +2789,11 @@ async function closePlayer() {
 async function minimizePlayer(mini) {
   const p = state.player;
   if (!p.active) return;
+  if (mini && p.clip?.exporting) {
+    toast("Wait for clip export to finish first.");
+    return;
+  }
+  if (mini && p.clip) closeClipStudio();
   if (!mini && p.pip) await togglePip(false);
   if (mini && p.fullscreen) await toggleFullscreen(false);
   p.minimized = mini;
@@ -2798,6 +2806,11 @@ async function togglePip(force) {
   if (!p.active && force !== false) return;
   const next = typeof force === "boolean" ? force : !p.pip;
   if (next === !!p.pip) return;
+  if (next && p.clip?.exporting) {
+    toast("Wait for clip export to finish first.");
+    return;
+  }
+  if (next && p.clip) closeClipStudio();
   if (next && !p.mpv?.ready) {
     toast("Wait for the video to finish loading first.");
     return;
@@ -2925,6 +2938,7 @@ function pulseFullscreenDeck() {
 async function toggleFullscreen(force) {
   const p = state.player;
   const next = typeof force === "boolean" ? force : !p.fullscreen;
+  if (next && p.clip) return;
   p.fullscreen = next;
   if (!next) {
     if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
@@ -3006,6 +3020,7 @@ function handleMpvStateUpdate(snap) {
     if (nextEp) {
       p.nextCountdown = 8;
       updateContextBanner();
+      if (p.fullscreen && p.fsHudVisible) emitFsHudState();
       p.nextTimer = setInterval(() => {
         if (!p.active || p.nextCountdown == null) { clearNextCountdown(); return; }
         p.nextCountdown--;
@@ -3014,6 +3029,7 @@ function handleMpvStateUpdate(snap) {
           startPlayback(p.title, nextEp);
         } else {
           updateContextBanner();
+          if (p.fullscreen && p.fsHudVisible) emitFsHudState();
         }
       }, 1000);
     }
@@ -3403,13 +3419,27 @@ function updateClipStudioPlayhead(snap) {
   }
 }
 
+function toggleClipStudioPreview() {
+  const c = state.player.clip;
+  if (!c || c.exporting) return;
+  c.previewing = !c.previewing;
+  c.previewToggledAt = Date.now();
+  if (c.previewing) {
+    invoke("mpv_seek", { seconds: c.startSec }).catch(() => {});
+    invoke("mpv_set_pause", { paused: false }).catch(() => {});
+  } else {
+    invoke("mpv_set_pause", { paused: true }).catch(() => {});
+  }
+  renderClipStudioDock();
+}
+
 function openClipStudioModal() {
   const p = state.player;
   if (!p.active || !p.mpv.ready) {
     toast("Wait for the video to start playing before clipping.");
     return;
   }
-  if (p.clip) { closeClipStudio(); return; }
+  if (p.clip) { if (!p.clip.exporting) closeClipStudio(); return; }
   if (p.fullscreen) toggleFullscreen(false);
   if (p.minimized) minimizePlayer(false);
   if (p.pip) togglePip(false);
@@ -3513,10 +3543,13 @@ function renderClipStudioDock() {
     ` : ""}
 
     ${c.exporting ? `
-      <div style="display:flex;flex-direction:column;gap:6px">
-        <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
-          <span id="clip-prog-label">${esc(c.progressLabel)}</span>
-          <span id="clip-prog-pct">${c.progressPct}%</span>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted)">
+          <span id="clip-prog-label" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.progressLabel)}</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-shrink:0">
+            <span id="clip-prog-pct" style="font-variant-numeric:tabular-nums;font-weight:700;color:#fff">${c.progressPct}%</span>
+            <button id="clip-cancel-btn" class="clip-head-btn" style="border-color:rgba(229,9,20,0.5);color:#FF8B80">Cancel Export</button>
+          </div>
         </div>
         <div class="clip-progress-track"><div id="clip-prog-fill" class="clip-progress-fill" style="width:${c.progressPct}%"></div></div>
       </div>
@@ -3568,18 +3601,7 @@ function renderClipStudioDock() {
     }
   };
 
-  const togglePreview = () => {
-    if (c.exporting) return;
-    c.previewing = !c.previewing;
-    c.previewToggledAt = Date.now();
-    if (c.previewing) {
-      invoke("mpv_seek", { seconds: c.startSec }).catch(() => {});
-      invoke("mpv_set_pause", { paused: false }).catch(() => {});
-    } else {
-      invoke("mpv_set_pause", { paused: true }).catch(() => {});
-    }
-    renderClipStudioDock();
-  };
+  const togglePreview = toggleClipStudioPreview;
 
   const startExport = async () => {
     if (c.exporting) return;
@@ -3619,6 +3641,13 @@ function renderClipStudioDock() {
   };
 
   dock.querySelector("#clip-close-btn")?.addEventListener("click", () => { if (!c.exporting) closeClipStudio(); });
+  dock.querySelector("#clip-cancel-btn")?.addEventListener("click", () => {
+    if (!c.exporting) return;
+    c.progressLabel = "Cancelling export…";
+    const lbl = dock.querySelector("#clip-prog-label");
+    if (lbl) lbl.textContent = c.progressLabel;
+    invoke("mpv_cancel_clip").catch(() => {});
+  });
   dock.querySelector("#clip-toggle-collapse")?.addEventListener("click", () => { c.collapsed = !c.collapsed; renderClipStudioDock(); requestAnimationFrame(() => syncMpvRect(true)); });
   dock.querySelector("#clip-mini-prev")?.addEventListener("click", togglePreview);
   dock.querySelector("#clip-mini-save")?.addEventListener("click", startExport);
@@ -3826,6 +3855,7 @@ function openPlayerSheet(focusSection = null) {
   root.querySelectorAll("[data-ps-spd]").forEach((b) => b.addEventListener("click", () => {
     const val = parseFloat(b.dataset.psSpd);
     s.defaultSpeed = val; saveStore("settings", s);
+    p.mpv.speed = val;
     invoke("mpv_set_speed", { speed: val }).catch(() => {});
     openPlayerSheet("speed");
   }));
@@ -3838,7 +3868,9 @@ function openPlayerSheet(focusSection = null) {
   root.querySelector("#ps-skip").addEventListener("change", (e) => { s.autoSkipIntro = e.target.checked; saveStore("settings", s); });
   root.querySelector("#ps-prog").addEventListener("change", (e) => { s.persistentProgress = e.target.checked; saveStore("settings", s); });
   root.querySelectorAll("[data-ps-aid]").forEach((b) => b.addEventListener("click", () => {
-    invoke("mpv_set_audio_track", { id: parseInt(b.dataset.psAid, 10) }).catch(() => {});
+    const id = parseInt(b.dataset.psAid, 10);
+    for (const t of p.mpv.audioTracks || []) t.selected = (t.id === id);
+    invoke("mpv_set_audio_track", { id }).catch(() => {});
     closePlayerSheet();
   }));
   root.querySelectorAll("[data-ps-subsz]").forEach((b) => b.addEventListener("click", () => {
@@ -3851,8 +3883,10 @@ function openPlayerSheet(focusSection = null) {
     invoke("mpv_set_sub_style", { scale: s.subScale, blackFill: s.subBlackFill }).catch(() => {});
   });
   root.querySelectorAll("[data-ps-sid]").forEach((b) => b.addEventListener("click", () => {
+    const id = parseInt(b.dataset.psSid, 10);
     p.activeExtSubUrl = null;
-    invoke("mpv_set_sub_track", { id: parseInt(b.dataset.psSid, 10) }).catch(() => {});
+    for (const t of p.mpv.subTracks || []) t.selected = (id > 0 && t.id === id);
+    invoke("mpv_set_sub_track", { id }).catch(() => {});
     closePlayerSheet();
   }));
   root.querySelectorAll("[data-ps-ext]").forEach((b) => b.addEventListener("click", () => {
@@ -4188,6 +4222,7 @@ async function init() {
     const next = speeds[(idx + delta + speeds.length) % speeds.length];
     state.settings.defaultSpeed = next;
     saveStore("settings", state.settings);
+    state.player.mpv.speed = next;
     invoke("mpv_set_speed", { speed: next }).catch(() => {});
     toast(`Speed ${next}×`);
   };
@@ -4262,6 +4297,7 @@ async function init() {
     if (videoClickTimer) { clearTimeout(videoClickTimer); videoClickTimer = null; }
     videoClickTimer = setTimeout(() => {
       videoClickTimer = null;
+      if (state.player.clip) { toggleClipStudioPreview(); return; }
       if (state.player.pip) {
         invoke("mpv_toggle_pause").catch(() => {});
       } else if (state.player.minimized) minimizePlayer(false);
@@ -4273,6 +4309,7 @@ async function init() {
   });
   await listen("mpv:video-dblclick", () => {
     if (videoClickTimer) { clearTimeout(videoClickTimer); videoClickTimer = null; }
+    if (state.player.clip) return;
     if (state.player.pip) togglePip(false);
     else if (!state.player.minimized) toggleFullscreen();
   });
@@ -4289,10 +4326,17 @@ async function init() {
   await listen("mpv:pip-hover", () => {
     if (state.player.active && state.player.pip) setPipHudVisible(true);
   });
+  await listen("mpv:pip-leave", () => {
+    if (state.player.active && state.player.pip) setPipHudVisible(false);
+  });
   await listen("mpv:video-key", (ev) => {
     const act = ev.payload;
     if (!state.player.active) return;
     if (act === "escape") { handlePhoneBack(); return; }
+    if (state.player.clip) {
+      if (act === "toggle-pause") toggleClipStudioPreview();
+      return;
+    }
     if (act === "toggle-pause") { invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); return; }
     if (act === "toggle-fs") { if (state.player.pip) togglePip(false); else if (!state.player.minimized) toggleFullscreen(); return; }
     if (act === "seek-back") { invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); return; }
@@ -4365,7 +4409,10 @@ async function init() {
 
   window.addEventListener("keydown", (e) => {
     const inInput = document.activeElement && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
+    const modalOpen = !$("modal-root").classList.contains("hidden");
+    const clipOpen = Boolean(state.player.clip);
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (clipOpen || modalOpen) return;
       e.preventDefault();
       state.tab = "search";
       state.detailStack = [];
@@ -4373,14 +4420,24 @@ async function init() {
       renderCurrentView({ focusSearch: true });
       return;
     }
-    if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); navigateBack(); return; }
+    if (e.altKey && e.key === "ArrowLeft") {
+      if (clipOpen || modalOpen) return;
+      e.preventDefault();
+      navigateBack();
+      return;
+    }
     if (inInput) return;
     if (e.key === "Escape") {
       handlePhoneBack();
       return;
     }
+    if (modalOpen) return;
     if (!state.player.active || state.player.minimized) return;
     const k = e.key.toLowerCase();
+    if (clipOpen) {
+      if (e.key === " " || k === "k") { e.preventDefault(); toggleClipStudioPreview(); }
+      return;
+    }
     if (e.key === " " || k === "k") { e.preventDefault(); invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); }
     else if (e.key === "ArrowLeft" || k === "j") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}); }
     else if (e.key === "ArrowRight" || k === "l") { e.preventDefault(); invoke("mpv_seek_relative", { deltaSeconds: 10 }).catch(() => {}); }

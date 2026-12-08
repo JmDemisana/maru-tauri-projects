@@ -1013,14 +1013,21 @@ export async function toggleFollowUser(userId, token) {
 }
 
 export async function uploadImageToCatbox(file) {
-  const fd = new FormData();
-  fd.append("reqtype", "fileupload");
-  fd.append("fileToUpload", file);
-  const res = await fetch("https://catbox.moe/user/api.php", { method: "POST", body: fd });
-  if (!res.ok) throw new Error(`Upload failed (${res.status})`);
-  const url = (await res.text()).trim();
-  if (!/^https?:\/\//i.test(url)) throw new Error(url || "Catbox rejected upload");
-  return url;
+  const base64Data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error("Could not read image file."));
+    reader.readAsDataURL(file);
+  });
+  return invoke("http_upload_catbox", {
+    fileName: file.name || "upload.png",
+    mimeType: file.type || "application/octet-stream",
+    base64Data,
+  });
 }
 
 // ============================================================================
@@ -1377,7 +1384,13 @@ export async function findAnimeSources(anime, mapping, epNum, preferDub = false,
 export async function findAnimeSubtitles(anime, mapping, epNum) {
   if (!mapping?.imdbId) return [];
   const isMovie = anime.format === "MOVIE";
-  const id = isMovie ? mapping.imdbId : `${mapping.imdbId}:${mapping.seasonNumber || 1}:${epNum}`;
+  const epMeta = (mapping.episodes || []).find((e) => e.number === epNum);
+  const expectedSeason = (epMeta?.hasExplicitSeason ? epMeta.seasonNumber : null)
+    || (mapping.seasonNumber > 1 ? mapping.seasonNumber : null)
+    || epMeta?.seasonNumber
+    || 1;
+  const tvdbEp = epMeta?.tvdbEpisodeNumber || epNum;
+  const id = isMovie ? mapping.imdbId : `${mapping.imdbId}:${expectedSeason}:${tvdbEp}`;
   for (const base of OPENSUBS) {
     try {
       const doc = await proxyJson(`${base}/subtitles/${isMovie ? "movie" : "series"}/${id}.json`, { timeoutMs: 7000 });

@@ -327,22 +327,21 @@
       root.style.cursor = edge ? edgeCursor[edge] : "grab";
     });
 
-    let dragMoved = false;
+    let lastDragAt = 0;
     root.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       if (e.target.closest("button, .seek-track")) return;
       const edge = detectEdge(e);
       if (edge) {
-        dragMoved = true;
+        lastDragAt = Date.now();
         invoke("pip_start_resize", { edge }).catch(() => {});
         return;
       }
-      dragMoved = false;
       const sx = e.clientX;
       const sy = e.clientY;
       const onMove = (ev) => {
         if (Math.hypot(ev.clientX - sx, ev.clientY - sy) >= 4) {
-          dragMoved = true;
+          lastDragAt = Date.now();
           window.removeEventListener("mousemove", onMove);
           window.removeEventListener("mouseup", onUp);
           if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
@@ -358,7 +357,8 @@
     });
 
     root.addEventListener("click", (e) => {
-      if (e.target.closest("button, .seek-track") || dragMoved) { dragMoved = false; return; }
+      if (e.target.closest("button, .seek-track")) return;
+      if (Date.now() - lastDragAt < 180) return;
       if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; return; }
       clickTimer = setTimeout(() => { clickTimer = null; send("toggle-pause"); }, 200);
     });
@@ -370,6 +370,14 @@
 
     document.addEventListener("mouseleave", () => {
       if (!scrubbing) send("hide-hud");
+    });
+    window.addEventListener("blur", () => {
+      setTimeout(() => {
+        if (scrubbing) return;
+        invoke("pip_cursor_inside")
+          .then((inside) => { if (!inside) send("hide-hud"); })
+          .catch(() => {});
+      }, 80);
     });
     window.addEventListener("contextmenu", (e) => e.preventDefault());
     window.addEventListener("dragstart", (e) => e.preventDefault());

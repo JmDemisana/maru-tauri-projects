@@ -213,12 +213,12 @@ unsafe extern "system" fn mpv_child_wndproc(
     use windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{FillRect, GetStockObject, BLACK_BRUSH, HBRUSH};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetClientRect, GetWindowRect, IsWindowVisible, SetForegroundWindow,
-        SetWindowPos, ShowWindow, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
-        HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOPMOST, MA_NOACTIVATE, MINMAXINFO,
-        SWP_NOACTIVATE, SW_SHOW, WM_CLOSE, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-        WM_NCCALCSIZE, WM_NCHITTEST, WM_WINDOWPOSCHANGED,
+        DefWindowProcW, GetClientRect, GetCursorPos, GetWindowRect, IsWindowVisible,
+        SetForegroundWindow, SetWindowPos, ShowWindow, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOPMOST, MA_NOACTIVATE,
+        MINMAXINFO, SWP_NOACTIVATE, SW_SHOW, WM_CLOSE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
+        WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_WINDOWPOSCHANGED,
     };
 
     match msg {
@@ -291,6 +291,22 @@ unsafe extern "system" fn mpv_child_wndproc(
                 }
             }
             res
+        }
+        WM_EXITSIZEMOVE => {
+            if MPV_PIP_ACTIVE.load(Ordering::Relaxed) {
+                let mut rc = RECT::default();
+                let mut pt = POINT::default();
+                if GetWindowRect(hwnd, &mut rc).is_ok() && GetCursorPos(&mut pt).is_ok() {
+                    let inside =
+                        pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
+                    if !inside {
+                        if let Some(app) = MPV_EVENT_APP.get() {
+                            let _ = app.emit("mpv:pip-leave", ());
+                        }
+                    }
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEACTIVATE => {
             if MPV_PIP_ACTIVE.load(Ordering::Relaxed) {
@@ -517,6 +533,7 @@ pub struct NativeMpvPlayer {
     init_error: Arc<Mutex<Option<String>>>,
     last_rect: Arc<Mutex<Option<MpvRect>>>,
     pip_mode: Arc<AtomicBool>,
+    clip_cancel: Arc<AtomicBool>,
 }
 
 impl Default for NativeMpvPlayer {
@@ -533,6 +550,7 @@ impl NativeMpvPlayer {
             init_error: Arc::new(Mutex::new(None)),
             last_rect: Arc::new(Mutex::new(None)),
             pip_mode: Arc::new(AtomicBool::new(false)),
+            clip_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -1185,6 +1203,34 @@ impl NativeMpvPlayer {
         }
     }
 
+    pub fn pip_cursor_inside(&self) -> bool {
+        let video_hwnd = self.child_hwnd();
+        if video_hwnd == 0 || !self.pip_mode.load(Ordering::SeqCst) {
+            return false;
+        }
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows::Win32::Foundation::{HWND, POINT, RECT};
+            use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+            let mut rc = RECT::default();
+            let mut pt = POINT::default();
+            if GetWindowRect(HWND(video_hwnd as *mut c_void), &mut rc).is_ok()
+                && GetCursorPos(&mut pt).is_ok()
+            {
+                return pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
+            }
+            false
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            false
+        }
+    }
+
+    pub fn cancel_clip(&self) {
+        self.clip_cancel.store(true, Ordering::SeqCst);
+    }
+
     pub fn export_clip(
         &self,
         app: &AppHandle,
@@ -1193,7 +1239,8 @@ impl NativeMpvPlayer {
         burn_subtitles: bool,
         output_name: String,
     ) -> Result<String, String> {
-        let (syms, media_url, active_aid, active_sid, ext_sub) = {
+        self.clip_cancel.store(false, Ordering::SeqCst);
+        let (syms, media_url, active_aid, active_sid, ext_sub, ext_sub_selected, sub_scale, sub_back) = {
             let guard = self.runtime.lock().map_err(|_| "Player unavailable")?;
             let rt = guard.as_ref().ok_or("No video is currently loaded.")?;
             let url = rt
@@ -1202,7 +1249,20 @@ impl NativeMpvPlayer {
                 .ok_or("No active video stream to clip.")?;
             let aid = rt.get_prop_str("aid");
             let sid = rt.get_prop_str("sid");
-            (rt.syms.clone(), url, aid, sid, rt.external_sub_url.clone())
+            let sub_scale = rt.get_prop_str("sub-scale");
+            let sub_back = rt.get_prop_str("sub-back-color");
+            let (_, sub_tracks) = parse_track_list(rt.get_prop_str("track-list").as_deref());
+            let ext_selected = sub_tracks.iter().any(|t| t.selected && t.external);
+            (
+                rt.syms.clone(),
+                url,
+                aid,
+                sid,
+                rt.external_sub_url.clone(),
+                ext_selected,
+                sub_scale,
+                sub_back,
+            )
         };
 
         let start = start_sec.max(0.0);
@@ -1281,15 +1341,25 @@ impl NativeMpvPlayer {
             }
         }
         if burn_subtitles {
-            if let Some(ext) = ext_sub.as_deref() {
-                set_opt("sub-file", ext);
-            }
-            if let Some(sid) = active_sid.as_deref() {
+            if ext_sub_selected {
+                if let Some(ext) = ext_sub.as_deref() {
+                    set_opt("sub-file", ext);
+                    set_opt("sid", "auto");
+                }
+            } else if let Some(sid) = active_sid.as_deref() {
                 if sid != "no" && sid != "0" && !sid.is_empty() {
                     set_opt("sid", sid);
                 }
             }
-            set_opt("sub-back-color", "#BE000000");
+            if let Some(sc) = sub_scale.as_deref() {
+                if !sc.is_empty() {
+                    set_opt("sub-scale", sc);
+                }
+            }
+            set_opt(
+                "sub-back-color",
+                sub_back.as_deref().unwrap_or("#BE000000"),
+            );
             set_opt("sub-border-size", "2");
         } else {
             set_opt("sid", "no");
@@ -1324,11 +1394,19 @@ impl NativeMpvPlayer {
         }
 
         let started_at = std::time::Instant::now();
+        let max_timeout = Duration::from_secs((clip_dur * 3.0).clamp(300.0, 3600.0) as u64);
         let time_key = CString::new("time-pos").unwrap();
         let mut last_pct: i32 = 2;
+        let mut cancelled = false;
+        let mut timed_out = false;
 
         loop {
-            if started_at.elapsed() > Duration::from_secs(240) {
+            if self.clip_cancel.load(Ordering::SeqCst) {
+                cancelled = true;
+                break;
+            }
+            if started_at.elapsed() > max_timeout {
+                timed_out = true;
                 break;
             }
             let ev_ptr = unsafe { (syms.wait_event)(handle, 0.25) };
@@ -1363,6 +1441,19 @@ impl NativeMpvPlayer {
 
         unsafe {
             (syms.terminate_destroy)(handle);
+        }
+
+        if cancelled {
+            let _ = std::fs::remove_file(&out_path);
+            let _ = app.emit(
+                "mpv:clip-progress",
+                serde_json::json!({ "percent": 0, "status": "Clip export cancelled." }),
+            );
+            return Err("Clip export cancelled.".into());
+        }
+        if timed_out {
+            let _ = std::fs::remove_file(&out_path);
+            return Err("Clip export timed out before finishing. Try a shorter clip or wait for more buffering.".into());
         }
 
         let ok_file = std::fs::metadata(&out_path)

@@ -1,4 +1,6 @@
-use nanami_media::http::{proxy_fetch, HttpProxyRequest, HttpProxyResponse};
+use nanami_media::http::{
+    proxy_fetch, upload_catbox_base64, HttpProxyRequest, HttpProxyResponse,
+};
 use nanami_media::mpv::{
     adjust_system_volume, MpvRect, MpvStateSnapshot, NativeMpvPlayer, SharedInstanceGuard,
 };
@@ -28,6 +30,15 @@ struct AppRuntime {
 #[tauri::command]
 async fn http_fetch(req: HttpProxyRequest) -> Result<HttpProxyResponse, String> {
     proxy_fetch(req).await
+}
+
+#[tauri::command]
+async fn http_upload_catbox(
+    file_name: String,
+    mime_type: String,
+    base64_data: String,
+) -> Result<String, String> {
+    upload_catbox_base64(file_name, mime_type, base64_data).await
 }
 
 #[tauri::command]
@@ -173,6 +184,11 @@ async fn mpv_export_clip(
 }
 
 #[tauri::command]
+fn mpv_cancel_clip(state: State<'_, AppRuntime>) {
+    state.mpv.cancel_clip();
+}
+
+#[tauri::command]
 fn open_file_location(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -263,6 +279,11 @@ fn pip_start_resize(app: AppHandle, state: State<'_, AppRuntime>, edge: String) 
         _ => return,
     };
     state.mpv.pip_start_hit(&app, ht);
+}
+
+#[tauri::command]
+fn pip_cursor_inside(state: State<'_, AppRuntime>) -> bool {
+    state.mpv.pip_cursor_inside()
 }
 
 #[tauri::command]
@@ -451,6 +472,12 @@ async fn install_app_update(
     expected_sha256: String,
 ) -> Result<(), String> {
     let installer = download_verified_installer(&state.updater, &expected_sha256).await?;
+    if let Some(hud) = app.get_webview_window("fs-hud") {
+        let _ = hud.destroy();
+    }
+    if let Some(hud) = app.get_webview_window("pip-hud") {
+        let _ = hud.destroy();
+    }
     let _ = state.mpv.stop(&app);
     let _ = state.torrent.stop_stream().await;
     launch_installer_and_exit(&installer)?;
@@ -536,6 +563,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             http_fetch,
+            http_upload_catbox,
             mpv_load,
             mpv_stop,
             mpv_set_rect,
@@ -555,11 +583,13 @@ pub fn run() {
             mpv_set_video_fit,
             mpv_snapshot,
             mpv_export_clip,
+            mpv_cancel_clip,
             open_file_location,
             fs_hud_set_visible,
             pip_hud_set_visible,
             pip_start_drag,
             pip_start_resize,
+            pip_cursor_inside,
             torrent_start_stream,
             torrent_stop_stream,
             torrent_stream_stats,

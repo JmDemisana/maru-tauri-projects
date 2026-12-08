@@ -60,24 +60,49 @@ pub struct UpdateCheckResult {
     pub release_url: String,
 }
 
-fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let core = raw
-        .trim()
-        .trim_start_matches(['v', 'V'])
-        .split(['-', '+'])
-        .next()?
-        .trim();
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64, u8, u64)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let without_build = trimmed.split('+').next()?.trim();
+    let mut split_pre = without_build.splitn(2, '-');
+    let core = split_pre.next()?.trim();
+    let pre = split_pre.next().map(str::trim).filter(|s| !s.is_empty());
+
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
     let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
+
+    let (is_stable, pre_num) = match pre {
+        None => (1u8, 0u64),
+        Some(p) => {
+            let num = p
+                .rsplit(['.', '-', '_'])
+                .find_map(|tok| tok.parse::<u64>().ok())
+                .unwrap_or(0);
+            (0u8, num)
+        }
+    };
+    Some((major, minor, patch, is_stable, pre_num))
 }
 
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
     match (parse_semver(latest), parse_semver(current)) {
         (Some(l), Some(c)) => l.cmp(&c) == Ordering::Greater,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer_version;
+
+    #[test]
+    fn semver_handles_rotator_prereleases() {
+        assert!(is_newer_version("1.0.0-rotator.27", "1.0.0-rotator.26"));
+        assert!(!is_newer_version("1.0.0-rotator.26", "1.0.0-rotator.26"));
+        assert!(is_newer_version("1.0.0", "1.0.0-rotator.26"));
+        assert!(!is_newer_version("1.0.0-rotator.26", "1.0.0"));
+        assert!(is_newer_version("1.1.0-rotator.1", "1.0.0"));
     }
 }
 
