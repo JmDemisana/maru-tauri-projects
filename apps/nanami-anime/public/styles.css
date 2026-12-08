@@ -354,7 +354,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .shelf-link:hover { opacity: 0.85; }
 .shelf-wrap { position: relative; }
-.shelf-row { display: flex; gap: 12px; padding: 2px 18px 8px; overflow-x: auto; scroll-behavior: smooth; }
+.shelf-row { display: flex; gap: 12px; padding: 2px 18px 8px; overflow-x: auto; }
 .shelf-row::-webkit-scrollbar { height: 5px; }
 .shelf-arrow {
   position: absolute; top: 42%; transform: translateY(-50%); width: 34px; height: 58px;

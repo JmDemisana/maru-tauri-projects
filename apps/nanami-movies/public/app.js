@@ -3658,11 +3658,23 @@ function handlePhoneBack() {
 function installAndroidInertiaScroll() {
   window.addEventListener("contextmenu", (e) => e.preventDefault());
   window.addEventListener("dragstart", (e) => e.preventDefault());
+  // Block Edge/WebView2 browser shortcuts (Ctrl+F find bar, F3, Ctrl+P, F5, etc.)
+  window.addEventListener("keydown", (e) => {
+    const k = e.key.toLowerCase();
+    if (
+      ((e.ctrlKey || e.metaKey) && ["f", "g", "p", "r", "s", "u", "j"].includes(k)) ||
+      ["f3", "f5", "f7", "f12"].includes(k)
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
 
   let activeElX = null;
   let activeElY = null;
   let dragging = false;
   let moved = false;
+  let dragAxis = null; // "x" | "y"
   let startX = 0, startY = 0, lastX = 0, lastY = 0, lastT = 0;
   let vx = 0, vy = 0;
   let flingRaf = 0;
@@ -3690,6 +3702,7 @@ function installAndroidInertiaScroll() {
     if (!activeElY && !activeElX) return;
     dragging = true;
     moved = false;
+    dragAxis = null;
     startX = lastX = e.clientX;
     startY = lastY = e.clientY;
     lastT = performance.now();
@@ -3699,19 +3712,29 @@ function installAndroidInertiaScroll() {
 
   window.addEventListener("mousemove", (e) => {
     if (!dragging) return;
+    const totalDx = e.clientX - startX;
+    const totalDy = e.clientY - startY;
+    if (!moved && Math.hypot(totalDx, totalDy) < 6) return;
+    if (!moved) {
+      moved = true;
+      if (activeElX && Math.abs(totalDx) >= Math.abs(totalDy) * 0.9) dragAxis = "x";
+      else if (activeElY) dragAxis = "y";
+      else dragAxis = "x";
+      lastX = e.clientX;
+      lastY = e.clientY;
+      lastT = performance.now();
+      return;
+    }
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
     const now = performance.now();
     const dt = Math.max(4, now - lastT);
-    if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < 6) return;
-    moved = true;
-    if (activeElX && Math.abs(dx) >= Math.abs(dy) * 0.65) {
+    if (dragAxis === "x" && activeElX) {
       activeElX.scrollLeft -= dx;
-      vx = vx * 0.45 + (-dx / dt) * 16 * 0.55;
-    }
-    if (activeElY) {
+      vx = vx * 0.4 + (-dx / dt) * 16 * 0.6;
+    } else if (dragAxis === "y" && activeElY) {
       activeElY.scrollTop -= dy;
-      vy = vy * 0.45 + (-dy / dt) * 16 * 0.55;
+      vy = vy * 0.4 + (-dy / dt) * 16 * 0.6;
     }
     lastX = e.clientX;
     lastY = e.clientY;
@@ -3725,17 +3748,25 @@ function installAndroidInertiaScroll() {
     suppressClickUntil = performance.now() + 260;
     const elX = activeElX;
     const elY = activeElY;
-    if (performance.now() - lastT > 90) { vx = 0; vy = 0; }
+    const axis = dragAxis;
+    if (performance.now() - lastT > 110) { vx = 0; vy = 0; }
     const step = () => {
-      vx *= 0.92;
-      vy *= 0.92;
       let keep = false;
-      if (elX && Math.abs(vx) > 0.35) { elX.scrollLeft += vx; keep = true; }
-      if (elY && Math.abs(vy) > 0.35) { elY.scrollTop += vy; keep = true; }
+      if (axis === "x" && elX && Math.abs(vx) > 0.35) {
+        elX.scrollLeft += vx;
+        vx *= 0.93;
+        keep = true;
+      } else if (axis === "y" && elY && Math.abs(vy) > 0.35) {
+        elY.scrollTop += vy;
+        vy *= 0.93;
+        keep = true;
+      }
       if (keep) flingRaf = requestAnimationFrame(step);
       else flingRaf = 0;
     };
-    if (Math.abs(vx) > 0.6 || Math.abs(vy) > 0.6) flingRaf = requestAnimationFrame(step);
+    if ((axis === "x" && Math.abs(vx) > 0.6) || (axis === "y" && Math.abs(vy) > 0.6)) {
+      flingRaf = requestAnimationFrame(step);
+    }
   };
   window.addEventListener("mouseup", finishDrag);
   window.addEventListener("mouseleave", finishDrag);
@@ -3747,26 +3778,49 @@ function installAndroidInertiaScroll() {
     }
   }, true);
 
-  // Smooth Android-style momentum wheel inertia
-  const wheelVel = new WeakMap();
-  const wheelRaf = new WeakMap();
+  // Smooth Android-style momentum wheel inertia (vertical + Shift/horizontal wheel for shelves!)
+  const wheelVelY = new WeakMap();
+  const wheelRafY = new WeakMap();
+  const wheelVelX = new WeakMap();
+  const wheelRafX = new WeakMap();
   window.addEventListener("wheel", (e) => {
-    if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    if (e.ctrlKey) return;
+    const wantHoriz = e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    if (wantHoriz) {
+      const scX = findScrollable(e.target, "x");
+      if (!scX) return;
+      e.preventDefault();
+      stopFling();
+      const raw = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const cur = (wheelVelX.get(scX) || 0) + raw * 0.42;
+      wheelVelX.set(scX, Math.max(-110, Math.min(110, cur)));
+      if (!wheelRafX.get(scX)) {
+        const tick = () => {
+          const v = wheelVelX.get(scX) || 0;
+          if (Math.abs(v) < 0.35) { wheelVelX.set(scX, 0); wheelRafX.delete(scX); return; }
+          scX.scrollLeft += v;
+          wheelVelX.set(scX, v * 0.87);
+          wheelRafX.set(scX, requestAnimationFrame(tick));
+        };
+        wheelRafX.set(scX, requestAnimationFrame(tick));
+      }
+      return;
+    }
     const sc = findScrollable(e.target, "y");
     if (!sc) return;
     e.preventDefault();
     stopFling();
-    const cur = (wheelVel.get(sc) || 0) + e.deltaY * 0.34;
-    wheelVel.set(sc, Math.max(-95, Math.min(95, cur)));
-    if (!wheelRaf.get(sc)) {
+    const cur = (wheelVelY.get(sc) || 0) + e.deltaY * 0.34;
+    wheelVelY.set(sc, Math.max(-95, Math.min(95, cur)));
+    if (!wheelRafY.get(sc)) {
       const tick = () => {
-        const v = wheelVel.get(sc) || 0;
-        if (Math.abs(v) < 0.35) { wheelVel.set(sc, 0); wheelRaf.delete(sc); return; }
+        const v = wheelVelY.get(sc) || 0;
+        if (Math.abs(v) < 0.35) { wheelVelY.set(sc, 0); wheelRafY.delete(sc); return; }
         sc.scrollTop += v;
-        wheelVel.set(sc, v * 0.86);
-        wheelRaf.set(sc, requestAnimationFrame(tick));
+        wheelVelY.set(sc, v * 0.86);
+        wheelRafY.set(sc, requestAnimationFrame(tick));
       };
-      wheelRaf.set(sc, requestAnimationFrame(tick));
+      wheelRafY.set(sc, requestAnimationFrame(tick));
     }
   }, { passive: false });
 }
@@ -3813,8 +3867,13 @@ async function init() {
   $("btn-phone-back")?.addEventListener("click", handlePhoneBack);
   $("btn-phone-pip")?.addEventListener("click", () => { if (state.player.active) togglePip(true); });
   $("btn-phone-exit")?.addEventListener("click", () => invoke("app_exit").catch(() => {}));
-  $("btn-sys-vol-up")?.addEventListener("click", () => invoke("system_volume_step", { delta: 1 }).catch(() => {}));
-  $("btn-sys-vol-down")?.addEventListener("click", () => invoke("system_volume_step", { delta: -1 }).catch(() => {}));
+  const stepSysVol = (delta) => {
+    invoke("system_volume_step", { delta }).then((pct) => {
+      if (typeof pct === "number") toast(`Volume ${pct}%`);
+    }).catch(() => {});
+  };
+  $("btn-sys-vol-up")?.addEventListener("click", () => stepSysVol(1));
+  $("btn-sys-vol-down")?.addEventListener("click", () => stepSysVol(-1));
   installAndroidInertiaScroll();
 
   $("brand-lockup").addEventListener("click", () => { state.tab = "home"; state.detailStack = []; renderCurrentView(); });

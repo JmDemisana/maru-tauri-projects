@@ -77,8 +77,8 @@ async fn mpv_set_pip(
 }
 
 #[tauri::command]
-fn system_volume_step(delta: i32) {
-    adjust_system_volume(delta);
+fn system_volume_step(delta: i32) -> Option<u32> {
+    adjust_system_volume(delta)
 }
 
 #[tauri::command]

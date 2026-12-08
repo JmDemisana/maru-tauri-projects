@@ -1122,47 +1122,42 @@ impl NativeMpvPlayer {
     }
 }
 
-pub fn adjust_system_volume(delta: i32) {
+pub fn adjust_system_volume(delta: i32) -> Option<u32> {
     #[cfg(target_os = "windows")]
     unsafe {
-        use windows::Win32::UI::Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_VOLUME_DOWN,
-            VK_VOLUME_UP,
+        use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+        use windows::Win32::Media::Audio::{
+            eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
         };
-        let vk = if delta >= 0 {
-            VK_VOLUME_UP
-        } else {
-            VK_VOLUME_DOWN
+        use windows::Win32::System::Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
         };
-        let steps = delta.abs().clamp(1, 5);
-        for _ in 0..steps {
-            let inputs = [
-                INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: vk,
-                            ..Default::default()
-                        },
-                    },
-                },
-                INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: vk,
-                            dwFlags: KEYEVENTF_KEYUP,
-                            ..Default::default()
-                        },
-                    },
-                },
-            ];
-            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+
+        let init_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let need_uninit = init_hr.is_ok();
+        let result = (|| -> windows::core::Result<u32> {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+            let endpoint: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+            let cur = endpoint.GetMasterVolumeLevelScalar()?;
+            let step = (delta.clamp(-5, 5) as f32) * 0.05;
+            let next = (cur + step).clamp(0.0, 1.0);
+            if delta > 0 {
+                let _ = endpoint.SetMute(false, std::ptr::null());
+            }
+            endpoint.SetMasterVolumeLevelScalar(next, std::ptr::null())?;
+            Ok((next * 100.0).round() as u32)
+        })();
+        if need_uninit {
+            CoUninitialize();
         }
+        result.ok()
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = delta;
+        None
     }
 }
 
