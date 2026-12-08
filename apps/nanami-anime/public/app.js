@@ -419,7 +419,7 @@ function updateRailUI() {
   rail.classList.toggle("hidden", inVideoFs);
   const inDetailOrVideo = state.detailStack.length > 0 || (state.player.active && !state.player.minimized);
   rail.classList.toggle("phone-focus", inDetailOrVideo);
-  $("btn-phone-pip")?.classList.toggle("hidden", !state.player.active);
+  $("btn-phone-pip")?.classList.toggle("hidden", !(state.player.active && state.player.mpv?.ready));
   document.querySelectorAll(".rail-item[data-tab]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === state.tab);
   });
@@ -3157,6 +3157,10 @@ async function togglePip(force) {
   if (!p.active && force !== false) return;
   const next = typeof force === "boolean" ? force : !p.pip;
   if (next === !!p.pip) return;
+  if (next && !p.mpv?.ready) {
+    toast("Wait for the video to finish loading first.");
+    return;
+  }
   if (next && p.fullscreen) {
     p.fullscreen = false;
     setFsHudVisible(false);

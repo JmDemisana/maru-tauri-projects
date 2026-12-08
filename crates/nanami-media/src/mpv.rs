@@ -590,11 +590,16 @@ impl NativeMpvPlayer {
                 .map(|r| (r.child_hwnd, r.owner_hwnd))
                 .unwrap_or((0, 0))
         };
+        if hwnd_raw == 0 {
+            if enabled {
+                return Err("Video is still loading.".to_string());
+            }
+            self.pip_mode.store(false, Ordering::SeqCst);
+            MPV_PIP_ACTIVE.store(false, Ordering::SeqCst);
+            return Ok(false);
+        }
         self.pip_mode.store(enabled, Ordering::SeqCst);
         MPV_PIP_ACTIVE.store(enabled, Ordering::SeqCst);
-        if hwnd_raw == 0 {
-            return Ok(enabled);
-        }
         let title_text = title.unwrap_or_else(|| "Picture-in-Picture".to_string());
         #[cfg(target_os = "windows")]
         {
