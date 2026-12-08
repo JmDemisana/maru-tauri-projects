@@ -181,8 +181,27 @@ static MPV_EVENT_APP: OnceLock<AppHandle> = OnceLock::new();
 static MPV_CHILD_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static MPV_OWNER_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static MPV_HUD_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
+static MPV_PIP_HUD_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static MPV_LAST_MOUSEMOVE_MS: AtomicU64 = AtomicU64::new(0);
 static MPV_PIP_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+unsafe fn apply_dwm_corner_pref(hwnd: windows::Win32::Foundation::HWND, rounded: bool) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    };
+    let pref = if rounded {
+        DWMWCP_ROUND
+    } else {
+        DWMWCP_DONOTROUND
+    };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_WINDOW_CORNER_PREFERENCE,
+        &pref as *const _ as *const c_void,
+        std::mem::size_of_val(&pref) as u32,
+    );
+}
 
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn mpv_child_wndproc(
@@ -191,15 +210,88 @@ unsafe extern "system" fn mpv_child_wndproc(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::Foundation::{HWND, LRESULT};
+    use windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT};
     use windows::Win32::Graphics::Gdi::{FillRect, GetStockObject, BLACK_BRUSH, HBRUSH};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetClientRect, SetForegroundWindow, MA_NOACTIVATE, WM_CLOSE,
-        WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL,
+        DefWindowProcW, GetClientRect, GetWindowRect, IsWindowVisible, SetForegroundWindow,
+        SetWindowPos, ShowWindow, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT,
+        HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOPMOST, MA_NOACTIVATE, MINMAXINFO,
+        SWP_NOACTIVATE, SW_SHOW, WM_CLOSE, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        WM_NCCALCSIZE, WM_NCHITTEST, WM_WINDOWPOSCHANGED,
     };
 
     match msg {
+        WM_NCCALCSIZE => {
+            if MPV_PIP_ACTIVE.load(Ordering::Relaxed) && wparam.0 != 0 {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_GETMINMAXINFO => {
+            if MPV_PIP_ACTIVE.load(Ordering::Relaxed) && lparam.0 != 0 {
+                let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+                mmi.ptMinTrackSize = POINT { x: 320, y: 180 };
+                mmi.ptMaxTrackSize = POINT { x: 960, y: 540 };
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_NCHITTEST => {
+            if MPV_PIP_ACTIVE.load(Ordering::Relaxed) {
+                let mut rc = RECT::default();
+                if GetWindowRect(hwnd, &mut rc).is_ok() {
+                    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let b = 8;
+                    let left = x < rc.left + b;
+                    let right = x >= rc.right - b;
+                    let top = y < rc.top + b;
+                    let bottom = y >= rc.bottom - b;
+                    let hit = match (left, right, top, bottom) {
+                        (true, _, true, _) => HTTOPLEFT,
+                        (_, true, true, _) => HTTOPRIGHT,
+                        (true, _, _, true) => HTBOTTOMLEFT,
+                        (_, true, _, true) => HTBOTTOMRIGHT,
+                        (true, _, _, _) => HTLEFT,
+                        (_, true, _, _) => HTRIGHT,
+                        (_, _, true, _) => HTTOP,
+                        (_, _, _, true) => HTBOTTOM,
+                        _ => HTCLIENT,
+                    };
+                    return LRESULT(hit as isize);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_WINDOWPOSCHANGED => {
+            let res = DefWindowProcW(hwnd, msg, wparam, lparam);
+            if MPV_PIP_ACTIVE.load(Ordering::Relaxed) {
+                let hud_raw = MPV_PIP_HUD_HWND_GLOBAL.load(Ordering::Relaxed);
+                if hud_raw != 0 {
+                    let hud_h = HWND(hud_raw as *mut c_void);
+                    if IsWindowVisible(hud_h).as_bool() {
+                        let mut rc = RECT::default();
+                        if GetWindowRect(hwnd, &mut rc).is_ok() {
+                            let w = (rc.right - rc.left).max(1);
+                            let h = (rc.bottom - rc.top).max(1);
+                            let _ = SetWindowPos(
+                                hud_h,
+                                Some(HWND_TOPMOST),
+                                rc.left,
+                                rc.top,
+                                w,
+                                h,
+                                SWP_NOACTIVATE,
+                            );
+                        }
+                    }
+                }
+            }
+            res
+        }
         WM_MOUSEACTIVATE => {
             if MPV_PIP_ACTIVE.load(Ordering::Relaxed) {
                 DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -211,7 +303,6 @@ unsafe extern "system" fn mpv_child_wndproc(
             if MPV_PIP_ACTIVE.load(Ordering::SeqCst) {
                 let owner = MPV_OWNER_HWND_GLOBAL.load(Ordering::SeqCst);
                 if owner != 0 {
-                    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
                     let owner_h = HWND(owner as *mut c_void);
                     let _ = ShowWindow(owner_h, SW_SHOW);
                     let _ = SetForegroundWindow(owner_h);
@@ -233,6 +324,27 @@ unsafe extern "system" fn mpv_child_wndproc(
                 );
             }
             LRESULT(1)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            let action = match vk {
+                0x1B => Some("escape"),        // VK_ESCAPE
+                0x20 | 0x4B => Some("toggle-pause"), // VK_SPACE | 'K'
+                0x46 => Some("toggle-fs"),     // 'F'
+                0x25 | 0x4A => Some("seek-back"), // VK_LEFT | 'J'
+                0x27 | 0x4C => Some("seek-fwd"),  // VK_RIGHT | 'L'
+                0x26 => Some("vol-up"),        // VK_UP
+                0x28 => Some("vol-down"),      // VK_DOWN
+                0x4D => Some("mute"),          // 'M'
+                _ => None,
+            };
+            if let Some(act) = action {
+                if let Some(app) = MPV_EVENT_APP.get() {
+                    let _ = app.emit("mpv:video-key", act);
+                }
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_LBUTTONUP => {
             if !MPV_PIP_ACTIVE.load(Ordering::Relaxed) {
@@ -265,11 +377,17 @@ unsafe extern "system" fn mpv_child_wndproc(
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0);
+            let is_pip = MPV_PIP_ACTIVE.load(Ordering::Relaxed);
+            let min_gap = if is_pip { 120 } else { 200 };
             let prev = MPV_LAST_MOUSEMOVE_MS.load(Ordering::Relaxed);
-            if now_ms.saturating_sub(prev) >= 200 {
+            if now_ms.saturating_sub(prev) >= min_gap {
                 MPV_LAST_MOUSEMOVE_MS.store(now_ms, Ordering::Relaxed);
                 if let Some(app) = MPV_EVENT_APP.get() {
-                    let _ = app.emit("mpv:video-mousemove", ());
+                    if is_pip {
+                        let _ = app.emit("mpv:pip-hover", ());
+                    } else {
+                        let _ = app.emit("mpv:video-mousemove", ());
+                    }
                 }
             }
             LRESULT(0)
@@ -557,8 +675,8 @@ impl NativeMpvPlayer {
                 use windows::Win32::Graphics::Gdi::ClientToScreen;
                 use windows::Win32::UI::WindowsAndMessaging::{
                     GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-                    SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
-                    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+                    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, HWND_NOTOPMOST,
+                    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
                 };
                 if MPV_PIP_ACTIVE.load(Ordering::SeqCst) {
                     return;
@@ -596,6 +714,8 @@ impl NativeMpvPlayer {
                     if hud_raw != 0 {
                         let hud_h = HWND(hud_raw as *mut c_void);
                         if IsWindowVisible(hud_h).as_bool() {
+                            // Keep fs-hud owned by visible video_popup so Windows guarantees it stays strictly above video!
+                            let _ = SetWindowLongPtrW(hud_h, GWLP_HWNDPARENT, hwnd_raw);
                             let _ = SetWindowPos(
                                 hud_h,
                                 Some(z_after),
@@ -657,9 +777,9 @@ impl NativeMpvPlayer {
                     GetSystemMetrics, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
                     SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT,
                     HWND_NOTOPMOST, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED,
-                    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, WS_CAPTION,
+                    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
                     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                    WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+                    WS_EX_TOPMOST, WS_POPUP, WS_THICKFRAME,
                 };
                 let popup = HWND(hwnd_raw as *mut c_void);
                 if enabled {
@@ -667,9 +787,8 @@ impl NativeMpvPlayer {
                     let _ = SetWindowTextW(popup, PCWSTR::from_raw(wide.as_ptr()));
                     // Detach from main window owner BEFORE main window hides so PiP stays visible!
                     let _ = SetWindowLongPtrW(popup, GWLP_HWNDPARENT, 0);
-                    let pip_style = (WS_OVERLAPPED
-                        | WS_CAPTION
-                        | WS_SYSMENU
+                    // Borderless, rounded, edge-resizable PiP matching Edge/Chrome YouTube PiP!
+                    let pip_style = (WS_POPUP
                         | WS_THICKFRAME
                         | WS_CLIPSIBLINGS
                         | WS_CLIPCHILDREN)
@@ -677,12 +796,13 @@ impl NativeMpvPlayer {
                     let pip_ex = WS_EX_TOPMOST.0 as isize;
                     let _ = SetWindowLongPtrW(popup, GWL_STYLE, pip_style);
                     let _ = SetWindowLongPtrW(popup, GWL_EXSTYLE, pip_ex);
+                    apply_dwm_corner_pref(popup, true);
                     let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
                     let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
                     let w = 512;
-                    let h = 320;
-                    let x = (sw - w - 28).max(16);
-                    let y = (sh - h - 76).max(16);
+                    let h = 288;
+                    let x = (sw - w - 24).max(16);
+                    let y = (sh - h - 72).max(16);
                     let _ = SetWindowPos(
                         popup,
                         Some(HWND_TOPMOST),
@@ -695,6 +815,11 @@ impl NativeMpvPlayer {
                     let _ = ShowWindow(popup, SW_SHOW);
                     let _ = SetForegroundWindow(popup);
                 } else {
+                    let pip_hud = MPV_PIP_HUD_HWND_GLOBAL.load(Ordering::Relaxed);
+                    if pip_hud != 0 {
+                        let _ = ShowWindow(HWND(pip_hud as *mut c_void), SW_HIDE);
+                    }
+                    apply_dwm_corner_pref(popup, false);
                     let _ = SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner_raw);
                     let dock_style = (WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN).0 as isize;
                     let dock_ex = (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize;
@@ -892,6 +1017,7 @@ impl NativeMpvPlayer {
         hud_window: &WebviewWindow,
         visible: bool,
     ) {
+        let video_hwnd = self.child_hwnd();
         #[cfg(target_os = "windows")]
         {
             let Ok(main_raw) = main_window.hwnd().map(|h| h.0 as isize) else {
@@ -900,19 +1026,30 @@ impl NativeMpvPlayer {
             let Ok(hud_raw) = hud_window.hwnd().map(|h| h.0 as isize) else {
                 return;
             };
-            // Always own fs-hud to main_raw (never to video_hwnd, which is hidden while loading!).
             let _ = app.run_on_main_thread(move || unsafe {
                 use windows::Win32::Foundation::{HWND, POINT, RECT};
                 use windows::Win32::Graphics::Gdi::ClientToScreen;
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    GetClientRect, GetForegroundWindow, GetWindowThreadProcessId,
-                    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, HWND_NOTOPMOST,
-                    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+                    GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+                    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+                    GWLP_HWNDPARENT, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
+                    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA,
                 };
                 MPV_HUD_HWND_GLOBAL.store(hud_raw, Ordering::Relaxed);
                 let main_h = HWND(main_raw as *mut c_void);
                 let hud_h = HWND(hud_raw as *mut c_void);
-                let _ = SetWindowLongPtrW(hud_h, GWLP_HWNDPARENT, main_raw);
+                // Own fs-hud to video_hwnd ONLY when video_hwnd is visible (guarantees HUD sits above D3D11 video!);
+                // while video is still loading/hidden, own to main_raw so fullscreen controls still show!
+                let video_visible =
+                    video_hwnd != 0 && IsWindowVisible(HWND(video_hwnd as *mut c_void)).as_bool();
+                let owner_raw = if video_visible { video_hwnd } else { main_raw };
+                let _ = SetWindowLongPtrW(hud_h, GWLP_HWNDPARENT, owner_raw);
+                let fg = GetForegroundWindow();
+                let mut fg_pid: u32 = 0;
+                if !fg.0.is_null() {
+                    let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                }
+                let app_has_focus = fg_pid == std::process::id();
                 if visible {
                     let mut rc = RECT::default();
                     let _ = GetClientRect(main_h, &mut rc);
@@ -920,12 +1057,7 @@ impl NativeMpvPlayer {
                     let _ = ClientToScreen(main_h, &mut pt);
                     let w = (rc.right - rc.left).max(1);
                     let h = (rc.bottom - rc.top).max(1);
-                    let fg = GetForegroundWindow();
-                    let mut fg_pid: u32 = 0;
-                    if !fg.0.is_null() {
-                        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-                    }
-                    let z_after = if fg_pid == std::process::id() {
+                    let z_after = if app_has_focus {
                         HWND_TOPMOST
                     } else {
                         HWND_NOTOPMOST
@@ -939,6 +1071,70 @@ impl NativeMpvPlayer {
                         h,
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
+                    let _ = ShowWindow(hud_h, SW_SHOWNA);
+                } else {
+                    let _ = SetWindowPos(
+                        hud_h,
+                        Some(HWND_NOTOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                    let _ = ShowWindow(hud_h, SW_HIDE);
+                    if app_has_focus {
+                        let _ = SetForegroundWindow(main_h);
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (app, main_window, hud_window, video_hwnd, visible);
+        }
+    }
+
+    pub fn position_pip_hud(
+        &self,
+        app: &AppHandle,
+        hud_window: &WebviewWindow,
+        visible: bool,
+    ) {
+        let video_hwnd = self.child_hwnd();
+        #[cfg(target_os = "windows")]
+        {
+            let Ok(hud_raw) = hud_window.hwnd().map(|h| h.0 as isize) else {
+                return;
+            };
+            let _ = app.run_on_main_thread(move || unsafe {
+                use windows::Win32::Foundation::{HWND, RECT};
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetWindowRect, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT,
+                    HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA,
+                };
+                MPV_PIP_HUD_HWND_GLOBAL.store(hud_raw, Ordering::Relaxed);
+                let hud_h = HWND(hud_raw as *mut c_void);
+                if visible && video_hwnd != 0 && MPV_PIP_ACTIVE.load(Ordering::SeqCst) {
+                    let vid_h = HWND(video_hwnd as *mut c_void);
+                    let _ = SetWindowLongPtrW(hud_h, GWLP_HWNDPARENT, video_hwnd);
+                    apply_dwm_corner_pref(hud_h, true);
+                    let mut rc = RECT::default();
+                    if GetWindowRect(vid_h, &mut rc).is_ok() {
+                        let w = (rc.right - rc.left).max(1);
+                        let h = (rc.bottom - rc.top).max(1);
+                        let _ = SetWindowPos(
+                            hud_h,
+                            Some(HWND_TOPMOST),
+                            rc.left,
+                            rc.top,
+                            w,
+                            h,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                        let _ = ShowWindow(hud_h, SW_SHOWNA);
+                    }
                 } else {
                     let _ = SetWindowPos(
                         hud_h,
@@ -955,7 +1151,37 @@ impl NativeMpvPlayer {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (app, main_window, hud_window, visible);
+            let _ = (app, hud_window, video_hwnd, visible);
+        }
+    }
+
+    pub fn pip_start_hit(&self, app: &AppHandle, ht_code: usize) {
+        let video_hwnd = self.child_hwnd();
+        if video_hwnd == 0 || !self.pip_mode.load(Ordering::SeqCst) {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let _ = app.run_on_main_thread(move || unsafe {
+                use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+                use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetCursorPos, PostMessageW, SetForegroundWindow, WM_NCLBUTTONDOWN,
+                };
+                let popup = HWND(video_hwnd as *mut c_void);
+                let _ = ReleaseCapture();
+                let _ = SetForegroundWindow(popup);
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let lp = LPARAM(
+                    (((pt.y as u16) as usize) << 16 | ((pt.x as u16) as usize)) as isize,
+                );
+                let _ = PostMessageW(Some(popup), WM_NCLBUTTONDOWN, WPARAM(ht_code), lp);
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (app, ht_code);
         }
     }
 

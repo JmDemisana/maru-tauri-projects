@@ -70,6 +70,9 @@ async fn mpv_set_pip(
         let _ = window.hide();
         Ok(res)
     } else {
+        if let Some(pip_hud) = app.get_webview_window("pip-hud") {
+            state.mpv.position_pip_hud(&app, &pip_hud, false);
+        }
         let _ = window.set_skip_taskbar(false);
         let _ = window.show();
         let _ = window.set_fullscreen(true);
@@ -212,6 +215,54 @@ fn fs_hud_set_visible(
     };
     state.mpv.position_fs_hud(&app, &window, &hud, visible);
     Ok(())
+}
+
+#[tauri::command]
+fn pip_hud_set_visible(
+    app: AppHandle,
+    state: State<'_, AppRuntime>,
+    visible: bool,
+) -> Result<(), String> {
+    let hud = if let Some(w) = app.get_webview_window("pip-hud") {
+        w
+    } else if visible {
+        WebviewWindowBuilder::new(&app, "pip-hud", WebviewUrl::App("pip-hud.html".into()))
+            .title("")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .skip_taskbar(true)
+            .resizable(false)
+            .visible(false)
+            .focused(false)
+            .build()
+            .map_err(|e| format!("Could not open PiP controls: {e}"))?
+    } else {
+        return Ok(());
+    };
+    state.mpv.position_pip_hud(&app, &hud, visible);
+    Ok(())
+}
+
+#[tauri::command]
+fn pip_start_drag(app: AppHandle, state: State<'_, AppRuntime>) {
+    state.mpv.pip_start_hit(&app, 2);
+}
+
+#[tauri::command]
+fn pip_start_resize(app: AppHandle, state: State<'_, AppRuntime>, edge: String) {
+    let ht = match edge.as_str() {
+        "w" => 10,
+        "e" => 11,
+        "n" => 12,
+        "nw" => 13,
+        "ne" => 14,
+        "s" => 15,
+        "sw" => 16,
+        "se" => 17,
+        _ => return,
+    };
+    state.mpv.pip_start_hit(&app, ht);
 }
 
 #[tauri::command]
@@ -374,6 +425,9 @@ async fn app_exit(app: AppHandle, state: State<'_, AppRuntime>) -> Result<(), St
     if let Some(hud) = app.get_webview_window("fs-hud") {
         let _ = hud.destroy();
     }
+    if let Some(hud) = app.get_webview_window("pip-hud") {
+        let _ = hud.destroy();
+    }
     let _ = state.mpv.stop(&app);
     let _ = state.torrent.stop_stream().await;
     app.exit(0);
@@ -466,6 +520,9 @@ pub fn run() {
                     if let Some(hud) = app.get_webview_window("fs-hud") {
                         let _ = hud.destroy();
                     }
+                    if let Some(hud) = app.get_webview_window("pip-hud") {
+                        let _ = hud.destroy();
+                    }
                     if let Some(rt) = app.try_state::<AppRuntime>() {
                         let _ = rt.mpv.stop(&app);
                         let torrent = rt.torrent.clone();
@@ -500,6 +557,9 @@ pub fn run() {
             mpv_export_clip,
             open_file_location,
             fs_hud_set_visible,
+            pip_hud_set_visible,
+            pip_start_drag,
+            pip_start_resize,
             torrent_start_stream,
             torrent_stop_stream,
             torrent_stream_stats,

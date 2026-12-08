@@ -3160,7 +3160,7 @@ async function closePlayer() {
   if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
   p.active = false;
   p.minimized = false;
-  if (p.pip) { p.pip = false; await invoke("mpv_set_pip", { enabled: false, title: null }).catch(() => {}); }
+  if (p.pip) { p.pip = false; setPipHudVisible(false); await invoke("mpv_set_pip", { enabled: false, title: null }).catch(() => {}); }
   if (p.fullscreen) { p.fullscreen = false; setFsHudVisible(false); }
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
@@ -3201,12 +3201,47 @@ async function togglePip(force) {
     setFsHudVisible(false);
   }
   p.pip = next;
-  if (!next) p.minimized = false;
+  if (!next) {
+    p.minimized = false;
+    setPipHudVisible(false);
+  }
   updateWatchOverlayUI();
   if (!next) {
     setTimeout(() => syncMpvRect(true), 80);
     setTimeout(() => syncMpvRect(true), 280);
+  } else {
+    emitPipHudState();
   }
+}
+
+function buildPipHudPayload() {
+  const p = state.player;
+  const s = p.mpv || {};
+  const title = p.anime
+    ? (p.episode ? `${p.anime.title} · Ep ${p.episode.number}` : p.anime.title)
+    : "Nanami Anime";
+  return {
+    title,
+    position: s.position || 0,
+    duration: s.duration || 0,
+    buffered: s.buffered || 0,
+    paused: !!s.paused,
+    volume: s.volume ?? 100,
+    muted: !!s.muted,
+  };
+}
+
+function emitPipHudState() {
+  if (!state.player.active || !state.player.pip) return;
+  emit("pip:state", buildPipHudPayload()).catch(() => {});
+}
+
+function setPipHudVisible(visible) {
+  const p = state.player;
+  const show = Boolean(visible && p.active && p.pip);
+  p.pipHudVisible = show;
+  invoke("pip_hud_set_visible", { visible: show }).catch(() => {});
+  if (show) emitPipHudState();
 }
 
 function buildFsHudPayload() {
@@ -3339,6 +3374,7 @@ function handleMpvStateUpdate(snap) {
 
   updateContextBanner();
   if (p.fullscreen && p.fsHudVisible) emitFsHudState();
+  if (p.pip && p.pipHudVisible) emitPipHudState();
 
   if (state.settings.autoSkipOp && !snap.paused && p.segments.length) {
     const op = p.segments.find((s) => s.type === "op" && snap.position >= s.start && snap.position < s.end - 1);
@@ -3353,6 +3389,7 @@ function handleMpvStateUpdate(snap) {
       p.nextCountdown = 8;
       updateContextBanner();
   if (p.fullscreen && p.fsHudVisible) emitFsHudState();
+  if (p.pip && p.pipHudVisible) emitPipHudState();
       p.nextTimer = setInterval(() => {
         if (!p.active || p.nextCountdown == null) { clearNextCountdown(); return; }
         p.nextCountdown--;
@@ -4308,6 +4345,39 @@ async function init() {
   });
   await listen("mpv:video-mousemove", () => {
     if (state.player.fullscreen) pulseFullscreenDeck();
+  });
+  await listen("mpv:pip-hover", () => {
+    if (state.player.active && state.player.pip) setPipHudVisible(true);
+  });
+  await listen("mpv:video-key", (ev) => {
+    const act = ev.payload;
+    if (!state.player.active) return;
+    if (act === "escape") { handlePhoneBack(); return; }
+    if (act === "toggle-pause") { invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); return; }
+    if (act === "toggle-fs") { if (state.player.pip) togglePip(false); else if (!state.player.minimized) toggleFullscreen(); return; }
+    if (act === "seek-back") { invoke("mpv_seek_relative", { deltaSeconds: -10 }).catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); return; }
+    if (act === "seek-fwd") { invoke("mpv_seek_relative", { deltaSeconds: 10 }).catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); return; }
+    if (act === "vol-up") { const v = Math.min(150, (state.player.mpv.volume || 100) + 5); $("volume-slider").value = String(Math.round(v)); invoke("mpv_set_volume", { volume: v }).catch(() => {}); return; }
+    if (act === "vol-down") { const v = Math.max(0, (state.player.mpv.volume || 100) - 5); $("volume-slider").value = String(Math.round(v)); invoke("mpv_set_volume", { volume: v }).catch(() => {}); return; }
+    if (act === "mute") { invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}); return; }
+  });
+  await listen("pip:action", (ev) => {
+    const { type, value } = ev.payload || {};
+    if (!state.player.active) return;
+    if (type === "hud-ready") { emitPipHudState(); return; }
+    if (type === "hide-hud") { setPipHudVisible(false); return; }
+    if (type === "toggle-pause") { invoke("mpv_toggle_pause").catch(() => {}); return; }
+    if (type === "seek" && typeof value === "number") { invoke("mpv_seek", { seconds: value }).catch(() => {}); return; }
+    if (type === "seek-rel" && typeof value === "number") { invoke("mpv_seek_relative", { deltaSeconds: value }).catch(() => {}); return; }
+    if (type === "mute") { invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}); return; }
+    if (type === "volume-delta" && typeof value === "number") {
+      const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + value));
+      $("volume-slider").value = String(Math.round(next));
+      invoke("mpv_set_volume", { volume: next }).catch(() => {});
+      return;
+    }
+    if (type === "restore-app") { togglePip(false); return; }
+    if (type === "close-video") { closePlayer(); return; }
   });
   await listen("fs:action", (ev) => {
     const { type, value } = ev.payload || {};
