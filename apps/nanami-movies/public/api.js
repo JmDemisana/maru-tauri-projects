@@ -15,6 +15,9 @@ const DEFAULT_TRACKERS = [
   "udp://open.stealth.si:80/announce",
   "udp://exodus.desync.com:6969/announce",
   "udp://tracker.torrent.eu.org:451/announce",
+  "udp://open.demonii.com:1337/announce",
+  "udp://explodie.org:6969/announce",
+  "http://nyaa.tracker.wf:7777/announce",
 ];
 
 const metaCache = new Map();
@@ -817,7 +820,10 @@ export function streamSizeMb(s) {
 
 export function streamMagnet(s) {
   if (!s.infoHash || !/^[a-f0-9]{40}$/i.test(s.infoHash)) return null;
-  const extraTr = (s.sources || []).filter((t) => /^(?:udp|https?):\/\//i.test(t));
+  const extraTr = (s.sources || [])
+    .map((t) => String(t || "").trim())
+    .map((t) => (t.startsWith("tracker:") ? t.slice("tracker:".length) : t))
+    .filter((t) => /^(?:udp|https?):\/\//i.test(t));
   const trackers = [...new Set([...extraTr, ...DEFAULT_TRACKERS])];
   return `magnet:?xt=urn:btih:${s.infoHash.toLowerCase()}${trackers.map((t) => `&tr=${encodeURIComponent(t)}`).join("")}`;
 }

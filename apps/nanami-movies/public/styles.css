@@ -231,7 +231,7 @@ svg.ic { display: inline-block; flex-shrink: 0; fill: currentColor; vertical-ali
 .view-container {
   flex: 1;
   overflow-y: auto;
-  overflow-x: hidden;
+  overflow-x: clip;
   padding-bottom: calc(36px + var(--mini-clearance));
 }
 @media (min-width: 921px) {
@@ -1705,12 +1705,12 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
    Ambient Hero Glow, Calm Player Deck & Smooth Motion
    ============================================================================ */
 @keyframes viewFadeIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes fadeSwap {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes sheetSlideIn {
   from { opacity: 0; transform: translateX(28px); }
@@ -1742,6 +1742,11 @@ button:active:not(:disabled) { transform: scale(0.975); }
   background: rgba(9, 9, 12, 0.94);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid rgba(255,255,255,0.07);
+}
+.detail-right-col .nx-tabs-top {
+  background: transparent;
+  border-top: none;
+  border-bottom: 1px solid rgba(255,255,255,0.08);
 }
 .nx-tab { font-size: 14px; padding: 14px 14px; }
 
@@ -1816,3 +1821,66 @@ button:active:not(:disabled) { transform: scale(0.975); }
 .drawer-ep-thumb { border-radius: 8px; }
 .drawer-quiet-pill { border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.08); }
 .miniplayer { border-radius: 14px; border: 1px solid rgba(255,255,255,0.10); box-shadow: 0 14px 40px rgba(0,0,0,0.78); }
+.seekbar-preview { top: 20px; bottom: auto; z-index: 25; }
+.deck-btn.active { color: var(--accent); background: rgba(229, 9, 20, 0.16); }
+
+/* Zero-Resize Fullscreen (Transparent Floating HUD Overlay) */
+.watch-overlay.fullscreen-mode .watch-drawer,
+.watch-overlay.fullscreen-mode .watch-meta-strip,
+.watch-overlay.fullscreen-mode .watch-advisory-strip,
+.watch-overlay.fullscreen-mode .fullscreen-thin-progress,
+.watch-overlay.fullscreen-mode .player-deck {
+  display: none !important;
+}
+
+/* Unified Sticky Tab & Filter Stacks (Never Scroll Away!) */
+.sticky-header-stack {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  background: rgba(9, 9, 12, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.sticky-header-stack .nx-tabs {
+  position: static;
+  background: transparent;
+  backdrop-filter: none;
+}
+.sticky-header-stack .list-toolbar {
+  padding: 8px 18px 10px;
+}
+.sticky-chip-bar {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  background: rgba(9, 9, 12, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.subpage-header {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  background: rgba(9, 9, 12, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* Clip Studio Modal */
+.clip-range-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.clip-time-box {
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+}
+.clip-time-label { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+.clip-time-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.clip-time-val { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; color: #FFFFFF; }
+.clip-nudge-btn {
+  padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface); color: #FFFFFF; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.clip-nudge-btn:hover { border-color: var(--accent); color: var(--accent); }
+.clip-presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.clip-progress-track { height: 6px; border-radius: 99px; background: var(--card); overflow: hidden; }
+.clip-progress-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.2s ease; }

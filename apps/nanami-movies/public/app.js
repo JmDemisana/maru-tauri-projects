@@ -43,6 +43,7 @@ import {
 
 const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
 const listen = (ev, cb) => window.__TAURI__.event.listen(ev, cb);
+const emit = (ev, payload) => window.__TAURI__.event.emit(ev, payload);
 
 const HOME_FILTERS = [
   "All", "Movies", "TV Shows", "Cartoons", "Action", "Comedy",
@@ -195,6 +196,8 @@ const ICONS = {
   volumeOff: `<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"/>`,
   fullscreen: `<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>`,
   fullscreenExit: `<path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>`,
+  pip: `<path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/>`,
+  cut: `<path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z"/>`,
 };
 
 function svgIcon(name, size = 18, cls = "") {
@@ -714,7 +717,7 @@ async function renderHome(container, forceRefresh = false) {
   clearHeroTimer();
   container.innerHTML = "";
   const bar = document.createElement("div");
-  bar.className = "chip-bar";
+  bar.className = "chip-bar sticky-chip-bar";
   for (const f of HOME_FILTERS) {
     const b = document.createElement("button");
     b.className = `chip ${state.homeFilter === f ? "active" : ""}`;
@@ -1071,8 +1074,7 @@ async function renderDetail(container, entry) {
             </div>
           ` : ""}
 
-          <p class="detail-overview ${entry.expandedOverview ? "" : "clamped"}" id="det-overview">${esc(title.overview || "")}</p>
-          ${(title.overview || "").length > 180 ? `<button id="det-more-btn" class="detail-more-btn">${entry.expandedOverview ? "Show less" : "More"}</button>` : ""}
+          <p class="detail-overview" id="det-overview">${esc(title.overview || "")}</p>
 
           <div class="detail-icon-actions">
             <div class="detail-action-wrap">
@@ -1117,15 +1119,6 @@ async function renderDetail(container, entry) {
   container.querySelector("#det-back-btn").addEventListener("click", navigateBack);
   const detPlayBtn = container.querySelector("#det-play-btn");
   detPlayBtn.addEventListener("click", () => startPlayback(title, heroPlayTarget));
-  const detOvEl = container.querySelector("#det-overview");
-  const detMoreBtn = container.querySelector("#det-more-btn");
-  const toggleOverview = () => {
-    entry.expandedOverview = !entry.expandedOverview;
-    detOvEl?.classList.toggle("clamped", !entry.expandedOverview);
-    if (detMoreBtn) detMoreBtn.textContent = entry.expandedOverview ? "Show less" : "More";
-  };
-  detMoreBtn?.addEventListener("click", toggleOverview);
-  detOvEl?.addEventListener("click", () => { if ((title.overview || "").length > 160) toggleOverview(); });
 
   // Inline My List dropdown matching Android DropdownMenu!
   const listMenu = container.querySelector("#det-status-menu");
@@ -1586,6 +1579,8 @@ function collectListItems(subTab) {
 
 function renderMyList(container) {
   container.innerHTML = "";
+  const stickyHead = document.createElement("div");
+  stickyHead.className = "sticky-header-stack";
   const tabsBar = document.createElement("div");
   tabsBar.className = "nx-tabs";
   for (const t of LIST_TABS) {
@@ -1598,7 +1593,8 @@ function renderMyList(container) {
     b.addEventListener("click", () => { state.listSubTab = t.id; renderMyList(container); });
     tabsBar.appendChild(b);
   }
-  container.appendChild(tabsBar);
+  stickyHead.appendChild(tabsBar);
+  container.appendChild(stickyHead);
 
   if (state.listSubTab === "downloads") {
     const host = document.createElement("div");
@@ -1656,7 +1652,7 @@ function renderMyList(container) {
   toolbar.querySelector("#list-random-btn")?.addEventListener("click", () => {
     openTitleDetail(rows[Math.floor(Math.random() * rows.length)].title);
   });
-  container.appendChild(toolbar);
+  stickyHead.appendChild(toolbar);
 
   if (!rows.length) {
     const emptyMsgs = {
@@ -1819,12 +1815,15 @@ async function loadSearchExplore(chip) {
 function renderSearch(container, focusInput = false) {
   container.innerHTML = `
     <div class="search-page-wrap">
-      <div class="inpage-search-wrap">
-        <div class="inpage-search-box">
-          <span class="inpage-search-ic">${svgIcon("search", 20)}</span>
-          <input id="inpage-search-input" type="text" placeholder="Search movies, TV shows &amp; cartoons…" autocomplete="off" value="${esc(state.searchQuery)}" />
-          <button id="inpage-search-clear" class="inpage-search-clear ${state.searchQuery ? "" : "hidden"}" title="Clear">${svgIcon("close", 18)}</button>
+      <div class="sticky-header-stack">
+        <div class="inpage-search-wrap">
+          <div class="inpage-search-box">
+            <span class="inpage-search-ic">${svgIcon("search", 20)}</span>
+            <input id="inpage-search-input" type="text" placeholder="Search movies, TV shows &amp; cartoons…" autocomplete="off" value="${esc(state.searchQuery)}" />
+            <button id="inpage-search-clear" class="inpage-search-clear ${state.searchQuery ? "" : "hidden"}" title="Clear">${svgIcon("close", 18)}</button>
+          </div>
         </div>
+        <div id="search-chip-bar-slot"></div>
       </div>
       <div id="search-results-host"></div>
     </div>
@@ -1832,10 +1831,12 @@ function renderSearch(container, focusInput = false) {
 
   const inp = container.querySelector("#inpage-search-input");
   const clearBtn = container.querySelector("#inpage-search-clear");
+  const chipSlot = container.querySelector("#search-chip-bar-slot");
   const host = container.querySelector("#search-results-host");
 
   const renderBody = async () => {
     host.innerHTML = "";
+    chipSlot.innerHTML = "";
     const q = state.searchQuery.trim();
     if (q.length >= 2) {
       const bar = document.createElement("div");
@@ -1847,7 +1848,7 @@ function renderSearch(container, focusInput = false) {
         b.addEventListener("click", () => { state.searchKindFilter = k; renderBody(); });
         bar.appendChild(b);
       }
-      host.appendChild(bar);
+      chipSlot.appendChild(bar);
 
       if (state.searching) {
         host.innerHTML += `<div style="display:flex;justify-content:center;padding:48px 0"><div class="spinner"></div></div>`;
@@ -1879,7 +1880,7 @@ function renderSearch(container, focusInput = false) {
       b.addEventListener("click", () => { state.searchExploreChip = c; renderBody(); });
       bar.appendChild(b);
     }
-    host.appendChild(bar);
+    chipSlot.appendChild(bar);
 
     const acc = activeSimkl();
     const hasSeeds = getSeedGenres().length > 0;
@@ -2735,8 +2736,13 @@ async function closePlayer() {
   if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
   p.active = false;
   p.minimized = false;
+  if (p.pip) {
+    p.pip = false;
+    await invoke("mpv_set_pip", { enabled: false, title: null }).catch(() => {});
+  }
   if (p.fullscreen) {
     p.fullscreen = false;
+    setFsHudVisible(false);
     await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {});
   }
   await invoke("mpv_stop").catch(() => {});
@@ -2745,45 +2751,110 @@ async function closePlayer() {
   syncMpvRect(true);
 }
 
-function minimizePlayer(mini) {
+async function minimizePlayer(mini) {
   const p = state.player;
   if (!p.active) return;
-  if (mini && p.fullscreen) toggleFullscreen(false);
+  if (!mini && p.pip) await togglePip(false);
+  if (mini && p.fullscreen) await toggleFullscreen(false);
   p.minimized = mini;
   updateWatchOverlayUI();
   requestAnimationFrame(() => syncMpvRect(true));
 }
 
+async function togglePip(force) {
+  const p = state.player;
+  if (!p.active && force !== false) return;
+  const next = typeof force === "boolean" ? force : !p.pip;
+  if (next === !!p.pip) return;
+  if (next && p.fullscreen) {
+    p.fullscreen = false;
+    setFsHudVisible(false);
+    await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {});
+  }
+  p.pip = next;
+  const pipTitle = p.title
+    ? (p.episode ? `${p.title.title} · S${p.episode.season}:E${p.episode.episode}` : p.title.title)
+    : "Nanami Movies";
+  await invoke("mpv_set_pip", { enabled: next, title: pipTitle }).catch(() => {});
+  updateWatchOverlayUI();
+  if (!next) setTimeout(() => syncMpvRect(true), 60);
+}
+
+function buildFsHudPayload() {
+  const p = state.player;
+  const s = p.mpv || {};
+  const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
+  const cachedGroups = p.episode ? getCachedSeasonGroups(p.title.imdbId, p.episode.season, seasonEps) : [];
+  const nextEp = resolveNextEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
+  const prevEp = resolvePrevEpisode(p.title?.episodes || [], p.episode, p.coverage, cachedGroups);
+  const setNum = p.episode ? getSetNumberForAnchor(p.title.imdbId, p.episode.season, p.episode.episode, seasonEps) : null;
+  let sub = p.title?.year ? String(p.title.year).slice(0, 4) : "";
+  if (p.coverage && p.coverage.isRemapped) sub = formatCoverageTitle(p.coverage, setNum);
+  else if (p.episode && setNum != null) sub = `Set ${setNum} · ${p.episode.title}`;
+  else if (p.episode) sub = `S${p.episode.season}:E${p.episode.episode} · ${p.episode.title}`;
+
+  const seg = (p.segments || []).find((x) => (s.position || 0) >= x.start && (s.position || 0) < x.end);
+  const activeSkipLabel = seg ? String(seg.action || "Skip Intro") : null;
+  const upNextLabel = (p.nextCountdown != null && nextEp) ? `Play Next (${p.nextCountdown}s)` : null;
+  return {
+    title: p.title?.title || "",
+    subtitle: sub,
+    position: s.position || 0,
+    duration: s.duration || 0,
+    buffered: s.buffered || 0,
+    paused: !!s.paused,
+    volume: s.volume ?? 100,
+    muted: !!s.muted,
+    hasPrev: !!prevEp,
+    hasNext: !!nextEp,
+    segments: p.segments || [],
+    activeSkipLabel,
+    upNextLabel,
+  };
+}
+
+function emitFsHudState() {
+  if (!state.player.active || !state.player.fullscreen) return;
+  emit("fs:state", buildFsHudPayload()).catch(() => {});
+}
+
+function setFsHudVisible(visible) {
+  const p = state.player;
+  const modalOrSheet = !$("modal-root").classList.contains("hidden") || !$("player-sheet-root").classList.contains("hidden");
+  const show = Boolean(visible && p.active && p.fullscreen && !p.minimized && !p.pip && !modalOrSheet);
+  p.fsHudVisible = show;
+  invoke("fs_hud_set_visible", { visible: show }).catch(() => {});
+  if (show) emitFsHudState();
+}
+
 function pulseFullscreenDeck() {
   const p = state.player;
-  const overlay = $("watch-overlay");
-  overlay.classList.remove("deck-autohidden");
-  $("fullscreen-thin-progress").classList.add("hidden");
+  if (!p.fullscreen) return;
+  setFsHudVisible(true);
   if (p.fsHideTimer) clearTimeout(p.fsHideTimer);
   if (p.fullscreen && !p.mpv.paused) {
     p.fsHideTimer = setTimeout(() => {
       if (state.player.fullscreen && !state.player.mpv.paused) {
-        overlay.classList.add("deck-autohidden");
-        if (state.settings.persistentProgress) $("fullscreen-thin-progress").classList.remove("hidden");
-        syncMpvRect(true);
+        setFsHudVisible(false);
       }
     }, 3500);
   }
-  syncMpvRect(true);
 }
 
 async function toggleFullscreen(force) {
   const p = state.player;
   const next = typeof force === "boolean" ? force : !p.fullscreen;
   p.fullscreen = next;
+  if (!next) {
+    if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
+    setFsHudVisible(false);
+  }
   await invoke("window_set_fullscreen", { fullscreen: next }).catch(() => {});
   updateWatchOverlayUI();
-  if (next) pulseFullscreenDeck();
-  else {
-    $("watch-overlay").classList.remove("deck-autohidden");
-    $("fullscreen-thin-progress").classList.add("hidden");
-  }
-  setTimeout(() => syncMpvRect(true), 80);
+  setTimeout(() => {
+    syncMpvRect(true);
+    if (next) pulseFullscreenDeck();
+  }, 110);
 }
 
 function clearNextCountdown() {
@@ -2831,6 +2902,7 @@ function handleMpvStateUpdate(snap) {
   $("ic-volume").innerHTML = snap.muted || snap.volume <= 0 ? ICONS.volumeOff : ICONS.volumeUp;
 
   updateContextBanner();
+  if (p.fullscreen && p.fsHudVisible) emitFsHudState();
 
   if (state.settings.autoSkipIntro && !snap.paused && p.segments.length) {
     const intro = p.segments.find((s) => s.type === "intro" && snap.position >= s.start && snap.position < s.end - 1);
@@ -2932,8 +3004,9 @@ function recordPlaybackProgress(posSec, durSec) {
 function updateWatchOverlayUI() {
   const p = state.player;
   $("watch-overlay").classList.toggle("hidden", !p.active || p.minimized);
-  $("watch-overlay").classList.toggle("fullscreen-mode", p.fullscreen);
+  $("watch-overlay").classList.toggle("fullscreen-mode", !!p.fullscreen);
   $("ic-fullscreen").innerHTML = p.fullscreen ? ICONS.fullscreenExit : ICONS.fullscreen;
+  $("btn-player-pip")?.classList.toggle("active", !!p.pip);
   updateRailUI();
   updateTopbar();
   $("miniplayer").classList.toggle("hidden", !p.active || !p.minimized);
@@ -2941,15 +3014,24 @@ function updateWatchOverlayUI() {
   $("watch-drawer").classList.toggle("collapsed", !p.drawerOpen || p.fullscreen);
 
   const statusLayer = $("video-status-layer");
-  const showStatus = p.active && !p.minimized && (!p.mpv.ready || !!p.errorText);
+  const showStatus = p.active && !p.minimized && (!!p.pip || !p.mpv.ready || !!p.errorText);
   statusLayer.classList.toggle("hidden", !showStatus);
   if (showStatus) {
-    $("video-status-text").textContent = p.errorText || p.loadingText || "Buffering…";
-    $("video-status-sub").textContent = p.errorText ? "Try another source or retry." : (p.loadingSub || "");
-    $("video-spinner").classList.toggle("hidden", !!p.errorText);
-    $("video-error-icon").classList.toggle("hidden", !p.errorText);
-    $("video-prebuffer-wrap").classList.toggle("hidden", !!p.errorText || p.prebufferPct <= 0);
-    $("video-error-actions").classList.toggle("hidden", !p.errorText);
+    if (p.pip && !p.errorText) {
+      $("video-status-text").textContent = "Playing in Picture-in-Picture";
+      $("video-status-sub").textContent = "Double-click the floating video or close its window to bring it back here.";
+      $("video-spinner").classList.add("hidden");
+      $("video-error-icon").classList.add("hidden");
+      $("video-prebuffer-wrap").classList.add("hidden");
+      $("video-error-actions").classList.add("hidden");
+    } else {
+      $("video-status-text").textContent = p.errorText || p.loadingText || "Buffering…";
+      $("video-status-sub").textContent = p.errorText ? "Try another source or retry." : (p.loadingSub || "");
+      $("video-spinner").classList.toggle("hidden", !!p.errorText);
+      $("video-error-icon").classList.toggle("hidden", !p.errorText);
+      $("video-prebuffer-wrap").classList.toggle("hidden", !!p.errorText || p.prebufferPct <= 0);
+      $("video-error-actions").classList.toggle("hidden", !p.errorText);
+    }
   }
 
   const seasonEps = p.episode ? (p.title?.episodes || []).filter((e) => e.season === p.episode.season) : [];
@@ -2966,7 +3048,6 @@ function updateWatchOverlayUI() {
 function updateWatchTitlesAndParts() {
   const p = state.player;
   if (!p.title) return;
-  $("watch-title").textContent = p.title.title;
   $("mini-title").textContent = p.title.title;
 
   const seasonEps = p.episode ? (p.title.episodes || []).filter((e) => e.season === p.episode.season) : [];
@@ -2979,9 +3060,7 @@ function updateWatchTitlesAndParts() {
   } else if (p.episode) {
     sub = `S${p.episode.season}:E${p.episode.episode} · ${p.episode.title}`;
   }
-  $("watch-subtitle").textContent = sub;
   $("mini-subtitle").textContent = sub;
-  $("watch-parts-row").classList.add("hidden");
 }
 
 function updateContextBanner() {
@@ -3059,14 +3138,28 @@ function renderWatchDrawer() {
     p.title.certification,
   ].filter(Boolean).join(" • ");
 
+  const seasonEpsNow = p.episode ? (p.title.episodes || []).filter((e) => e.season === p.episode.season) : [];
+  const setNumNow = p.episode ? getSetNumberForAnchor(p.title.imdbId, p.episode.season, p.episode.episode, seasonEpsNow) : null;
+  let epSub = "";
+  if (p.coverage && p.coverage.isRemapped) epSub = formatCoverageTitle(p.coverage, setNumNow);
+  else if (p.episode && setNumNow != null) epSub = `Set ${setNumNow} · ${p.episode.title}`;
+  else if (p.episode) epSub = `S${p.episode.season}:E${p.episode.episode} · ${p.episode.title}`;
+
   const header = document.createElement("div");
   header.style.cssText = "display:flex;flex-direction:column;gap:10px";
   header.innerHTML = `
     <div>
-      <div style="font-size:16px;font-weight:800;color:#fff">${esc(p.title.title)}</div>
-      ${metaLine ? `<div style="font-size:11.5px;color:var(--muted);margin-top:3px">${esc(metaLine)}</div>` : ""}
+      <div style="font-size:16.5px;font-weight:800;color:#fff;line-height:1.25">${esc(p.title.title)}</div>
+      ${epSub ? `<div style="font-size:13px;font-weight:700;color:var(--accent);margin-top:4px">${esc(epSub)}</div>` : ""}
+      ${metaLine ? `<div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(metaLine)}</div>` : ""}
     </div>
     <div class="drawer-quiet-row">
+      <button id="drawer-clip-btn" class="drawer-quiet-pill">
+        ${svgIcon("cut", 15)}<span>Clip</span>
+      </button>
+      <button id="drawer-pip-btn" class="drawer-quiet-pill ${p.pip ? "active" : ""}">
+        ${svgIcon("pip", 15)}<span>${p.pip ? "Exit PiP" : "PiP"}</span>
+      </button>
       <button id="drawer-mylist-btn" class="drawer-quiet-pill ${isSaved ? "active" : ""}">
         ${svgIcon(isSaved ? "check" : "add", 15)}<span>My List</span>
       </button>
@@ -3077,16 +3170,16 @@ function renderWatchDrawer() {
     ${p.title.overview ? `
       <div class="drawer-overview-card">
         ${p.title.genres?.length ? `<div class="drawer-genre-row">${p.title.genres.slice(0, 5).map((g) => `<span class="drawer-genre-tag">${esc(g)}</span>`).join("")}</div>` : ""}
-        <div style="font-size:12px;color:#D5D7E0;line-height:17px;${p.drawerOverviewExpanded ? "" : "display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden"}">${esc(p.title.overview)}</div>
-        ${p.drawerOverviewExpanded && p.title.cast?.length ? `<div style="font-size:11.5px;color:var(--muted)">Starring: ${esc(p.title.cast.slice(0, 4).join(", "))}</div>` : ""}
-        ${p.drawerOverviewExpanded && p.title.directors?.length ? `<div style="font-size:11.5px;color:var(--muted)">Director: ${esc(p.title.directors.slice(0, 2).join(", "))}</div>` : ""}
-        ${p.title.overview.length > 130 ? `<button id="drawer-ov-toggle" class="text-link-red" style="align-self:flex-start;padding:0">${p.drawerOverviewExpanded ? "Show less" : "Show more"}</button>` : ""}
+        <div style="font-size:12.5px;color:#D5D7E0;line-height:1.52">${esc(p.title.overview)}</div>
+        ${p.title.cast?.length ? `<div style="font-size:11.5px;color:var(--muted)">Starring: ${esc(p.title.cast.slice(0, 4).join(", "))}</div>` : ""}
+        ${p.title.directors?.length ? `<div style="font-size:11.5px;color:var(--muted)">Director: ${esc(p.title.directors.slice(0, 2).join(", "))}</div>` : ""}
       </div>
     ` : ""}
   `;
+  header.querySelector("#drawer-clip-btn").addEventListener("click", () => openClipStudioModal());
+  header.querySelector("#drawer-pip-btn").addEventListener("click", () => togglePip());
   header.querySelector("#drawer-mylist-btn").addEventListener("click", () => { toggleSaveTitle(p.title); renderWatchDrawer(); });
   header.querySelector("#drawer-details-btn").addEventListener("click", () => { minimizePlayer(true); openTitleDetail(p.title); });
-  header.querySelector("#drawer-ov-toggle")?.addEventListener("click", () => { p.drawerOverviewExpanded = !p.drawerOverviewExpanded; renderWatchDrawer(); });
   host.appendChild(header);
 
   if (p.title.kind === "SERIES" && p.title.episodes?.length) {
@@ -3174,6 +3267,7 @@ function renderWatchDrawer() {
 // Unified Right-Side Slide-In Playback Settings Sheet (Matches Android!) + Modals
 // ============================================================================
 function openModal({ title, html, actions = [], onMount = null }) {
+  if (state.player.fullscreen) setFsHudVisible(false);
   const root = $("modal-root");
   root.classList.remove("hidden");
   root.innerHTML = `
@@ -3193,6 +3287,150 @@ function closeModal() {
   $("modal-root").classList.add("hidden");
   $("modal-root").innerHTML = "";
   syncMpvRect(true);
+  if (state.player.active && state.player.fullscreen) pulseFullscreenDeck();
+}
+
+function openClipStudioModal() {
+  const p = state.player;
+  if (!p.active || !p.mpv.ready) {
+    toast("Wait for the video to start playing before clipping.");
+    return;
+  }
+  const dur = Math.max(1, p.mpv.duration || 0);
+  const nowPos = Math.max(0, Math.min(dur, p.mpv.position || 0));
+  let startSec = Math.max(0, Math.floor(nowPos - 10));
+  let endSec = Math.min(dur, Math.max(startSec + 5, Math.ceil(nowPos + 5)));
+  let burnSubs = (p.mpv.subTracks || []).some((t) => t.selected) || !!p.activeExtSubUrl;
+  let exporting = false;
+  let savedPath = null;
+
+  const baseName = p.title
+    ? `${p.title.title}${p.episode ? ` S${p.episode.season}E${p.episode.episode}` : ""}`
+    : "Nanami Movies Clip";
+
+  const drawBody = (root) => {
+    const len = Math.max(1, Math.round(endSec - startSec));
+    root.querySelector("#clip-start-val").textContent = fmtTime(startSec);
+    root.querySelector("#clip-end-val").textContent = fmtTime(endSec);
+    root.querySelector("#clip-dur-badge").textContent = `${len}s clip`;
+  };
+
+  openModal({
+    title: "Clip Studio",
+    html: `
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+          <span style="font-size:12.5px;color:var(--muted)">Save an MP4 clip to Videos/Nanami Clips</span>
+          <span id="clip-dur-badge" style="font-size:12px;font-weight:800;color:var(--accent)"></span>
+        </div>
+        <div class="clip-range-row">
+          <div class="clip-time-box">
+            <span class="clip-time-label">Start Time</span>
+            <div class="clip-time-controls">
+              <button class="clip-nudge-btn" data-cs="-5">-5s</button>
+              <button class="clip-nudge-btn" data-cs="-1">-1s</button>
+              <span id="clip-start-val" class="clip-time-val"></span>
+              <button class="clip-nudge-btn" data-cs="1">+1s</button>
+              <button class="clip-nudge-btn" data-cs="5">+5s</button>
+            </div>
+          </div>
+          <div class="clip-time-box">
+            <span class="clip-time-label">End Time</span>
+            <div class="clip-time-controls">
+              <button class="clip-nudge-btn" data-ce="-5">-5s</button>
+              <button class="clip-nudge-btn" data-ce="-1">-1s</button>
+              <span id="clip-end-val" class="clip-time-val"></span>
+              <button class="clip-nudge-btn" data-ce="1">+1s</button>
+              <button class="clip-nudge-btn" data-ce="5">+5s</button>
+            </div>
+          </div>
+        </div>
+        <div class="clip-presets">
+          ${[5, 10, 15, 30, 60].map((sec) => `<button class="chip" data-cp="${sec}">Last ${sec}s</button>`).join("")}
+        </div>
+        <div class="setting-row" style="min-height:36px">
+          <div>
+            <div class="setting-label">Include Subtitles</div>
+            <div class="setting-sub">Burn currently active subtitles into the exported clip</div>
+          </div>
+          ${renderSwitch("clip-subs-sw", burnSubs)}
+        </div>
+        <div id="clip-progress-box" class="hidden" style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
+            <span id="clip-prog-label">Preparing clip…</span>
+            <span id="clip-prog-pct">0%</span>
+          </div>
+          <div class="clip-progress-track"><div id="clip-prog-fill" class="clip-progress-fill"></div></div>
+        </div>
+      </div>
+    `,
+    actions: [
+      { label: "Close", cls: "btn-ghost", onClick: () => { if (!exporting) closeModal(); } },
+      { label: "Open Folder", cls: "btn-ghost hidden", onClick: () => { if (savedPath) invoke("open_file_location", { path: savedPath }).catch(() => {}); } },
+      {
+        label: "Export MP4",
+        cls: "btn-primary",
+        onClick: async () => {
+          if (exporting) return;
+          exporting = true;
+          const root = $("modal-root");
+          const exportBtn = root.querySelector('[data-act="2"]');
+          const openBtn = root.querySelector('[data-act="1"]');
+          const progBox = root.querySelector("#clip-progress-box");
+          if (exportBtn) { exportBtn.disabled = true; exportBtn.textContent = "Exporting…"; }
+          progBox?.classList.remove("hidden");
+          let unlisten = null;
+          try {
+            unlisten = await listen("mpv:clip-progress", (ev) => {
+              const pct = Math.max(0, Math.min(100, Number(ev.payload?.percent || 0)));
+              const st = ev.payload?.status || "Saving clip…";
+              const lbl = root.querySelector("#clip-prog-label");
+              const pEl = root.querySelector("#clip-prog-pct");
+              const fEl = root.querySelector("#clip-prog-fill");
+              if (lbl) lbl.textContent = st;
+              if (pEl) pEl.textContent = `${pct}%`;
+              if (fEl) fEl.style.width = `${pct}%`;
+            });
+            savedPath = await invoke("mpv_export_clip", {
+              startSec,
+              endSec,
+              burnSubtitles: burnSubs,
+              outputName: baseName,
+            });
+            toast("Clip saved to Videos/Nanami Clips!");
+            if (openBtn) openBtn.classList.remove("hidden");
+            if (exportBtn) { exportBtn.disabled = false; exportBtn.textContent = "Export Another"; }
+          } catch (e) {
+            toast(typeof e === "string" ? e : (e?.message || "Could not export clip."));
+            if (exportBtn) { exportBtn.disabled = false; exportBtn.textContent = "Retry Export"; }
+          } finally {
+            exporting = false;
+            if (unlisten) unlisten();
+          }
+        },
+      },
+    ],
+    onMount: (root) => {
+      drawBody(root);
+      root.querySelectorAll("[data-cs]").forEach((b) => b.addEventListener("click", () => {
+        const d = Number(b.dataset.cs);
+        startSec = Math.max(0, Math.min(endSec - 1, startSec + d));
+        drawBody(root);
+      }));
+      root.querySelectorAll("[data-ce]").forEach((b) => b.addEventListener("click", () => {
+        const d = Number(b.dataset.ce);
+        endSec = Math.min(dur, Math.max(startSec + 1, Math.min(startSec + 180, endSec + d)));
+        drawBody(root);
+      }));
+      root.querySelectorAll("[data-cp]").forEach((b) => b.addEventListener("click", () => {
+        const len = Number(b.dataset.cp);
+        endSec = Math.min(dur, Math.max(len, Math.ceil(nowPos)));
+        startSec = Math.max(0, endSec - len);
+        drawBody(root);
+      }));
+      root.querySelector("#clip-subs-sw")?.addEventListener("change", (e) => { burnSubs = e.target.checked; });
+    },
+  });
 }
 
 function closePlayerSheet() {
@@ -3200,9 +3438,11 @@ function closePlayerSheet() {
   root.classList.add("hidden");
   root.innerHTML = "";
   syncMpvRect(true);
+  if (state.player.active && state.player.fullscreen) pulseFullscreenDeck();
 }
 
 function openPlayerSheet(focusSection = null) {
+  if (state.player.fullscreen) setFsHudVisible(false);
   const p = state.player;
   const s = state.settings;
   const root = $("player-sheet-root");
@@ -3489,7 +3729,9 @@ async function init() {
     updateWatchOverlayUI();
     setTimeout(() => syncMpvRect(true), 30);
   });
-  $("btn-player-fullscreen").addEventListener("click", () => toggleFullscreen());
+  $("btn-player-clip").addEventListener("click", () => openClipStudioModal());
+  $("btn-player-pip").addEventListener("click", () => togglePip());
+  $("btn-player-fullscreen").addEventListener("click", () => { if (state.player.pip) togglePip(false).then(() => toggleFullscreen(true)); else toggleFullscreen(); });
   $("btn-video-retry").addEventListener("click", () => openSourceAtIndex(state.player.sourceIdx));
   $("btn-video-pick-source").addEventListener("click", () => openPlayerSheet("sources"));
   $("time-combined").addEventListener("click", () => {
@@ -3540,13 +3782,16 @@ async function init() {
 
   await listen("mpv:state", (ev) => handleMpvStateUpdate(ev.payload));
   await listen("mpv:video-click", () => {
-    if (state.player.minimized) minimizePlayer(false);
+    if (state.player.pip) {
+      invoke("mpv_toggle_pause").catch(() => {});
+    } else if (state.player.minimized) minimizePlayer(false);
     else {
       invoke("mpv_toggle_pause").catch(() => {});
       if (state.player.fullscreen) pulseFullscreenDeck();
     }
   });
-  await listen("mpv:video-dblclick", () => { if (!state.player.minimized) toggleFullscreen(); });
+  await listen("mpv:video-dblclick", () => { if (state.player.pip) togglePip(false); else if (!state.player.minimized) toggleFullscreen(); });
+  await listen("mpv:pip-closed", () => { if (state.player.pip) togglePip(false); });
   await listen("mpv:video-wheel", (ev) => {
     const delta = Number(ev.payload || 0);
     const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + delta));
@@ -3555,6 +3800,36 @@ async function init() {
   });
   await listen("mpv:video-mousemove", () => {
     if (state.player.fullscreen) pulseFullscreenDeck();
+  });
+  await listen("fs:action", (ev) => {
+    const { type, value } = ev.payload || {};
+    if (!state.player.active) return;
+    if (type === "hud-ready") { emitFsHudState(); return; }
+    if (type === "keep-alive") { if (state.player.fullscreen) pulseFullscreenDeck(); return; }
+    if (type === "hide-hud") { setFsHudVisible(false); return; }
+    if (type === "toggle-pause") { invoke("mpv_toggle_pause").catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "seek" && typeof value === "number") { invoke("mpv_seek", { seconds: value }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "seek-rel" && typeof value === "number") { invoke("mpv_seek_relative", { deltaSeconds: value }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "prev") { jumpAdjacent(-1); return; }
+    if (type === "next") { clearNextCountdown(); jumpAdjacent(1); return; }
+    if (type === "mute") { invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "volume" && typeof value === "number") { $("volume-slider").value = String(Math.round(value)); invoke("mpv_set_volume", { volume: value }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "volume-delta" && typeof value === "number") {
+      const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + value));
+      $("volume-slider").value = String(Math.round(next));
+      invoke("mpv_set_volume", { volume: next }).catch(() => {});
+      pulseFullscreenDeck();
+      return;
+    }
+    if (type === "skip-seg") {
+      const seg = (state.player.segments || []).find((x) => state.player.mpv.position >= x.start && state.player.mpv.position < x.end);
+      if (seg) invoke("mpv_seek", { seconds: seg.end }).catch(() => {});
+      return;
+    }
+    if (type === "exit-fs") { toggleFullscreen(false); return; }
+    if (type === "pip") { togglePip(true); return; }
+    if (type === "settings") { openPlayerSheet("speed"); return; }
+    if (type === "clip") { openClipStudioModal(); return; }
   });
 
   const ro = new ResizeObserver(() => syncMpvRect());
@@ -3577,6 +3852,7 @@ async function init() {
     if (e.key === "Escape") {
       if (!$("player-sheet-root").classList.contains("hidden")) closePlayerSheet();
       else if (!$("modal-root").classList.contains("hidden")) closeModal();
+      else if (state.player.active && state.player.pip) togglePip(false);
       else if (state.player.active && state.player.fullscreen) toggleFullscreen(false);
       else if (state.player.active && !state.player.minimized) minimizePlayer(true);
       else navigateBack();

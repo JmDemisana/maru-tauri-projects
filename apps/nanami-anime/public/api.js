@@ -39,14 +39,47 @@ export const ANISKIP = "https://api.aniskip.com/v2/skip-times";
 export const OPENSUBS = ["https://opensubtitles-v3.strem.io", "https://opensubtitles.strem.io"];
 
 const ANIME_TRACKERS = [
+  "http://sukebei.tracker.wf:8888/announce",
   "http://nyaa.tracker.wf:7777/announce",
-  "udp://tracker.opentrackr.org:1337/announce",
+  "http://anidex.moe:6969/announce",
+  "http://tracker.anirena.com:80/announce",
   "udp://open.stealth.si:80/announce",
+  "udp://tracker.opentrackr.org:1337/announce",
   "udp://exodus.desync.com:6969/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+  "udp://open.demonii.com:1337/announce",
+  "udp://explodie.org:6969/announce",
+  "http://t.nyaatracker.com:80/announce",
 ];
 
 const mappingCache = new Map();
 const detailCache = new Map();
+const dubCastCache = new Map();
+const knownDubIds = new Set();
+
+export function hydrateKnownDubIds(ids = []) {
+  for (const id of ids || []) {
+    const n = Number(id);
+    if (n > 0) {
+      knownDubIds.add(n);
+      dubCastCache.set(n, true);
+    }
+  }
+}
+
+export function recordKnownDub(id) {
+  const n = Number(id);
+  if (n > 0) {
+    knownDubIds.add(n);
+    dubCastCache.set(n, true);
+  }
+  return Array.from(knownDubIds);
+}
+
+export function isKnownDub(id) {
+  const n = Number(id);
+  return knownDubIds.has(n) || dubCastCache.get(n) === true;
+}
 
 export class AniListError extends Error {
   constructor(message, kind = "network", retryAfterSec = 0) {
@@ -154,9 +187,21 @@ export function deriveAnimeAdvisory(anime) {
 
 export function normalizeAnime(m) {
   if (!m || !m.id) return null;
+  if (m.type && m.type !== "ANIME") return null;
+  if (m.format === "MANGA" || m.format === "NOVEL" || m.format === "ONE_SHOT") return null;
   const engVas = (m.characters?.edges || []).some((e) => Array.isArray(e.voiceActors) && e.voiceActors.length > 0);
-  const dubLink = (m.externalLinks || []).some((l) => /crunchyroll|funimation|hidive|netflix|hulu|disney/i.test(l.site || ""));
-  const hasEnglishDub = engVas || (dubLink && (m.popularity || 0) > 65000);
+  const explicitDubLink = (m.externalLinks || []).some((l) => {
+    const s = String(l?.site || "");
+    const u = String(l?.url || "");
+    return (/english/i.test(s) && /dub/i.test(s)) || (/english/i.test(u) && /dub/i.test(u)) || /english-dub|dubbed/i.test(u);
+  });
+  if (engVas || explicitDubLink) {
+    knownDubIds.add(Number(m.id));
+    dubCastCache.set(Number(m.id), true);
+  } else if (m.characters && Array.isArray(m.characters.edges) && !dubCastCache.has(Number(m.id))) {
+    dubCastCache.set(Number(m.id), false);
+  }
+  const hasEnglishDub = engVas || explicitDubLink || knownDubIds.has(Number(m.id)) || dubCastCache.get(Number(m.id)) === true;
   return {
     id: m.id,
     idMal: m.idMal || null,
@@ -186,16 +231,59 @@ export function normalizeAnime(m) {
   };
 }
 
-const CARD_FIELDS = `
-  id idMal format status episodes duration season seasonYear averageScore popularity genres isAdult
+const CARD_FIELDS_NO_DUB = `
+  id idMal type format status episodes duration season seasonYear averageScore popularity genres isAdult
   bannerImage startDate { year month day }
   title { romaji english native }
   coverImage { extraLarge large }
   description(asHtml: false)
   nextAiringEpisode { episode airingAt }
   studios(isMain: true) { nodes { name } }
-  characters(page: 1, perPage: 3, sort: ROLE) { edges { voiceActors(language: ENGLISH) { id } } }
 `;
+
+const CARD_FIELDS = CARD_FIELDS_NO_DUB;
+
+export async function hydrateDubCastMap(mediaIds = [], token = null) {
+  // AniList returns voiceActors: null inside Page { media(...) }!
+  // Batching 25 aliased root Media(id: N) queries in a single GraphQL request resolves English VAs accurately.
+  const uncached = [...new Set(mediaIds.map((x) => Number(x)).filter((x) => x > 0 && !dubCastCache.has(x)))];
+  if (!uncached.length) return dubCastCache;
+  const chunks = [];
+  for (let i = 0; i < uncached.length && chunks.length < 8; i += 25) {
+    chunks.push(uncached.slice(i, i + 25));
+  }
+  for (let c = 0; c < chunks.length; c += 2) {
+    const pair = chunks.slice(c, c + 2);
+    await Promise.all(pair.map(async (chunk) => {
+      try {
+        const body = chunk
+          .map((id, idx) => `m${idx}: Media(id: ${id}, type: ANIME) { id characters(perPage: 10, sort: [ROLE, RELEVANCE, ID]) { edges { voiceActors(language: ENGLISH) { id } } } }`)
+          .join("\n");
+        const data = await aniListQuery(`query { ${body} }`, {}, token);
+        for (const m of Object.values(data || {})) {
+          const id = Number(m?.id || 0);
+          if (!id) continue;
+          const found = (m.characters?.edges || []).some((e) => Array.isArray(e.voiceActors) && e.voiceActors.length > 0);
+          dubCastCache.set(id, found);
+          if (found) knownDubIds.add(id);
+        }
+      } catch {}
+    }));
+  }
+  return dubCastCache;
+}
+
+export async function hydrateDubCast(items = [], token = null) {
+  if (!items.length) return items;
+  await hydrateDubCastMap(items.map((a) => a.id), token);
+  return items.map((a) => {
+    const cached = dubCastCache.get(Number(a.id));
+    if (cached === true || knownDubIds.has(Number(a.id))) {
+      return a.hasEnglishDub ? a : { ...a, hasEnglishDub: true };
+    }
+    return a;
+  });
+}
 
 export function buildHomeShelfSpecs(filter) {
   switch (filter) {
@@ -295,34 +383,57 @@ export async function fetchCuratedHomeShelves(filter = "All", allowAdult = false
       out.push({ ...s, items });
     }
   }
+  const allHomeIds = out.flatMap((s) => s.items.map((a) => a.id));
+  await hydrateDubCastMap(allHomeIds, token);
+  for (const s of out) {
+    for (const a of s.items) {
+      if (dubCastCache.get(Number(a.id)) === true || knownDubIds.has(Number(a.id))) a.hasEnglishDub = true;
+    }
+  }
   return out;
 }
 
 export async function fetchBrowsePage(spec, page = 1, allowAdult = false, token = null) {
   const q = `query($page: Int) { Page(page: $page, perPage: 30) { pageInfo { hasNextPage } media(${buildMediaFilterArgs(spec, allowAdult)}) { ${CARD_FIELDS} } } }`;
   const data = await aniListQuery(q, { page }, token);
+  const items = await hydrateDubCast((data.Page?.media || []).map(normalizeAnime).filter(Boolean), token);
   return {
     hasNextPage: !!data.Page?.pageInfo?.hasNextPage,
-    items: (data.Page?.media || []).map(normalizeAnime).filter(Boolean),
+    items,
   };
 }
 
 export async function fetchRecommendationsForSeeds(seedIds = [], allowAdult = false, token = null) {
-  const cleanIds = [...new Set(seedIds.map((x) => Number(x)).filter((x) => x > 0))].slice(0, 10);
+  // Exact 1:1 port of Android AniListClient.getRecommendations(mediaIds)
+  const cleanIds = [...new Set(seedIds.map((x) => Number(x)).filter((x) => x > 0))].slice(0, 20);
   if (!cleanIds.length) return [];
-  const q = `query($ids: [Int]) { Page(page: 1, perPage: 36) { recommendations(mediaId_in: $ids, sort: RATING_DESC) { mediaRecommendation { ${CARD_FIELDS} } } } }`;
+  const q = `query($ids: [Int]) {
+    Page(page: 1, perPage: 50) {
+      media(id_in: $ids, type: ANIME) {
+        id
+        recommendations(perPage: 10, sort: [RATING_DESC]) {
+          nodes {
+            mediaRecommendation { ${CARD_FIELDS_NO_DUB} }
+          }
+        }
+      }
+    }
+  }`;
   const data = await aniListQuery(q, { ids: cleanIds }, token);
   const seedSet = new Set(cleanIds);
-  const seen = new Set();
+  const seen = new Set(cleanIds);
   const out = [];
-  for (const row of data.Page?.recommendations || []) {
-    const a = normalizeAnime(row?.mediaRecommendation);
-    if (!a || seedSet.has(a.id) || seen.has(a.id)) continue;
-    if (!allowAdult && a.isAdult) continue;
-    seen.add(a.id);
-    out.push(a);
+  for (const m of data?.Page?.media || []) {
+    for (const node of m?.recommendations?.nodes || []) {
+      const rec = node?.mediaRecommendation;
+      const a = normalizeAnime(rec);
+      if (!a || seedSet.has(a.id) || seen.has(a.id)) continue;
+      if (!allowAdult && a.isAdult) continue;
+      seen.add(a.id);
+      out.push(a);
+    }
   }
-  return out;
+  return hydrateDubCast(out.slice(0, 60), token);
 }
 
 export async function fetchSimulcastCalendar(token = null) {
@@ -344,7 +455,7 @@ export async function fetchSimulcastCalendar(token = null) {
     const a = normalizeAnime(row.media);
     if (a) { a.nextAiring = { episode: row.episode, airingAt: row.airingAt }; list.push(a); }
   }
-  return list;
+  return hydrateDubCast(list, token);
 }
 
 export async function searchAniList(search, { allowAdult = false, token = null } = {}) {
@@ -355,7 +466,7 @@ export async function searchAniList(search, { allowAdult = false, token = null }
     }
   }`;
   const data = await aniListQuery(q, { search }, token);
-  return (data.Page?.media || []).map(normalizeAnime).filter(Boolean);
+  return hydrateDubCast((data.Page?.media || []).map(normalizeAnime).filter(Boolean), token);
 }
 
 export async function browseHentaiSuggestions(token = null) {
@@ -419,9 +530,12 @@ export async function fetchAnimeDetails(id, token = null) {
       .filter((e) => e.node?.type === "ANIME")
       .map((e) => ({ relationType: e.relationType, anime: normalizeAnime(e.node) }))
       .filter((x) => x.anime);
-    anime.recommendations = (m.recommendations?.nodes || [])
-      .map((n) => normalizeAnime(n.mediaRecommendation))
-      .filter(Boolean);
+    anime.recommendations = await hydrateDubCast(
+      (m.recommendations?.nodes || [])
+        .map((n) => normalizeAnime(n.mediaRecommendation))
+        .filter(Boolean),
+      token
+    );
     anime.characters = (m.cast?.edges || []).map((e) => ({
       id: e.node?.id,
       role: e.role,
@@ -509,7 +623,7 @@ export async function fetchUserAnimeLists(userId, token) {
         name status isCustomList isSplitCompletedList
         entries {
           id status progress score updatedAt createdAt
-          media { ${CARD_FIELDS} }
+          media { ${CARD_FIELDS_NO_DUB} }
         }
       }
     }
@@ -517,6 +631,7 @@ export async function fetchUserAnimeLists(userId, token) {
   const data = await aniListQuery(q, { userId }, token);
   // Preserve ALL AniList lists including Rewatching, Split Completed Lists (Completed TV, Movie, OVA...), and Custom Lists!
   const buckets = [];
+  const allItems = [];
   for (const list of data.MediaListCollection?.lists || []) {
     const items = [];
     for (const entry of list.entries || []) {
@@ -531,6 +646,7 @@ export async function fetchUserAnimeLists(userId, token) {
         createdAt: entry.createdAt || 0,
       };
       items.push(anime);
+      allItems.push(anime);
     }
     buckets.push({
       id: list.name || list.status || "List",
@@ -540,6 +656,17 @@ export async function fetchUserAnimeLists(userId, token) {
       isSplitCompletedList: !!list.isSplitCompletedList,
       items,
     });
+  }
+  // Hydrate English VA cast dub flags in clean 50-item batches (exact match to Android AniListClient.kt:861!)
+  if (allItems.length) {
+    await hydrateDubCastMap(allItems.map((a) => a.id), token);
+    for (const b of buckets) {
+      for (const a of b.items) {
+        if (dubCastCache.get(Number(a.id)) === true || knownDubIds.has(Number(a.id))) {
+          a.hasEnglishDub = true;
+        }
+      }
+    }
   }
   return buckets;
 }
@@ -684,11 +811,37 @@ export function latestReleasedEpisode(anime) {
   return null;
 }
 
+function extractExplicitSeasonFromTitle(...titles) {
+  for (const raw of titles) {
+    const t = String(raw || "");
+    const m = /\b(?:season|s)\s*0*(\d{1,2})\b/i.exec(t)
+      || /\b(\d{1,2})(?:nd|rd|th)\s+season\b/i.exec(t)
+      || /\bpart\s*0*(\d{1,2})\b/i.exec(t);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n >= 2 && n <= 20) return n;
+    }
+  }
+  return null;
+}
+
+async function resolveKitsuIdByTitle(titles) {
+  for (const raw of titles.filter(Boolean).slice(0, 2)) {
+    try {
+      const doc = await proxyJson(`https://kitsu.io/api/edge/anime?filter[text]=${encodeURIComponent(raw)}&page[limit]=3`, { timeoutMs: 6000 });
+      const first = doc?.data?.[0];
+      if (first?.id) return String(first.id);
+    } catch {}
+  }
+  return null;
+}
+
 export async function fetchAnimeMappingAndEpisodes(anime) {
   const maxReleased = latestReleasedEpisode(anime);
   const cacheKey = `${anime.id}:${maxReleased ?? "all"}`;
   if (mappingCache.has(cacheKey)) return mappingCache.get(cacheKey);
-  let mapping = { kitsuId: null, imdbId: null, malId: anime.idMal || null, seasonNumber: 1, episodes: [] };
+  const inferredSeason = extractExplicitSeasonFromTitle(anime.title, anime.romaji) || 1;
+  let mapping = { kitsuId: null, imdbId: null, malId: anime.idMal || null, seasonNumber: inferredSeason, episodes: [] };
   if (maxReleased === 0) {
     mappingCache.set(cacheKey, mapping);
     return mapping;
@@ -703,17 +856,23 @@ export async function fetchAnimeMappingAndEpisodes(anime) {
     const rawEps = doc.episodes || {};
     const list = [];
     for (const [key, ep] of Object.entries(rawEps)) {
-      const num = parseInt(ep.episodeNumber || key, 10);
+      const num = parseInt(key, 10);
       if (!Number.isFinite(num) || num <= 0) continue;
       if (maxReleased != null && num > maxReleased) continue;
-      const airRaw = ep.airDateUtc || ep.airdate || null;
+      const airRaw = ep.airDateUtc || ep.airdate || ep.airDate || null;
       if (airRaw) {
         const airMs = Date.parse(airRaw);
         if (Number.isFinite(airMs) && airMs > nowMs) continue;
       }
-      if (ep.seasonNumber && num === 1) mapping.seasonNumber = ep.seasonNumber;
+      const hasExplicitSeason = ep.seasonNumber != null && Number.isFinite(Number(ep.seasonNumber));
+      const epSeason = hasExplicitSeason ? Number(ep.seasonNumber) : inferredSeason;
+      if (hasExplicitSeason && num === 1) mapping.seasonNumber = epSeason;
       list.push({
         number: num,
+        seasonNumber: epSeason,
+        hasExplicitSeason,
+        tvdbEpisodeNumber: parseInt(ep.episodeNumber || num, 10) || num,
+        absoluteEpisodeNumber: parseInt(ep.absoluteEpisodeNumber || "0", 10) || null,
         title: ep.title?.en || ep.title?.["x-jat"] || `Episode ${num}`,
         overview: ep.overview || ep.summary || "",
         thumbnail: ep.image || anime.banner || anime.poster || null,
@@ -725,12 +884,20 @@ export async function fetchAnimeMappingAndEpisodes(anime) {
     mapping.episodes = list;
   } catch {}
 
+  if (!mapping.kitsuId && !anime.isAdult) {
+    mapping.kitsuId = await resolveKitsuIdByTitle([anime.romaji, anime.title]);
+  }
+
   if (!mapping.episodes.length) {
     const fallbackCount = maxReleased != null
       ? maxReleased
       : Math.max(1, anime.episodesCount || (anime.format === "MOVIE" || anime.format === "MUSIC" ? 1 : 12));
     mapping.episodes = Array.from({ length: Math.max(0, fallbackCount) }, (_, i) => ({
       number: i + 1,
+      seasonNumber: mapping.seasonNumber || 1,
+      hasExplicitSeason: false,
+      tvdbEpisodeNumber: i + 1,
+      absoluteEpisodeNumber: null,
       title: anime.format === "MOVIE" || anime.format === "MUSIC" ? anime.title : `Episode ${i + 1}`,
       overview: "",
       thumbnail: anime.banner || anime.poster || null,
@@ -743,105 +910,241 @@ export async function fetchAnimeMappingAndEpisodes(anime) {
 }
 
 // ============================================================================
-// Stream Sources, OpenSubtitles, AniSkip & Diagnostics
+// Stream Sources (1:1 Android CrunchyrollStreamEngine.kt + FallbackStreamResolvers.kt)
 // ============================================================================
+const DUAL_AUDIO_RE = /(?:\bdual[ ._\-]?audio\b|\bdualaudio\b|\[dual]|\(dual\)|\.dual\.|\bmulti[ ._\-]?audio\b|\b2audio\b|\b(?:ja|jpn|jap)\s*[+/\-]\s*(?:en|eng)\b|\b(?:en|eng)\s*[+/\-]\s*(?:ja|jpn|jap)\b)/i;
+const ENGLISH_DUB_RE = /(?:\b(?:eng|english|en)[ ._\-]?dub(?:bed)?\b|\bdub(?:bed)?[ ._\-]?(?:eng|english)\b|\[dub]|\(dub\)|\[yameii]|\bdubbed\b|\bdub\b)/i;
+const FOREIGN_ONLY_DUB_RE = /(?:\banidub\b|\bdublado\b|\bsubtitulado\b|\bsubfrench\b|\b(?:rus|russian|ukr|ukrainian|ger|german|ita|italian|spa|spanish|latino|castellano|por|portuguese|pt[._\-]?br|fra|french|vf|vostfr|hin|hindi|tam|tamil|tel|telugu|ara|arabic|pol|polish|tur|turkish)\b)/i;
+const EXPLICIT_ENGLISH_RE = /(?:\beng\b|\benglish\b|🇺🇸)/i;
+const EXPLICIT_SEASON_EP_RE = /(?:\bs0*(\d{1,2})\s*e0*(\d{1,3})\b|\bseason\s*0*(\d{1,2})(?!\s*[-~]\s*(?:s?0*\d))\s*(?:\/|[-_:]|\be|ep\.?\s*)\s*0*(\d{1,3})\b)/i;
+
+export function detectAudioType(raw) {
+  const lower = String(raw || "").toLowerCase();
+  const hasForeign = FOREIGN_ONLY_DUB_RE.test(lower);
+  const hasEng = EXPLICIT_ENGLISH_RE.test(lower);
+  if (DUAL_AUDIO_RE.test(lower)) {
+    if (!hasForeign || hasEng || lower.includes("dual audio") || lower.includes("dual-audio")) {
+      return "DUAL_AUDIO";
+    }
+  }
+  if (ENGLISH_DUB_RE.test(lower)) {
+    if (!hasForeign || hasEng) return "DUB";
+  }
+  return "SUB";
+}
+
 export function streamQuality(s) {
-  const m = /\b(2160p|1080p|720p|480p|4K)\b/i.exec(`${s.name || ""} ${s.title || ""}`);
-  if (!m) return null;
-  const q = m[1].toLowerCase();
-  return q === "2160p" || q === "4k" ? "4K" : q;
+  const lower = `${s.name || ""} ${s.title || ""} ${s.behaviorHints?.filename || ""}`.toLowerCase();
+  if (lower.includes("2160p") || lower.includes("4k")) return "4K";
+  if (lower.includes("1080p")) return "1080p";
+  if (lower.includes("720p")) return "720p";
+  if (lower.includes("480p")) return "480p";
+  return "1080p";
 }
 
 export function streamSeeds(s) {
   if (typeof s._seeds === "number") return s._seeds;
-  const m = /(?:👤\s*|\bseeders?\s*[:=]?\s*)(\d[\d,]*)/i.exec(s.title || "");
-  return m ? parseInt(m[1].replace(/,/g, ""), 10) : 0;
+  const m = /(?:👤|seeders|seeds|peers)\s*:?\s*(\d+)|(\d+)\s*(?:seed|👤|peers)/i.exec(s.title || "");
+  if (!m) return null;
+  return parseInt(m[1] || m[2], 10);
 }
 
 export function streamIsDub(s) {
-  const raw = `${s.name || ""} ${s.title || ""}`;
-  return /\b(?:dual[- .]?audio|multi[- .]?audio|eng(?:lish)?[- .]?dub|dubbed|\bdub\b)\b/i.test(raw);
+  const t = detectAudioType(`${s.name || ""} ${s.title || ""} ${s.behaviorHints?.filename || ""}`);
+  return t === "DUB" || t === "DUAL_AUDIO";
+}
+
+export function streamAudioLabel(s) {
+  const t = detectAudioType(`${s.name || ""} ${s.title || ""} ${s.behaviorHints?.filename || ""}`);
+  if (t === "DUAL_AUDIO") return "Japanese / English";
+  if (t === "DUB") return "English Dub";
+  return "Subtitled";
 }
 
 export function streamMagnet(s) {
   if (s.magnet) return s.magnet;
   if (!s.infoHash || !/^[a-f0-9]{40}$/i.test(s.infoHash)) return null;
-  const extraTr = (s.sources || []).filter((t) => /^(?:udp|https?):\/\//i.test(t));
+  const extraTr = (s.sources || [])
+    .map((t) => String(t || "").trim())
+    .map((t) => (t.startsWith("tracker:") ? t.slice("tracker:".length) : t))
+    .filter((t) => /^(?:udp|https?):\/\//i.test(t));
   const trackers = [...new Set([...extraTr, ...ANIME_TRACKERS])];
   return `magnet:?xt=urn:btih:${s.infoHash.toLowerCase()}${trackers.map((t) => `&tr=${encodeURIComponent(t)}`).join("")}`;
 }
 
-async function searchNyaaFallback(anime, epNum) {
-  const baseTitle = (anime.romaji || anime.title).replace(/[:!?()]/g, " ").trim();
-  const epPad = String(epNum).padStart(2, "0");
-  const query = anime.format === "MOVIE" ? baseTitle : `${baseTitle} ${epPad}`;
-  const hosts = anime.isAdult
-    ? ["https://sukebei.nyaa.si", "https://nyaa.si"]
-    : ["https://nyaa.si", "https://nyaa.land"];
-  const cat = anime.isAdult ? "1_1" : "1_2";
-  for (const host of hosts) {
-    try {
-      const xml = await proxyFetch(`${host}/?page=rss&q=${encodeURIComponent(query)}&c=${cat}&f=0`, { timeoutMs: 9000 });
-      const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)];
-      const parsed = [];
-      for (const m of items.slice(0, 15)) {
-        const block = m[1];
-        const title = (/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i.exec(block)?.[1] || "").trim();
-        const hash = (/<nyaa:infoHash>([a-f0-9]{40})<\/nyaa:infoHash>/i.exec(block)?.[1] || "").toLowerCase();
-        const seeds = parseInt(/<nyaa:seeders>(\d+)<\/nyaa:seeders>/i.exec(block)?.[1] || "0", 10);
-        const size = (/<nyaa:size>([^<]+)<\/nyaa:size>/i.exec(block)?.[1] || "").trim();
-        if (!hash) continue;
-        parsed.push({
-          name: "Nyaa",
-          title: `${title}\n👤 ${seeds} 💾 ${size} ⚙️ Nyaa`,
-          infoHash: hash,
-          fileIdx: null,
-          _seeds: seeds,
-        });
-      }
-      if (parsed.length) return parsed;
-    } catch {}
+function isMismatchedSeasonFile(fileLine, expectedSeason, expectedAbsoluteEp) {
+  if (expectedSeason <= 1 || !fileLine) return false;
+  const m = EXPLICIT_SEASON_EP_RE.exec(fileLine);
+  if (!m) return false;
+  const fileSeason = parseInt(m[1] || m[3], 10);
+  const fileEp = parseInt(m[2] || m[4], 10);
+  if (!Number.isFinite(fileSeason) || !Number.isFinite(fileEp)) return false;
+  if (fileSeason === expectedSeason) return false;
+  if (fileSeason === 1 && expectedAbsoluteEp != null && fileEp === expectedAbsoluteEp) return false;
+  return true;
+}
+
+function scoreAnimeStream(rawText, audioType, quality, seeders, preferredAudio, preferredQuality, priorityBonus = 0, isDirect = false) {
+  let score = priorityBonus + (isDirect ? 80 : 0);
+  const lower = String(rawText || "").toLowerCase();
+
+  // 1. Seeder health (exact Android CrunchyrollStreamEngine tiers)
+  if (seeders == null) score -= 100;
+  else if (seeders >= 100) score += 450;
+  else if (seeders >= 50) score += 380;
+  else if (seeders >= 20) score += 310;
+  else if (seeders >= 10) score += 240;
+  else if (seeders >= 5) score += 160;
+  else if (seeders >= 2) score += 80;
+  else if (seeders === 1) score += 20;
+  else score -= 400;
+  score += Math.floor(Math.min(300, Math.max(0, seeders || 0)) / 3);
+
+  // 2. Single-episode torrents prebuffer much faster than mega-batches
+  const isMegaBatch = lower.includes("[batch]") || lower.includes("0001-") || lower.includes("season 01 -");
+  score += isMegaBatch ? -180 : 140;
+
+  // 3. Audio preference matching
+  if (preferredAudio === "DUB") {
+    score += audioType === "DUAL_AUDIO" ? 380 : audioType === "DUB" ? 350 : -150;
+  } else {
+    score += audioType === "SUB" ? 320 : audioType === "DUAL_AUDIO" ? 300 : audioType === "DUB" ? -180 : 100;
   }
-  return [];
+
+  // 4. Resolution matching
+  if (quality.toLowerCase() === preferredQuality.toLowerCase()) score += 240;
+  else if (quality === "1080p") score += 200;
+  else if (quality === "720p") score += 150;
+  else if (quality === "4K") score += 60;
+
+  // 5. Trusted fast-playback release groups
+  if (lower.includes("subsplease") || lower.includes("erai-raws") || lower.includes("horriblesubs")) score += 220;
+  else if (lower.includes("judas") || lower.includes("ember") || lower.includes("dkb") || lower.includes("asw") || lower.includes("toonshub")) score += 160;
+
+  // 6. Penalize Dolby Vision / huge remuxes
+  if (lower.includes(" dv ") || lower.includes(".dv.") || lower.includes("dolby vision") || lower.includes("remux")) score -= 350;
+
+  return score;
+}
+
+function cleanQueryTitle(t) {
+  return String(t || "").replace(/[:!?()[\]{}]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+async function searchNyaaFallback(anime, epNum) {
+  const isMovie = anime.format === "MOVIE" || anime.format === "MUSIC";
+  const isEcchi = (anime.genres || []).some((g) => /ecchi/i.test(g));
+  const titles = [...new Set([anime.romaji, anime.title].map(cleanQueryTitle).filter((s) => s.length >= 2))];
+  if (!titles.length) return [];
+  const epPad = String(epNum).padStart(2, "0");
+  const queries = isMovie
+    ? titles.slice(0, 2)
+    : [`${titles[0]} ${epPad}`, `${titles[0]} ${epNum}`, ...(titles[1] ? [`${titles[1]} ${epPad}`] : [])];
+  const hosts = (anime.isAdult || isEcchi)
+    ? ["https://sukebei.nyaa.si", "https://nyaa.si", "https://nyaa.land"]
+    : ["https://nyaa.si", "https://nyaa.land"];
+  const cats = anime.isAdult ? ["1_1"] : anime.format === "MUSIC" ? ["0_0"] : ["1_2", "1_0"];
+
+  const out = [];
+  for (const host of hosts) {
+    const useCat = host.includes("sukebei") ? "1_1" : cats[0];
+    for (const q of queries) {
+      try {
+        const xml = await proxyFetch(`${host}/?page=rss&q=${encodeURIComponent(q)}&c=${useCat}&f=0`, { timeoutMs: 9000 });
+        const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)];
+        for (const m of items.slice(0, 25)) {
+          const block = m[1];
+          const title = (/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/i.exec(block)?.[1] || "").trim();
+          const hash = (/<nyaa:infoHash>([a-f0-9]{40})<\/nyaa:infoHash>/i.exec(block)?.[1] || "").toLowerCase();
+          const seeds = parseInt(/<nyaa:seeders>(\d+)<\/nyaa:seeders>/i.exec(block)?.[1] || "0", 10);
+          const size = (/<nyaa:size>([^<]+)<\/nyaa:size>/i.exec(block)?.[1] || "").trim();
+          if (!hash || seeds <= 0) continue;
+          if (/\b(?:flac|mp3|ost|soundtrack|manga|vol\.?\s*\d|cbz|epub|pdf)\b/i.test(title)) continue;
+          out.push({
+            name: "Archive",
+            title: `${title}\n👤 ${seeds} 💾 ${size}`,
+            infoHash: hash,
+            fileIdx: null,
+            _seeds: seeds,
+            _priority: 0,
+          });
+        }
+        if (out.length) return out;
+      } catch {}
+    }
+  }
+  return out;
 }
 
 export async function findAnimeSources(anime, mapping, epNum, preferDub = false, preferredQuality = "1080p") {
-  const queries = [];
   const isMovie = anime.format === "MOVIE";
-  if (mapping.kitsuId) {
-    const id = isMovie ? `kitsu:${mapping.kitsuId}` : `kitsu:${mapping.kitsuId}:${epNum}`;
-    queries.push(proxyJson(`${TORRENTIO}/stream/${isMovie ? "movie" : "series"}/${id}.json`, { timeoutMs: 12000 }).catch(() => ({ streams: [] })));
-  }
-  if (mapping.imdbId) {
-    const id = isMovie ? mapping.imdbId : `${mapping.imdbId}:${mapping.seasonNumber || 1}:${epNum}`;
-    queries.push(proxyJson(`${TORRENTIO}/stream/${isMovie ? "movie" : "series"}/${id}.json`, { timeoutMs: 12000 }).catch(() => ({ streams: [] })));
+  const isEcchi = (anime.genres || []).some((g) => /ecchi/i.test(g));
+  const isMusic = anime.format === "MUSIC";
+  const epMeta = (mapping.episodes || []).find((e) => e.number === epNum);
+  const expectedSeason = (epMeta?.hasExplicitSeason ? epMeta.seasonNumber : null)
+    || (mapping.seasonNumber > 1 ? mapping.seasonNumber : null)
+    || epMeta?.seasonNumber
+    || 1;
+  const expectedAbsolute = epMeta?.absoluteEpisodeNumber || null;
+
+  const lookups = [];
+  if (isMovie) {
+    if (mapping.kitsuId) lookups.push({ type: "movie", id: `kitsu:${mapping.kitsuId}`, priority: 200 });
+    if (mapping.imdbId) lookups.push({ type: "movie", id: mapping.imdbId, priority: 0 });
+  } else {
+    if (mapping.kitsuId) lookups.push({ type: "series", id: `kitsu:${mapping.kitsuId}:${epNum}`, priority: 200 });
+    if (mapping.imdbId) {
+      const tvdbEp = epMeta?.tvdbEpisodeNumber || epNum;
+      lookups.push({ type: "series", id: `${mapping.imdbId}:${expectedSeason}:${tvdbEp}`, priority: 0 });
+      if (expectedAbsolute && (expectedSeason !== 1 || expectedAbsolute !== tvdbEp)) {
+        lookups.push({ type: "series", id: `${mapping.imdbId}:1:${expectedAbsolute}`, priority: -300 });
+      }
+    }
   }
 
-  const results = await Promise.all(queries);
-  let all = results.flatMap((r) => r.streams || []).filter((s) => streamMagnet(s) || (s.url && s.url.startsWith("https://")));
-  if (all.length < 3) {
+  const fetched = await Promise.all(
+    lookups.map(async (lk) => {
+      try {
+        const doc = await proxyJson(`${TORRENTIO}/stream/${lk.type}/${lk.id}.json`, { timeoutMs: 10000 });
+        return (doc.streams || []).map((s) => ({ ...s, _priority: lk.priority }));
+      } catch {
+        return [];
+      }
+    })
+  );
+
+  let all = fetched
+    .flat()
+    .filter((s) => streamMagnet(s) || (s.url && s.url.startsWith("https://")))
+    .filter((s) => {
+      if (isMovie) return true;
+      const fileLine = s.behaviorHints?.filename || String(s.title || "").split("\n")[0] || "";
+      return !isMismatchedSeasonFile(fileLine, expectedSeason, expectedAbsolute);
+    });
+
+  const needsFallback = !all.length || all.every((s) => !s.url && (streamSeeds(s) ?? 0) === 0);
+  if (needsFallback || !lookups.length || isEcchi || isMusic) {
     const nyaa = await searchNyaaFallback(anime, epNum);
     all = [...all, ...nyaa];
   }
 
-  const seen = new Set();
-  const dedup = [];
+  const prefAudio = preferDub ? "DUB" : "SUB";
+  const prefQ = /2160p|4k/i.test(preferredQuality) ? "4K" : preferredQuality;
+  const bestByKey = new Map();
+
   for (const s of all) {
-    const k = `${s.url || ""}|${(s.infoHash || "").toLowerCase()}|${s.fileIdx ?? -1}`;
-    if (!seen.has(k)) { seen.add(k); dedup.push(s); }
+    const combined = `${s.name || ""} ${s.title || ""} ${s.behaviorHints?.filename || ""}`;
+    const audioType = detectAudioType(combined);
+    const quality = streamQuality(s);
+    const seeds = streamSeeds(s);
+    const isDirect = Boolean(s.url && s.url.startsWith("https://"));
+    const score = scoreAnimeStream(combined, audioType, quality, seeds, prefAudio, prefQ, s._priority || 0, isDirect);
+    const k = isDirect ? `url:${s.url}` : `bt:${(s.infoHash || "").toLowerCase()}:${s.fileIdx ?? -1}`;
+    const prev = bestByKey.get(k);
+    if (!prev || score > prev.score) bestByKey.set(k, { s, score });
   }
 
-  const prefQ = /2160p|4k/i.test(preferredQuality) ? "4K" : preferredQuality.toLowerCase();
-  return dedup
-    .map((s) => {
-      const seeds = streamSeeds(s);
-      const q = (streamQuality(s) || "").toLowerCase();
-      const dub = streamIsDub(s);
-      const matchLang = preferDub ? dub : !dub;
-      const matchQ = q === prefQ;
-      const score = (matchLang ? 1000 : 0) + (matchQ ? 400 : q === "1080p" || q === "720p" ? 200 : 0) + Math.min(350, seeds);
-      return { s, score };
-    })
+  return [...bestByKey.values()]
     .sort((a, b) => b.score - a.score)
     .map((x) => x.s);
 }

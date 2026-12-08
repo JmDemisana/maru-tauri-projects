@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Nanami Movies Controls</title>
+  <style>
+    :root {
+      --accent: #E50914;
+      --accent-bright: #F40612;
+      --accent-fg: #FFFFFF;
+    }
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: transparent !important;
+      color: #FFFFFF;
+      font-family: "Roboto", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+    .hidden { display: none !important; }
+    .fs-root {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column; justify-content: space-between;
+      background:
+        linear-gradient(180deg, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0.25) 22%, transparent 38%, transparent 62%, rgba(0, 0, 0, 0.35) 78%, rgba(0, 0, 0, 0.86) 100%);
+    }
+    .fs-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 20px 28px 14px;
+      z-index: 2;
+    }
+    .fs-top-left { display: flex; align-items: center; gap: 14px; min-width: 0; }
+    .fs-title-col { min-width: 0; }
+    .fs-title { font-size: 18px; font-weight: 800; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 2px 8px rgba(0,0,0,0.75); }
+    .fs-sub { font-size: 13px; font-weight: 700; color: #D8DBE6; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 2px 6px rgba(0,0,0,0.75); }
+    .fs-top-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .hud-btn {
+      width: 42px; height: 42px; border-radius: 50%; border: none;
+      background: rgba(14, 15, 20, 0.56); color: #FFFFFF;
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.14s ease, transform 0.12s ease;
+    }
+    .hud-btn:hover { background: rgba(255, 255, 255, 0.18); }
+    .hud-btn:active { transform: scale(0.95); }
+    .hud-btn svg { fill: currentColor; display: block; }
+    .hud-pill-btn {
+      height: 38px; padding: 0 14px; border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: rgba(14, 15, 20, 0.68); color: #FFFFFF;
+      font-size: 13px; font-weight: 700;
+      display: inline-flex; align-items: center; gap: 7px;
+      cursor: pointer; transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .hud-pill-btn:hover { background: rgba(255, 255, 255, 0.18); border-color: var(--accent); }
+    .hud-pill-btn svg { fill: currentColor; display: block; }
+
+    .fs-center {
+      flex: 1; display: flex; align-items: center; justify-content: center; gap: 34px;
+      z-index: 2;
+    }
+    .center-circle {
+      width: 54px; height: 54px; border-radius: 50%; border: none;
+      background: rgba(12, 13, 18, 0.62); color: #FFFFFF;
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; transition: background 0.14s ease, transform 0.12s ease;
+    }
+    .center-circle:hover { background: rgba(255, 255, 255, 0.20); transform: scale(1.06); }
+    .center-circle:active { transform: scale(0.95); }
+    .center-circle.play {
+      width: 72px; height: 72px;
+      background: var(--accent); color: var(--accent-fg);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+    }
+    .center-circle.play:hover { background: var(--accent-bright); }
+    .center-circle svg { fill: currentColor; display: block; }
+
+    .fs-bottom {
+      padding: 0 28px 22px; display: flex; flex-direction: column; gap: 10px;
+      z-index: 2;
+    }
+    .fs-context-row {
+      display: flex; align-items: center; justify-content: flex-end; gap: 10px; min-height: 36px;
+    }
+    .skip-white-btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 9px 18px; border-radius: 6px;
+      border: none; background: rgba(255, 255, 255, 0.94); color: #000000;
+      font-size: 13px; font-weight: 800; letter-spacing: 0.3px; cursor: pointer;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+    }
+    .skip-white-btn:hover { background: #FFFFFF; }
+
+    .seek-track {
+      position: relative; width: 100%; height: 22px; display: flex; align-items: center; cursor: pointer;
+    }
+    .seek-track::before {
+      content: ""; position: absolute; left: 0; right: 0; height: 4px; border-radius: 99px;
+      background: rgba(255, 255, 255, 0.28); transition: height 0.12s ease;
+    }
+    .seek-buf, .seek-fill, .seek-segs {
+      position: absolute; left: 0; height: 4px; border-radius: 99px; pointer-events: none; transition: height 0.12s ease;
+    }
+    .seek-segs { right: 0; }
+    .seek-buf { background: rgba(255, 255, 255, 0.52); width: 0%; }
+    .seek-fill { background: var(--accent); width: 0%; }
+    .seek-seg-mark { position: absolute; top: 0; bottom: 0; background: rgba(245, 197, 24, 0.92); border-radius: 2px; }
+    .seek-thumb {
+      position: absolute; width: 14px; height: 14px; border-radius: 50%; background: var(--accent);
+      transform: translateX(-50%); left: 0%; pointer-events: none;
+      transition: width 0.12s ease, height 0.12s ease, box-shadow 0.12s ease;
+    }
+    .seek-track:hover::before, .seek-track:hover .seek-buf, .seek-track:hover .seek-fill, .seek-track:hover .seek-segs,
+    .seek-track.scrubbing::before, .seek-track.scrubbing .seek-buf, .seek-track.scrubbing .seek-fill, .seek-track.scrubbing .seek-segs {
+      height: 7px;
+    }
+    .seek-track:hover .seek-thumb, .seek-track.scrubbing .seek-thumb {
+      width: 18px; height: 18px; box-shadow: 0 0 0 6px rgba(229, 9, 20, 0.34);
+    }
+    .seek-preview {
+      position: absolute; bottom: 26px; transform: translateX(-50%);
+      padding: 5px 10px; border-radius: 6px;
+      background: rgba(14, 15, 22, 0.95); border: 1px solid var(--accent); color: #FFFFFF;
+      font-size: 12.5px; font-weight: 800; pointer-events: none; font-variant-numeric: tabular-nums;
+    }
+
+    .fs-bottom-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .fs-bottom-left, .fs-bottom-right { display: flex; align-items: center; gap: 10px; }
+    .time-label { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: #FFFFFF; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
+    .vol-slider { width: 88px; accent-color: var(--accent); cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="fs-root" id="fs-root">
+    <div class="fs-top">
+      <div class="fs-top-left">
+        <button id="btn-back" class="hud-btn" title="Exit Fullscreen (Esc)">
+          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/></svg>
+        </button>
+        <div class="fs-title-col">
+          <div id="fs-title" class="fs-title"></div>
+          <div id="fs-sub" class="fs-sub"></div>
+        </div>
+      </div>
+      <div class="fs-top-right">
+        <button id="btn-clip" class="hud-pill-btn" title="Clip Video">
+          <svg viewBox="0 0 24 24" width="17" height="17"><path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z"/></svg>
+          <span>Clip</span>
+        </button>
+        <button id="btn-pip" class="hud-btn" title="Picture-in-Picture">
+          <svg viewBox="0 0 24 24" width="21" height="21"><path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/></svg>
+        </button>
+        <button id="btn-settings" class="hud-btn" title="Playback Settings">
+          <svg viewBox="0 0 24 24" width="21" height="21"><path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.49-.42h-3.84a.5.5 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.22.39.31.6.22l2.39-.96c.49.38 1.03.7 1.62.94l.36 2.54c.05.24.25.42.49.42h3.84c.24 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.09.47 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="fs-center" id="fs-center">
+      <button id="btn-prev" class="center-circle hidden" title="Previous Episode">
+        <svg viewBox="0 0 24 24" width="28" height="28"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+      </button>
+      <button id="btn-rew" class="center-circle" title="Back 10s">
+        <svg viewBox="0 0 24 24" width="28" height="28"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
+      </button>
+      <button id="btn-play" class="center-circle play" title="Play / Pause (Space)">
+        <svg id="ic-play" viewBox="0 0 24 24" width="36" height="36"><path d="M8 5v14l11-7z"/></svg>
+      </button>
+      <button id="btn-fwd" class="center-circle" title="Forward 10s">
+        <svg viewBox="0 0 24 24" width="28" height="28"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
+      </button>
+      <button id="btn-next" class="center-circle hidden" title="Next Episode">
+        <svg viewBox="0 0 24 24" width="28" height="28"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+      </button>
+    </div>
+
+    <div class="fs-bottom">
+      <div class="fs-context-row">
+        <button id="btn-skip-seg" class="skip-white-btn hidden"></button>
+        <button id="btn-upnext" class="skip-white-btn hidden"></button>
+      </div>
+      <div id="seek-track" class="seek-track">
+        <div id="seek-buf" class="seek-buf"></div>
+        <div id="seek-fill" class="seek-fill"></div>
+        <div id="seek-segs" class="seek-segs"></div>
+        <div id="seek-thumb" class="seek-thumb"></div>
+        <div id="seek-preview" class="seek-preview hidden">0:00</div>
+      </div>
+      <div class="fs-bottom-row">
+        <div class="fs-bottom-left">
+          <span id="time-label" class="time-label">0:00 / 0:00</span>
+          <button id="btn-mute" class="hud-btn" style="width:36px;height:36px" title="Mute (M)">
+            <svg id="ic-vol" viewBox="0 0 24 24" width="20" height="20"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/></svg>
+          </button>
+          <input id="vol-slider" class="vol-slider" type="range" min="0" max="100" value="100" />
+        </div>
+        <div class="fs-bottom-right">
+          <button id="btn-exit-fs" class="hud-btn" style="width:38px;height:38px" title="Exit Fullscreen (F)">
+            <svg viewBox="0 0 24 24" width="21" height="21"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const emit = (name, payload) => window.__TAURI__?.event?.emit(name, payload);
+    const listen = (name, cb) => window.__TAURI__?.event?.listen(name, cb);
+    const send = (type, value = null) => emit("fs:action", { type, value });
+    const $ = (id) => document.getElementById(id);
+
+    let lastState = { position: 0, duration: 0, paused: false, muted: false, volume: 100 };
+    let scrubbing = false;
+    let lastAlive = 0;
+
+    function fmtTime(sec) {
+      sec = Math.max(0, Math.floor(sec || 0));
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      return h > 0
+        ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+        : `${m}:${String(s).padStart(2, "0")}`;
+    }
+
+    function keepAlive() {
+      const now = Date.now();
+      if (now - lastAlive > 250) {
+        lastAlive = now;
+        send("keep-alive");
+      }
+    }
+
+    function applyState(s) {
+      if (!s) return;
+      lastState = s;
+      $("fs-title").textContent = s.title || "";
+      $("fs-sub").textContent = s.subtitle || "";
+      $("btn-prev").classList.toggle("hidden", !s.hasPrev);
+      $("btn-next").classList.toggle("hidden", !s.hasNext);
+
+      $("ic-play").innerHTML = s.paused
+        ? '<path d="M8 5v14l11-7z"/>'
+        : '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
+
+      $("ic-vol").innerHTML = (s.muted || (s.volume || 0) <= 0)
+        ? '<path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>'
+        : '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/>';
+      $("vol-slider").value = String(Math.round(s.muted ? 0 : (s.volume ?? 100)));
+
+      if (!scrubbing) {
+        const dur = s.duration || 0;
+        const pct = dur > 0 ? Math.min(100, Math.max(0, (s.position / dur) * 100)) : 0;
+        const bufPct = dur > 0 ? Math.min(100, Math.max(pct, ((s.buffered || 0) / dur) * 100)) : 0;
+        $("seek-fill").style.width = `${pct}%`;
+        $("seek-buf").style.width = `${bufPct}%`;
+        $("seek-thumb").style.left = `${pct}%`;
+        $("time-label").textContent = `${fmtTime(s.position)} / ${fmtTime(dur)}`;
+      }
+
+      const segHost = $("seek-segs");
+      segHost.innerHTML = "";
+      if (Array.isArray(s.segments) && s.duration > 0) {
+        for (const seg of s.segments) {
+          const left = Math.max(0, Math.min(100, (seg.start / s.duration) * 100));
+          const width = Math.max(0.6, Math.min(100 - left, ((seg.end - seg.start) / s.duration) * 100));
+          const el = document.createElement("div");
+          el.className = "seek-seg-mark";
+          el.style.left = `${left}%`;
+          el.style.width = `${width}%`;
+          segHost.appendChild(el);
+        }
+      }
+
+      const skipBtn = $("btn-skip-seg");
+      if (s.activeSkipLabel) {
+        skipBtn.textContent = s.activeSkipLabel;
+        skipBtn.classList.remove("hidden");
+      } else {
+        skipBtn.classList.add("hidden");
+      }
+      const upBtn = $("btn-upnext");
+      if (s.upNextLabel) {
+        upBtn.textContent = s.upNextLabel;
+        upBtn.classList.remove("hidden");
+      } else {
+        upBtn.classList.add("hidden");
+      }
+    }
+
+    const wireBtn = (id, fn) => $(id).addEventListener("click", (e) => { e.stopPropagation(); keepAlive(); fn(); });
+    wireBtn("btn-back", () => send("exit-fs"));
+    wireBtn("btn-exit-fs", () => send("exit-fs"));
+    wireBtn("btn-clip", () => send("clip"));
+    wireBtn("btn-pip", () => send("pip"));
+    wireBtn("btn-settings", () => send("settings"));
+    wireBtn("btn-prev", () => send("prev"));
+    wireBtn("btn-rew", () => send("seek-rel", -10));
+    wireBtn("btn-play", () => send("toggle-pause"));
+    wireBtn("btn-fwd", () => send("seek-rel", 10));
+    wireBtn("btn-next", () => send("next"));
+    wireBtn("btn-mute", () => send("mute"));
+    wireBtn("btn-skip-seg", () => send("skip-seg"));
+    wireBtn("btn-upnext", () => send("next"));
+
+    $("vol-slider").addEventListener("input", (e) => {
+      e.stopPropagation();
+      keepAlive();
+      send("volume", Number(e.target.value));
+    });
+    $("vol-slider").addEventListener("click", (e) => e.stopPropagation());
+
+    const track = $("seek-track");
+    const preview = $("seek-preview");
+    const pctFromEvt = (e) => {
+      const r = track.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+    };
+    track.addEventListener("mousemove", (e) => {
+      keepAlive();
+      const dur = lastState.duration || 0;
+      if (dur <= 0) return;
+      const p = pctFromEvt(e);
+      preview.textContent = fmtTime(p * dur);
+      preview.style.left = `${Math.max(4, Math.min(96, p * 100))}%`;
+      preview.classList.remove("hidden");
+      if (scrubbing) {
+        $("seek-fill").style.width = `${p * 100}%`;
+        $("seek-thumb").style.left = `${p * 100}%`;
+        $("time-label").textContent = `${fmtTime(p * dur)} / ${fmtTime(dur)}`;
+      }
+    });
+    track.addEventListener("mouseleave", () => { if (!scrubbing) preview.classList.add("hidden"); });
+    track.addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+      keepAlive();
+      const dur = lastState.duration || 0;
+      if (dur <= 0) return;
+      scrubbing = true;
+      track.classList.add("scrubbing");
+      const p = pctFromEvt(e);
+      $("seek-fill").style.width = `${p * 100}%`;
+      $("seek-thumb").style.left = `${p * 100}%`;
+      const onMove = (ev) => {
+        const pm = pctFromEvt(ev);
+        $("seek-fill").style.width = `${pm * 100}%`;
+        $("seek-thumb").style.left = `${pm * 100}%`;
+        preview.textContent = fmtTime(pm * dur);
+        preview.style.left = `${Math.max(4, Math.min(96, pm * 100))}%`;
+        $("time-label").textContent = `${fmtTime(pm * dur)} / ${fmtTime(dur)}`;
+      };
+      const onUp = (ev) => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        scrubbing = false;
+        track.classList.remove("scrubbing");
+        preview.classList.add("hidden");
+        send("seek", pctFromEvt(ev) * dur);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+    track.addEventListener("click", (e) => e.stopPropagation());
+
+    let clickTimer = null;
+    $("fs-root").addEventListener("click", (e) => {
+      if (e.target.closest("button, input, .seek-track")) return;
+      if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; return; }
+      clickTimer = setTimeout(() => { clickTimer = null; send("hide-hud"); }, 210);
+    });
+    $("fs-root").addEventListener("dblclick", (e) => {
+      if (e.target.closest("button, input, .seek-track")) return;
+      if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+      send("exit-fs");
+    });
+    window.addEventListener("mousemove", keepAlive);
+    window.addEventListener("wheel", (e) => {
+      keepAlive();
+      send("volume-delta", e.deltaY < 0 ? 5 : -5);
+    }, { passive: true });
+    window.addEventListener("keydown", (e) => {
+      keepAlive();
+      const k = e.key.toLowerCase();
+      if (k === " " || k === "k") { e.preventDefault(); send("toggle-pause"); }
+      else if (k === "escape" || k === "f") { e.preventDefault(); send("exit-fs"); }
+      else if (k === "arrowleft" || k === "j") { e.preventDefault(); send("seek-rel", -10); }
+      else if (k === "arrowright" || k === "l") { e.preventDefault(); send("seek-rel", 10); }
+      else if (k === "arrowup") { e.preventDefault(); send("volume-delta", 5); }
+      else if (k === "arrowdown") { e.preventDefault(); send("volume-delta", -5); }
+      else if (k === "m") { e.preventDefault(); send("mute"); }
+    });
+
+    listen("fs:state", (ev) => applyState(ev.payload));
+    send("hud-ready");
+  </script>
+</body>
+</html>

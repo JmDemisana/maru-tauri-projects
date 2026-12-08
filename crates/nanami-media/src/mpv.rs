@@ -19,8 +19,20 @@ type MpvCommandFn = unsafe extern "C" fn(*mut c_void, *const *const c_char) -> c
 type MpvSetPropertyStringFn =
     unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char) -> c_int;
 type MpvGetPropertyStringFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
+type MpvWaitEventFn = unsafe extern "C" fn(*mut c_void, f64) -> *const MpvEvent;
 type MpvFreeFn = unsafe extern "C" fn(*mut c_void);
 type MpvTerminateDestroyFn = unsafe extern "C" fn(*mut c_void);
+
+#[repr(C)]
+struct MpvEvent {
+    event_id: c_int,
+    error: c_int,
+    reply_userdata: u64,
+    data: *mut c_void,
+}
+
+const MPV_EVENT_SHUTDOWN: c_int = 1;
+const MPV_EVENT_END_FILE: c_int = 7;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +87,7 @@ struct MpvSymbols {
     command: MpvCommandFn,
     set_property_string: MpvSetPropertyStringFn,
     get_property_string: MpvGetPropertyStringFn,
+    wait_event: MpvWaitEventFn,
     free: MpvFreeFn,
     terminate_destroy: MpvTerminateDestroyFn,
 }
@@ -89,6 +102,8 @@ struct MpvRuntime {
     child_hwnd: isize,
     owner_hwnd: isize,
     has_media: bool,
+    current_media_url: Option<String>,
+    external_sub_url: Option<String>,
 }
 
 // libmpv explicitly documents its mpv_handle API as thread-safe; we also guard it behind a Mutex.
@@ -166,6 +181,7 @@ static MPV_EVENT_APP: OnceLock<AppHandle> = OnceLock::new();
 static MPV_CHILD_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static MPV_OWNER_HWND_GLOBAL: AtomicIsize = AtomicIsize::new(0);
 static MPV_LAST_MOUSEMOVE_MS: AtomicU64 = AtomicU64::new(0);
+static MPV_PIP_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn mpv_child_wndproc(
@@ -177,12 +193,25 @@ unsafe extern "system" fn mpv_child_wndproc(
     use windows::Win32::Foundation::{HWND, LRESULT};
     use windows::Win32::Graphics::Gdi::{FillRect, GetStockObject, BLACK_BRUSH, HBRUSH};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetClientRect, SetForegroundWindow, MA_NOACTIVATE, WM_ERASEBKGND,
-        WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        DefWindowProcW, GetClientRect, SetForegroundWindow, MA_NOACTIVATE, WM_CLOSE,
+        WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL,
     };
 
     match msg {
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => {
+            if MPV_PIP_ACTIVE.load(Ordering::Relaxed) {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            } else {
+                LRESULT(MA_NOACTIVATE as isize)
+            }
+        }
+        WM_CLOSE => {
+            if let Some(app) = MPV_EVENT_APP.get() {
+                let _ = app.emit("mpv:pip-closed", ());
+            }
+            LRESULT(0)
+        }
         WM_ERASEBKGND => {
             let mut rc = std::mem::zeroed();
             if GetClientRect(hwnd, &mut rc).is_ok() {
@@ -196,9 +225,11 @@ unsafe extern "system" fn mpv_child_wndproc(
             LRESULT(1)
         }
         WM_LBUTTONUP => {
-            let owner = MPV_OWNER_HWND_GLOBAL.load(Ordering::SeqCst);
-            if owner != 0 {
-                let _ = SetForegroundWindow(HWND(owner as *mut c_void));
+            if !MPV_PIP_ACTIVE.load(Ordering::Relaxed) {
+                let owner = MPV_OWNER_HWND_GLOBAL.load(Ordering::SeqCst);
+                if owner != 0 {
+                    let _ = SetForegroundWindow(HWND(owner as *mut c_void));
+                }
             }
             if let Some(app) = MPV_EVENT_APP.get() {
                 let _ = app.emit("mpv:video-click", ());
@@ -325,6 +356,7 @@ fn load_mpv_symbols(app: &AppHandle) -> Result<Arc<MpvSymbols>, String> {
                 let command: Symbol<MpvCommandFn> = lib.get(b"mpv_command\0").map_err(|e| e.to_string())?;
                 let set_property_string: Symbol<MpvSetPropertyStringFn> = lib.get(b"mpv_set_property_string\0").map_err(|e| e.to_string())?;
                 let get_property_string: Symbol<MpvGetPropertyStringFn> = lib.get(b"mpv_get_property_string\0").map_err(|e| e.to_string())?;
+                let wait_event: Symbol<MpvWaitEventFn> = lib.get(b"mpv_wait_event\0").map_err(|e| e.to_string())?;
                 let free: Symbol<MpvFreeFn> = lib.get(b"mpv_free\0").map_err(|e| e.to_string())?;
                 let terminate_destroy: Symbol<MpvTerminateDestroyFn> = lib.get(b"mpv_terminate_destroy\0").map_err(|e| e.to_string())?;
 
@@ -336,6 +368,7 @@ fn load_mpv_symbols(app: &AppHandle) -> Result<Arc<MpvSymbols>, String> {
                     command: *command,
                     set_property_string: *set_property_string,
                     get_property_string: *get_property_string,
+                    wait_event: *wait_event,
                     free: *free,
                     terminate_destroy: *terminate_destroy,
                     _lib: lib,
@@ -355,6 +388,7 @@ pub struct NativeMpvPlayer {
     polling: Arc<AtomicBool>,
     init_error: Arc<Mutex<Option<String>>>,
     last_rect: Arc<Mutex<Option<MpvRect>>>,
+    pip_mode: Arc<AtomicBool>,
 }
 
 impl Default for NativeMpvPlayer {
@@ -370,6 +404,7 @@ impl NativeMpvPlayer {
             polling: Arc::new(AtomicBool::new(false)),
             init_error: Arc::new(Mutex::new(None)),
             last_rect: Arc::new(Mutex::new(None)),
+            pip_mode: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -421,6 +456,8 @@ impl NativeMpvPlayer {
             child_hwnd,
             owner_hwnd: parent_raw,
             has_media: false,
+            current_media_url: None,
+            external_sub_url: None,
         };
 
         let wid_val = child_hwnd as i64;
@@ -500,7 +537,7 @@ impl NativeMpvPlayer {
     }
 
     fn apply_popup_rect(&self, app: &AppHandle, hwnd_raw: isize, owner_raw: isize, rect: MpvRect) {
-        if hwnd_raw == 0 || owner_raw == 0 {
+        if hwnd_raw == 0 || owner_raw == 0 || self.pip_mode.load(Ordering::SeqCst) {
             return;
         }
         #[cfg(target_os = "windows")]
@@ -512,6 +549,9 @@ impl NativeMpvPlayer {
                     IsIconic, IsWindowVisible, SetWindowPos, ShowWindow, SWP_NOACTIVATE,
                     SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
                 };
+                if MPV_PIP_ACTIVE.load(Ordering::SeqCst) {
+                    return;
+                }
                 let owner = HWND(owner_raw as *mut c_void);
                 let popup = HWND(hwnd_raw as *mut c_void);
                 let owner_ok = IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool();
@@ -535,6 +575,93 @@ impl NativeMpvPlayer {
                 }
             });
         }
+    }
+
+    pub fn set_pip(
+        &self,
+        app: &AppHandle,
+        enabled: bool,
+        title: Option<String>,
+    ) -> Result<bool, String> {
+        let (hwnd_raw, owner_raw) = {
+            let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+            guard
+                .as_ref()
+                .map(|r| (r.child_hwnd, r.owner_hwnd))
+                .unwrap_or((0, 0))
+        };
+        self.pip_mode.store(enabled, Ordering::SeqCst);
+        MPV_PIP_ACTIVE.store(enabled, Ordering::SeqCst);
+        if hwnd_raw == 0 {
+            return Ok(enabled);
+        }
+        let title_text = title.unwrap_or_else(|| "Picture-in-Picture".to_string());
+        #[cfg(target_os = "windows")]
+        {
+            let _ = app.run_on_main_thread(move || unsafe {
+                use windows::core::PCWSTR;
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetSystemMetrics, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, GWL_EXSTYLE,
+                    GWL_STYLE, GWLP_HWNDPARENT, HWND_NOTOPMOST, HWND_TOPMOST, SM_CXSCREEN,
+                    SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                    SWP_SHOWWINDOW, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
+                    WS_THICKFRAME,
+                };
+                let popup = HWND(hwnd_raw as *mut c_void);
+                if enabled {
+                    let wide: Vec<u16> = title_text.encode_utf16().chain(std::iter::once(0)).collect();
+                    let _ = SetWindowTextW(popup, PCWSTR::from_raw(wide.as_ptr()));
+                    // Detach from main window owner so minimizing/browsing main app never hides PiP
+                    let _ = SetWindowLongPtrW(popup, GWLP_HWNDPARENT, 0);
+                    let pip_style = (WS_OVERLAPPED
+                        | WS_CAPTION
+                        | WS_SYSMENU
+                        | WS_THICKFRAME
+                        | WS_CLIPSIBLINGS
+                        | WS_CLIPCHILDREN)
+                        .0 as isize;
+                    let pip_ex = (WS_EX_TOPMOST | WS_EX_TOOLWINDOW).0 as isize;
+                    let _ = SetWindowLongPtrW(popup, GWL_STYLE, pip_style);
+                    let _ = SetWindowLongPtrW(popup, GWL_EXSTYLE, pip_ex);
+                    let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+                    let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+                    let w = 512;
+                    let h = 320;
+                    let x = (sw - w - 28).max(16);
+                    let y = (sh - h - 76).max(16);
+                    let _ = SetWindowPos(
+                        popup,
+                        Some(HWND_TOPMOST),
+                        x,
+                        y,
+                        w,
+                        h,
+                        SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                    );
+                } else {
+                    let _ = SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner_raw);
+                    let dock_style = (WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN).0 as isize;
+                    let dock_ex = (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 as isize;
+                    let _ = SetWindowLongPtrW(popup, GWL_STYLE, dock_style);
+                    let _ = SetWindowLongPtrW(popup, GWL_EXSTYLE, dock_ex);
+                    let _ = SetWindowPos(
+                        popup,
+                        Some(HWND_NOTOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+            });
+        }
+        if !enabled {
+            self.sync_to_owner(app);
+        }
+        Ok(enabled)
     }
 
     pub fn set_rect(&self, app: &AppHandle, rect: MpvRect) -> Result<(), String> {
@@ -584,14 +711,21 @@ impl NativeMpvPlayer {
         rt.run_command(&["loadfile", url_or_path, "replace"])?;
         let _ = rt.set_prop_str("pause", "no");
         rt.has_media = true;
+        rt.current_media_url = Some(url_or_path.to_string());
+        rt.external_sub_url = None;
         Ok(())
     }
 
     pub fn stop(&self, app: &AppHandle) -> Result<(), String> {
+        if self.pip_mode.load(Ordering::SeqCst) {
+            let _ = self.set_pip(app, false, None);
+        }
         let mut guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
         if let Some(rt) = guard.as_mut() {
             let _ = rt.run_command(&["stop"]);
             rt.has_media = false;
+            rt.current_media_url = None;
+            rt.external_sub_url = None;
         }
         drop(guard);
         let _ = self.set_rect(
@@ -674,9 +808,268 @@ impl NativeMpvPlayer {
     }
 
     pub fn add_external_sub(&self, url: &str) -> Result<(), String> {
-        let guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
-        let rt = guard.as_ref().ok_or("MPV not initialized")?;
-        rt.run_command(&["sub-add", url, "select"])
+        let mut guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
+        let rt = guard.as_mut().ok_or("MPV not initialized")?;
+        rt.run_command(&["sub-add", url, "select"])?;
+        rt.external_sub_url = Some(url.to_string());
+        Ok(())
+    }
+
+    pub fn child_hwnd(&self) -> isize {
+        self.runtime
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|r| r.child_hwnd))
+            .unwrap_or(0)
+    }
+
+    pub fn position_fs_hud(
+        &self,
+        app: &AppHandle,
+        main_window: &WebviewWindow,
+        hud_window: &WebviewWindow,
+        visible: bool,
+    ) {
+        let video_hwnd = self.child_hwnd();
+        #[cfg(target_os = "windows")]
+        {
+            let Ok(main_raw) = main_window.hwnd().map(|h| h.0 as isize) else {
+                return;
+            };
+            let Ok(hud_raw) = hud_window.hwnd().map(|h| h.0 as isize) else {
+                return;
+            };
+            let owner_raw = if video_hwnd != 0 { video_hwnd } else { main_raw };
+            let _ = app.run_on_main_thread(move || unsafe {
+                use windows::Win32::Foundation::{HWND, POINT, RECT};
+                use windows::Win32::Graphics::Gdi::ClientToScreen;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetClientRect, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT,
+                    HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+                };
+                let main_h = HWND(main_raw as *mut c_void);
+                let hud_h = HWND(hud_raw as *mut c_void);
+                let _ = SetWindowLongPtrW(hud_h, GWLP_HWNDPARENT, owner_raw);
+                if visible {
+                    let mut rc = RECT::default();
+                    let _ = GetClientRect(main_h, &mut rc);
+                    let mut pt = POINT { x: 0, y: 0 };
+                    let _ = ClientToScreen(main_h, &mut pt);
+                    let w = (rc.right - rc.left).max(1);
+                    let h = (rc.bottom - rc.top).max(1);
+                    let _ = SetWindowPos(
+                        hud_h,
+                        Some(HWND_TOP),
+                        pt.x,
+                        pt.y,
+                        w,
+                        h,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                } else {
+                    let _ = ShowWindow(hud_h, SW_HIDE);
+                }
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (app, main_window, hud_window, video_hwnd, visible);
+        }
+    }
+
+    pub fn export_clip(
+        &self,
+        app: &AppHandle,
+        start_sec: f64,
+        end_sec: f64,
+        burn_subtitles: bool,
+        output_name: String,
+    ) -> Result<String, String> {
+        let (syms, media_url, active_aid, active_sid, ext_sub) = {
+            let guard = self.runtime.lock().map_err(|_| "Player unavailable")?;
+            let rt = guard.as_ref().ok_or("No video is currently loaded.")?;
+            let url = rt
+                .current_media_url
+                .clone()
+                .ok_or("No active video stream to clip.")?;
+            let aid = rt.get_prop_str("aid");
+            let sid = rt.get_prop_str("sid");
+            (rt.syms.clone(), url, aid, sid, rt.external_sub_url.clone())
+        };
+
+        let start = start_sec.max(0.0);
+        let end = end_sec.max(start + 0.5).min(start + 180.0);
+        let clip_dur = (end - start).max(0.5);
+
+        let base_dir = app
+            .path()
+            .video_dir()
+            .unwrap_or_else(|_| {
+                std::env::var_os("USERPROFILE")
+                    .map(|u| PathBuf::from(u).join("Videos"))
+                    .unwrap_or_else(std::env::temp_dir)
+            })
+            .join("Nanami Clips");
+        std::fs::create_dir_all(&base_dir)
+            .map_err(|e| format!("Could not create clips folder: {e}"))?;
+
+        let safe_base: String = output_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+            .trim()
+            .to_string();
+        let stem = if safe_base.is_empty() {
+            "Nanami_Clip".to_string()
+        } else {
+            safe_base.chars().take(72).collect()
+        };
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let out_path = base_dir.join(format!("{stem}_{stamp}.mp4"));
+        let out_str = out_path.to_string_lossy().into_owned();
+
+        let _ = app.emit(
+            "mpv:clip-progress",
+            serde_json::json!({ "percent": 2, "status": "Preparing clip..." }),
+        );
+
+        let handle = unsafe { (syms.create)() };
+        if handle.is_null() {
+            return Err("Could not initialize clip exporter.".into());
+        }
+
+        let set_opt = |k: &str, v: &str| {
+            if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+                unsafe {
+                    (syms.set_option_string)(handle, ck.as_ptr(), cv.as_ptr());
+                }
+            }
+        };
+
+        set_opt("o", &out_str);
+        set_opt("of", "mp4");
+        set_opt("ovc", "libx264");
+        set_opt("ovcopts", "preset=veryfast,crf=20");
+        set_opt("oac", "aac");
+        set_opt("oacopts", "b=160k");
+        set_opt("start", &format!("{start:.2}"));
+        set_opt("end", &format!("{end:.2}"));
+        set_opt("audio-display", "no");
+        set_opt("terminal", "no");
+        set_opt("msg-level", "all=error");
+
+        if let Some(aid) = active_aid.as_deref() {
+            if aid != "no" && aid != "0" && !aid.is_empty() {
+                set_opt("aid", aid);
+            }
+        }
+        if burn_subtitles {
+            if let Some(ext) = ext_sub.as_deref() {
+                set_opt("sub-file", ext);
+            }
+            if let Some(sid) = active_sid.as_deref() {
+                if sid != "no" && sid != "0" && !sid.is_empty() {
+                    set_opt("sid", sid);
+                }
+            }
+            set_opt("sub-back-color", "#BE000000");
+            set_opt("sub-border-size", "2");
+        } else {
+            set_opt("sid", "no");
+        }
+
+        let init_code = unsafe { (syms.initialize)(handle) };
+        if init_code < 0 {
+            unsafe {
+                (syms.terminate_destroy)(handle);
+            }
+            return Err(format!("Clip export initialization failed ({init_code})."));
+        }
+
+        let cmd_ok = (|| -> Result<(), String> {
+            let c0 = CString::new("loadfile").map_err(|_| "Invalid command")?;
+            let c1 = CString::new(media_url.as_str()).map_err(|_| "Invalid media path")?;
+            let c2 = CString::new("replace").map_err(|_| "Invalid command")?;
+            let ptrs = [c0.as_ptr(), c1.as_ptr(), c2.as_ptr(), std::ptr::null()];
+            let rc = unsafe { (syms.command)(handle, ptrs.as_ptr()) };
+            if rc < 0 {
+                Err(format!("Could not read video for clipping ({rc})."))
+            } else {
+                Ok(())
+            }
+        })();
+
+        if let Err(e) = cmd_ok {
+            unsafe {
+                (syms.terminate_destroy)(handle);
+            }
+            return Err(e);
+        }
+
+        let started_at = std::time::Instant::now();
+        let time_key = CString::new("time-pos").unwrap();
+        let mut last_pct: i32 = 2;
+
+        loop {
+            if started_at.elapsed() > Duration::from_secs(240) {
+                break;
+            }
+            let ev_ptr = unsafe { (syms.wait_event)(handle, 0.25) };
+            let mut finished = false;
+            if !ev_ptr.is_null() {
+                let ev = unsafe { &*ev_ptr };
+                if ev.event_id == MPV_EVENT_END_FILE || ev.event_id == MPV_EVENT_SHUTDOWN {
+                    finished = true;
+                }
+            }
+            let pos_ptr = unsafe { (syms.get_property_string)(handle, time_key.as_ptr()) };
+            if !pos_ptr.is_null() {
+                let pos_str = unsafe { CStr::from_ptr(pos_ptr).to_string_lossy().into_owned() };
+                unsafe {
+                    (syms.free)(pos_ptr as *mut c_void);
+                }
+                if let Ok(pos) = pos_str.parse::<f64>() {
+                    let pct = (((pos - start) / clip_dur) * 96.0 + 3.0).clamp(3.0, 99.0) as i32;
+                    if pct > last_pct {
+                        last_pct = pct;
+                        let _ = app.emit(
+                            "mpv:clip-progress",
+                            serde_json::json!({ "percent": pct, "status": format!("Saving clip ({pct}%)...") }),
+                        );
+                    }
+                }
+            }
+            if finished {
+                break;
+            }
+        }
+
+        unsafe {
+            (syms.terminate_destroy)(handle);
+        }
+
+        let ok_file = std::fs::metadata(&out_path)
+            .map(|m| m.len() > 1024)
+            .unwrap_or(false);
+        if !ok_file {
+            let _ = std::fs::remove_file(&out_path);
+            return Err("Clip export did not produce a valid video file. Wait for more of the video to buffer and try again.".into());
+        }
+
+        let _ = app.emit(
+            "mpv:clip-progress",
+            serde_json::json!({ "percent": 100, "status": "Clip saved!", "path": out_str }),
+        );
+        Ok(out_str)
     }
 
     pub fn set_sub_style(&self, scale: f64, black_fill: bool) -> Result<(), String> {

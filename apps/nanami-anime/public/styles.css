@@ -176,7 +176,7 @@ svg.ic { display: inline-block; flex-shrink: 0; fill: currentColor; vertical-ali
 .acc-drop-item.active { color: var(--accent); font-weight: 800; }
 .acc-drop-div { height: 1px; background: var(--border); margin: 4px 0; }
 
-.view-container { flex: 1; overflow-y: auto; overflow-x: hidden; padding-bottom: 36px; }
+.view-container { flex: 1; overflow-y: auto; overflow-x: clip; padding-bottom: 36px; }
 .app-shell.has-miniplayer .view-container { padding-bottom: 104px; }
 @media (min-width: 921px) {
   .view-container.detail-locked { overflow: hidden; padding-bottom: 0; }
@@ -698,7 +698,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .inpage-search-clear:hover { color: #FFFFFF; }
 .search-browse-heading { padding: 8px 18px 2px; font-size: 16px; font-weight: 800; color: #FFFFFF; }
 
-.user-list-col { display: flex; flex-direction: column; gap: 10px; padding: 10px 18px 24px; max-width: 720px; }
+.user-list-col { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px 14px; padding: 12px 18px 28px; max-width: 1360px; }
 .user-card-row {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 12px; border-radius: 6px; background: var(--card); border: 1px solid var(--border); cursor: pointer;
@@ -874,8 +874,11 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
    WATCH OVERLAY, PLAYER CHROME, DRAWER, SLIDE-IN SHEET & MINIPLAYER
    ============================================================================ */
 .watch-overlay { position: absolute; inset: 0; z-index: 40; background: #000000; display: flex; overflow: hidden; }
-.watch-overlay.fullscreen-mode .watch-drawer, .watch-overlay.fullscreen-mode .watch-meta-strip { display: none; }
-.watch-overlay.fullscreen-mode.deck-autohidden .player-deck { display: none; }
+.watch-overlay.fullscreen-mode .watch-drawer,
+.watch-overlay.fullscreen-mode .watch-meta-strip,
+.watch-overlay.fullscreen-mode .watch-advisory-strip,
+.watch-overlay.fullscreen-mode .fullscreen-thin-progress,
+.watch-overlay.fullscreen-mode .player-deck { display: none !important; }
 .watch-main-col { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; background: #000000; }
 .video-slot { position: relative; flex: 1; min-height: 220px; background: #000000; }
 .video-status-layer {
@@ -1092,12 +1095,12 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
    Ambient Hero Glow, Calm Player Deck & Smooth Motion
    ============================================================================ */
 @keyframes viewFadeIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes fadeSwap {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes sheetSlideIn {
   from { opacity: 0; transform: translateX(28px); }
@@ -1129,6 +1132,13 @@ button:active:not(:disabled) { transform: scale(0.975); }
   background: rgba(8, 9, 12, 0.94);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid rgba(255,255,255,0.07);
+}
+/* Seamless Built-In Details Tabs (Zero Opaque Black Bar Fill!) */
+.detail-right-col .cr-tabs {
+  position: static;
+  background: transparent;
+  backdrop-filter: none;
+  border-bottom: 1px solid rgba(255,255,255,0.08);
 }
 .cr-tab { font-size: 14px; padding: 14px 14px; }
 
@@ -1188,10 +1198,37 @@ button:active:not(:disabled) { transform: scale(0.975); }
 .detail-list-btn.in-list { background: rgba(244, 117, 33, 0.14); border-color: rgba(244, 117, 33, 0.65); }
 .detail-dl-bar { border-radius: 10px; height: 44px; font-size: 13px; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.08); }
 .detail-dl-bar.done { background: rgba(42, 189, 187, 0.14); border-color: rgba(42, 189, 187, 0.55); }
-.advisory-card { border-radius: 12px; background: rgba(23, 26, 35, 0.82); border: 1px solid rgba(255,255,255,0.07); padding: 13px 15px; }
+.advisory-card { border-radius: 12px; background: rgba(255, 255, 255, 0.045); border: none; padding: 13px 15px; }
 .detail-section-title { font-size: 17px; letter-spacing: -0.01em; margin: 0 0 8px; }
 #ov-syn-text { font-size: 14px !important; line-height: 21.5px !important; color: #DDE0EA !important; }
-.audio-split-row { border-radius: 10px; overflow: hidden; border: 1px solid rgba(255,255,255,0.08); }
+.audio-split-row {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+  padding: 4px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  border: none;
+}
+.audio-split-btn {
+  flex: 1;
+  padding: 9px 12px;
+  border-radius: 7px;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.audio-split-btn:hover { color: #FFFFFF; background: rgba(255, 255, 255, 0.06); }
+.audio-split-btn.active {
+  background: var(--accent);
+  color: #000000;
+  font-weight: 800;
+  border: none;
+}
 .cast-va-card { border-radius: 10px; background: rgba(23, 26, 35, 0.85); border: 1px solid rgba(255,255,255,0.06); padding: 8px 10px; }
 .friend-flat-row { border-radius: 10px; padding: 8px 10px; transition: background 0.14s ease; }
 .friend-flat-row:hover { background: rgba(255,255,255,0.05); }
@@ -1223,3 +1260,87 @@ button:active:not(:disabled) { transform: scale(0.975); }
 .drawer-ep-thumb { border-radius: 8px; }
 .drawer-quiet-pill { border-radius: 999px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.08); }
 .miniplayer { border-radius: 14px; border: 1px solid rgba(255,255,255,0.10); box-shadow: 0 14px 40px rgba(0,0,0,0.78); }
+.seekbar-preview { top: 20px; bottom: auto; z-index: 25; }
+.deck-btn.active { color: var(--accent); background: rgba(244, 117, 33, 0.16); }
+
+/* Unified Sticky Tab & Filter Stacks (Never Scroll Away!) */
+.sticky-header-stack {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  background: rgba(8, 9, 12, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.sticky-header-stack .cr-tabs {
+  position: static;
+  background: transparent;
+  backdrop-filter: none;
+}
+.sticky-header-stack .list-toolbar {
+  padding: 8px 18px 10px;
+}
+.sticky-chip-bar {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  background: rgba(8, 9, 12, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.profile-seg-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  background: rgba(8, 9, 12, 0.95);
+  backdrop-filter: blur(12px);
+}
+.profile-sub-sticky {
+  position: sticky;
+  top: 64px;
+  z-index: 14;
+  background: rgba(8, 9, 12, 0.94);
+  backdrop-filter: blur(12px);
+  margin: -14px -20px 14px;
+  padding: 10px 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.subpage-header {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  background: rgba(8, 9, 12, 0.94);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.social-sticky-head {
+  position: sticky;
+  top: 0;
+  z-index: 16;
+  background: rgba(8, 9, 12, 0.94);
+  backdrop-filter: blur(12px);
+  padding: 10px 0 12px;
+  margin: -8px 0 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Clip Studio Modal */
+.clip-range-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.clip-time-box {
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+}
+.clip-time-label { font-size: 11px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+.clip-time-controls { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.clip-time-val { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; color: #FFFFFF; }
+.clip-nudge-btn {
+  padding: 5px 9px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface); color: #FFFFFF; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.clip-nudge-btn:hover { border-color: var(--accent); color: var(--accent); }
+.clip-presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.clip-progress-track { height: 6px; border-radius: 99px; background: var(--card); overflow: hidden; }
+.clip-progress-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.2s ease; }

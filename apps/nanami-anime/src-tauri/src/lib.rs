@@ -13,7 +13,7 @@ use nanami_media::updater::{
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
 struct AppRuntime {
@@ -49,6 +49,16 @@ fn mpv_stop(app: AppHandle, state: State<'_, AppRuntime>) -> Result<(), String> 
 #[tauri::command]
 fn mpv_set_rect(app: AppHandle, state: State<'_, AppRuntime>, rect: MpvRect) -> Result<(), String> {
     state.mpv.set_rect(&app, rect)
+}
+
+#[tauri::command]
+fn mpv_set_pip(
+    app: AppHandle,
+    state: State<'_, AppRuntime>,
+    enabled: bool,
+    title: Option<String>,
+) -> Result<bool, String> {
+    state.mpv.set_pip(&app, enabled, title)
 }
 
 #[tauri::command]
@@ -118,6 +128,68 @@ fn mpv_set_video_fit(state: State<'_, AppRuntime>, mode: String) -> Result<(), S
 #[tauri::command]
 fn mpv_snapshot(state: State<'_, AppRuntime>) -> MpvStateSnapshot {
     state.mpv.snapshot()
+}
+
+#[tauri::command]
+async fn mpv_export_clip(
+    app: AppHandle,
+    state: State<'_, AppRuntime>,
+    start_sec: f64,
+    end_sec: f64,
+    burn_subtitles: bool,
+    output_name: String,
+) -> Result<String, String> {
+    let mpv = state.mpv.clone();
+    tokio::task::spawn_blocking(move || {
+        mpv.export_clip(&app, start_sec, end_sec, burn_subtitles, output_name)
+    })
+    .await
+    .map_err(|e| format!("Clip export task failed: {e}"))?
+}
+
+#[tauri::command]
+fn open_file_location(path: String) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{path}"))
+            .spawn()
+            .map_err(|e| format!("Could not open folder: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn fs_hud_set_visible(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppRuntime>,
+    visible: bool,
+) -> Result<(), String> {
+    let hud = if let Some(w) = app.get_webview_window("fs-hud") {
+        w
+    } else if visible {
+        WebviewWindowBuilder::new(&app, "fs-hud", WebviewUrl::App("fs-hud.html".into()))
+            .title("")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .skip_taskbar(true)
+            .resizable(false)
+            .visible(false)
+            .focused(false)
+            .build()
+            .map_err(|e| format!("Could not open fullscreen controls: {e}"))?
+    } else {
+        return Ok(());
+    };
+    state.mpv.position_fs_hud(&app, &window, &hud, visible);
+    Ok(())
 }
 
 #[tauri::command]
@@ -343,6 +415,9 @@ pub fn run() {
                     }
                 }
                 tauri::WindowEvent::CloseRequested { .. } => {
+                    if let Some(hud) = app.get_webview_window("fs-hud") {
+                        let _ = hud.destroy();
+                    }
                     if let Some(rt) = app.try_state::<AppRuntime>() {
                         let _ = rt.mpv.stop(&app);
                         let torrent = rt.torrent.clone();
@@ -359,6 +434,7 @@ pub fn run() {
             mpv_load,
             mpv_stop,
             mpv_set_rect,
+            mpv_set_pip,
             mpv_set_pause,
             mpv_toggle_pause,
             mpv_seek,
@@ -372,6 +448,9 @@ pub fn run() {
             mpv_set_sub_style,
             mpv_set_video_fit,
             mpv_snapshot,
+            mpv_export_clip,
+            open_file_location,
+            fs_hud_set_visible,
             torrent_start_stream,
             torrent_stop_stream,
             torrent_stream_stats,

@@ -36,12 +36,16 @@ import {
   streamQuality,
   streamSeeds,
   streamIsDub,
+  streamAudioLabel,
   streamMagnet,
   runAnimeDiagnostics,
+  hydrateKnownDubIds,
+  recordKnownDub,
 } from "./api.js";
 
 const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
 const listen = (ev, cb) => window.__TAURI__.event.listen(ev, cb);
+const emit = (ev, payload) => window.__TAURI__.event.emit(ev, payload);
 
 const HOME_FILTERS = [
   "All", "TV Series", "Movies", "Simulcasts", "Top Rated",
@@ -232,6 +236,8 @@ const ICONS = {
   volumeOff: `<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4 9.91 6.09 12 8.18V4z"/>`,
   fullscreen: `<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>`,
   fullscreenExit: `<path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>`,
+  pip: `<path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/>`,
+  cut: `<path d="M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm6-7.5c-.28 0-.5-.22-.5-.5s.22-.5.5-.5.5.22.5.5-.22.5-.5.5zM19 3l-6 6 2 2 7-7V3h-3z"/>`,
 };
 
 function svgIcon(name, size = 18, cls = "") {
@@ -243,19 +249,27 @@ function renderSwitch(id, checked, disabled = false) {
 }
 
 function getLibrarySeedIds() {
-  const ids = [];
+  // Exact 1:1 match with Android MainActivity.kt:520 (prioritize Watching list first, take 12!)
+  const watchingIds = [];
+  const fallbackIds = [];
   for (const b of state.userLists || []) {
-    if (b.status === "CURRENT" || b.status === "REPEATING" || b.status === "COMPLETED" || b.status === "PLANNING") {
-      for (const a of b.items.slice(0, 6)) ids.push(a.id);
+    if (b.status === "CURRENT" || b.status === "REPEATING") {
+      for (const a of b.items.slice(0, 12)) watchingIds.push(a.id);
+    } else if (b.status === "COMPLETED" || b.status === "PLANNING") {
+      for (const a of b.items.slice(0, 8)) fallbackIds.push(a.id);
     }
   }
   for (const x of Object.values(state.localSaved)) {
-    if (x?.anime?.id) ids.push(x.anime.id);
+    if (!x?.anime?.id) continue;
+    if (x.status === "CURRENT" || x.status === "REPEATING") watchingIds.push(x.anime.id);
+    else fallbackIds.push(x.anime.id);
   }
   for (const p of Object.values(state.progress)) {
-    if (p?.animeId) ids.push(p.animeId);
+    if (p?.animeId) fallbackIds.push(p.animeId);
   }
-  return [...new Set(ids)].slice(0, 12);
+  const primary = [...new Set(watchingIds.filter(Boolean))];
+  if (primary.length) return primary.slice(0, 12);
+  return [...new Set(fallbackIds.filter(Boolean))].slice(0, 12);
 }
 
 function esc(s) {
@@ -590,7 +604,7 @@ async function renderHome(container, forceRefresh = false) {
   clearHeroTimer();
   container.innerHTML = "";
   const bar = document.createElement("div");
-  bar.className = "chip-bar";
+  bar.className = "chip-bar sticky-chip-bar";
   for (const f of HOME_FILTERS) {
     const b = document.createElement("button");
     b.className = `pill-chip ${state.homeFilter === f ? "active" : ""}`;
@@ -735,16 +749,17 @@ async function renderHome(container, forceRefresh = false) {
 
   // 2b. Personalized "Recommended For You" Lane (on All tab, seeded from user's library!)
   if (state.homeFilter === "All") {
-    const seeds = getLibrarySeedIds();
-    if (seeds.length) {
-      const recSlot = document.createElement("div");
-      body.appendChild(recSlot);
-      fetchRecommendationsForSeeds(seeds, canShowNsfw(), activeToken()).then((recs) => {
-        if (state.tab !== "home" || state.detailStack.length > 0 || state.homeFilter !== "All") return;
-        const sh = createShelf("Recommended For You", recs.slice(0, 24));
-        if (sh) recSlot.replaceWith(sh);
-      }).catch(() => {});
-    }
+    const recSlot = document.createElement("div");
+    body.appendChild(recSlot);
+    (async () => {
+      if (activeToken() && !state.userLists) await ensureUserListsLoaded().catch(() => {});
+      const seeds = getLibrarySeedIds();
+      if (!seeds.length) return;
+      const recs = await fetchRecommendationsForSeeds(seeds, canShowNsfw(), activeToken()).catch(() => []);
+      if (state.tab !== "home" || state.detailStack.length > 0 || state.homeFilter !== "All") return;
+      const sh = createShelf("Recommended For You", recs.slice(0, 24));
+      if (sh) recSlot.replaceWith(sh);
+    })();
   }
 
   // 3. Curated Shelves (with "X Out" on Airing Simulcasts, and Popular Dubs placed right after Simulcasts!)
@@ -916,9 +931,10 @@ async function renderDetail(container, entry) {
   const isUnreleased = anime.status === "NOT_YET_RELEASED" || releasedEps.length === 0;
   const advisory = deriveAnimeAdvisory(anime);
   const primaryCta = isUnreleased ? "Not Released Yet"
-    : anime.format === "MOVIE" ? "Play Movie"
-      : anime.format === "MUSIC" ? "Play Music Video"
-        : watchedUpTo > 0 ? `Continue · E${nextEpNum}` : "Start Watching E1";
+    : isMovieOrSingle && anime.format === "MUSIC" ? (watchedUpTo > 0 ? "Watch Again" : "Play Music Video")
+      : isMovieOrSingle && anime.format === "MOVIE" ? (watchedUpTo > 0 ? "Watch Movie Again" : "Play Movie")
+        : isMovieOrSingle ? (watchedUpTo > 0 ? "Watch Again" : "Play Special")
+          : watchedUpTo > 0 ? `Continue · E${nextEpNum}` : "Start Watching E1";
 
   const statusLabel = EDITOR_STATUSES.find((t) => t.id === listEntry?.status)?.label || null;
   const statusText = statusLabel
@@ -1021,8 +1037,7 @@ async function renderDetail(container, entry) {
 
           <div>
             <h3 class="detail-section-title">Overview</h3>
-            <div id="ov-syn-text" style="font-size:13px;line-height:19.5px;color:#D0D3DC;${entry.expandedOverview ? "" : "display:-webkit-box;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden"}">${esc(anime.overview || "No synopsis available.")}</div>
-            ${(anime.overview || "").length > 240 ? `<button id="ov-syn-toggle" class="text-link-orange" style="padding:4px 0 0">${entry.expandedOverview ? "Show less" : "Read more"}</button>` : ""}
+            <div id="ov-syn-text" style="font-size:14px;line-height:21.5px;color:#DDE0EA">${esc(anime.overview || "No synopsis available.")}</div>
           </div>
 
           <div id="det-friends-host"></div>
@@ -1050,17 +1065,6 @@ async function renderDetail(container, entry) {
   detDubBtn?.addEventListener("click", () => {
     state.settings.preferDub = true; saveStore("settings", state.settings);
     detDubBtn.classList.add("active"); detSubBtn?.classList.remove("active");
-  });
-  const synText = container.querySelector("#ov-syn-text");
-  const synToggle = container.querySelector("#ov-syn-toggle");
-  synToggle?.addEventListener("click", () => {
-    entry.expandedOverview = !entry.expandedOverview;
-    if (synText) {
-      synText.style.display = entry.expandedOverview ? "block" : "-webkit-box";
-      synText.style.webkitLineClamp = entry.expandedOverview ? "unset" : "5";
-      synText.style.overflow = entry.expandedOverview ? "visible" : "hidden";
-    }
-    synToggle.textContent = entry.expandedOverview ? "Show less" : "Read more";
   });
   container.querySelectorAll("[data-rel-idx]").forEach((b) => b.addEventListener("click", () => {
     const r = relatedSeasons[parseInt(b.dataset.relIdx, 10)];
@@ -1537,6 +1541,8 @@ async function renderMyLists(container) {
   if (!buckets.some((b) => b.id === state.listSubTab)) state.listSubTab = "__downloads__";
 
   container.innerHTML = "";
+  const stickyHead = document.createElement("div");
+  stickyHead.className = "sticky-header-stack";
   const tabsBar = document.createElement("div");
   tabsBar.className = "cr-tabs";
   for (const b of buckets) {
@@ -1546,7 +1552,8 @@ async function renderMyLists(container) {
     btn.addEventListener("click", () => { state.listSubTab = b.id; renderMyLists(container); });
     tabsBar.appendChild(btn);
   }
-  container.appendChild(tabsBar);
+  stickyHead.appendChild(tabsBar);
+  container.appendChild(stickyHead);
 
   if (state.listSubTab === "__downloads__") {
     const host = document.createElement("div");
@@ -1605,7 +1612,7 @@ async function renderMyLists(container) {
     if (!dubs.length) { toast("No dubbed anime detected in this list."); return; }
     openAnimeDetail(dubs[Math.floor(Math.random() * dubs.length)]);
   });
-  container.appendChild(toolbar);
+  stickyHead.appendChild(toolbar);
 
   if (!sorted.length) {
     const empty = document.createElement("div");
@@ -1956,8 +1963,6 @@ async function renderSocial(container, append = false) {
   subhead.querySelector("#soc-refresh").addEventListener("click", () => renderSocial(container, false));
   subhead.querySelector("#soc-profile")?.addEventListener("click", () => openUserProfile(activeUser().id, activeUser().name));
   subhead.querySelector("#soc-post")?.addEventListener("click", () => openCreatePostModal(() => renderSocial(container, false)));
-  wrap.appendChild(subhead);
-
   // Filter pills (18dp PillChips: Orange Scope + Translucent Teal Type!)
   const bar = document.createElement("div");
   bar.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center";
@@ -1971,7 +1976,12 @@ async function renderSocial(container, append = false) {
   `;
   bar.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => { state.socialScope = b.dataset.sc; renderSocial(container, false); }));
   bar.querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => { state.socialType = b.dataset.st; renderSocial(container, false); }));
-  wrap.appendChild(bar);
+
+  const stickySocial = document.createElement("div");
+  stickySocial.className = "social-sticky-head";
+  stickySocial.appendChild(subhead);
+  stickySocial.appendChild(bar);
+  wrap.appendChild(stickySocial);
 
   if (activeToken()) {
     const trig = document.createElement("div");
@@ -2182,7 +2192,7 @@ async function renderUserProfileView(container, entry) {
     if (entry.activeTab !== "watchlist") return;
     if (!lists.length) { body.innerHTML = `<div class="empty-state"><div>No public anime lists.</div></div>`; return; }
     const idx = Math.min(entry.listBucketIdx || 0, lists.length - 1);
-    body.innerHTML = `<div class="chip-bar" style="padding:0 0 12px" id="up-lbar"></div><div class="poster-grid" style="padding:0" id="up-lgrid"></div>`;
+    body.innerHTML = `<div class="chip-bar profile-sub-sticky" id="up-lbar"></div><div class="poster-grid" style="padding:0" id="up-lgrid"></div>`;
     const lbar = body.querySelector("#up-lbar");
     lists.forEach((b, bi) => {
       const btn = document.createElement("button");
@@ -2267,17 +2277,20 @@ function renderSearch(container, opts = {}) {
   const page = document.createElement("div");
   page.className = "search-page-wrap";
   page.innerHTML = `
-    <div class="inpage-search-wrap">
-      <div class="inpage-search-box">
-        <span class="inpage-search-ic">${svgIcon("search", 20)}</span>
-        <input id="inpage-search-input" type="search" value="${esc(state.searchQuery)}" placeholder="${state.searchMode === "USERS" ? "Search AniList usernames…" : "Search anime titles…"}" autocomplete="off" />
-        <button id="inpage-search-clear" class="inpage-search-clear ${state.searchQuery ? "" : "hidden"}" title="Clear">${svgIcon("close", 18)}</button>
+    <div class="sticky-header-stack" id="search-sticky-head">
+      <div class="inpage-search-wrap">
+        <div class="inpage-search-box">
+          <span class="inpage-search-ic">${svgIcon("search", 20)}</span>
+          <input id="inpage-search-input" type="search" value="${esc(state.searchQuery)}" placeholder="${state.searchMode === "USERS" ? "Search AniList usernames…" : "Search anime titles…"}" autocomplete="off" />
+          <button id="inpage-search-clear" class="inpage-search-clear ${state.searchQuery ? "" : "hidden"}" title="Clear">${svgIcon("close", 18)}</button>
+        </div>
       </div>
-    </div>
-    <div class="chip-bar" id="search-mode-bar">
-      <button class="cr-chip ${state.searchMode === "ANIME" ? "active" : ""}" data-sm="ANIME">Anime</button>
-      <button class="cr-chip ${state.searchMode === "USERS" ? "active" : ""}" data-sm="USERS">AniList Users</button>
-      ${state.searchMode === "ANIME" ? `<button class="cr-chip ${state.searchDubOnly ? "teal-active" : ""}" id="s-dub-btn">Dubbed Only</button>` : ""}
+      <div class="chip-bar" id="search-mode-bar">
+        <button class="cr-chip ${state.searchMode === "ANIME" ? "active" : ""}" data-sm="ANIME">Anime</button>
+        <button class="cr-chip ${state.searchMode === "USERS" ? "active" : ""}" data-sm="USERS">AniList Users</button>
+        ${state.searchMode === "ANIME" ? `<button class="cr-chip ${state.searchDubOnly ? "teal-active" : ""}" id="s-dub-btn">Dubbed Only</button>` : ""}
+      </div>
+      <div id="search-browse-bar-slot"></div>
     </div>
     <div id="search-results-area"></div>
   `;
@@ -2338,6 +2351,8 @@ async function renderSearchResultsArea(host) {
   }
 
   // Empty Query -> Embedded Browse Hub
+  const browseBarSlot = $("search-browse-bar-slot");
+  if (browseBarSlot) browseBarSlot.innerHTML = "";
   if (!state.searchQuery.trim()) {
     if (state.searchMode === "USERS") {
       const em = document.createElement("div");
@@ -2377,7 +2392,15 @@ async function renderSearchResultsArea(host) {
       });
       cbar.appendChild(hb);
     }
-    host.appendChild(cbar);
+    if (browseBarSlot) browseBarSlot.appendChild(cbar);
+    else host.appendChild(cbar);
+
+    if (state.searchBrowseChip === "for_you" && activeToken() && !state.userLists) {
+      host.innerHTML = `<div class="shimmer-row" style="flex-wrap:wrap">${Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster"></div>`).join("")}</div>`;
+      await ensureUserListsLoaded().catch(() => {});
+      if (state.tab !== "search" || state.searchQuery.trim() || state.detailStack.length > 0) return;
+      host.innerHTML = "";
+    }
 
     const seeds = getLibrarySeedIds();
     const chipDef = SEARCH_BROWSE_CHIPS.find((c) => c.id === state.searchBrowseChip);
@@ -2402,7 +2425,7 @@ async function renderSearchResultsArea(host) {
     grid.innerHTML = Array.from({ length: 12 }, () => `<div class="shimmer shimmer-poster" style="width:100%"></div>`).join("");
     host.appendChild(grid);
 
-    const cacheKey = `${state.searchBrowseChip}:${canShowNsfw()}:${state.searchBrowseChip === "for_you" ? seeds.slice(0, 4).join(",") : ""}`;
+    const cacheKey = `${state.searchBrowseChip}:${canShowNsfw()}:${state.searchBrowseChip === "for_you" ? seeds.slice(0, 8).join(",") : ""}`;
     let items = state.searchBrowseCache.get(cacheKey);
     if (!items) {
       try {
@@ -2971,6 +2994,10 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
     const sources = await findAnimeSources(anime, mapping, ep.number, state.settings.preferDub, state.settings.preferredQuality);
     if (p.anime?.id !== anime.id || p.episode?.number !== ep.number) return;
     p.sources = sources;
+    if (sources.some((s) => streamIsDub(s))) {
+      anime.hasEnglishDub = true;
+      saveStore("knownDubIds", recordKnownDub(anime.id));
+    }
     if (!sources.length) {
       p.errorText = "No playable streams found for this episode right now.";
       updateWatchOverlayUI();
@@ -3081,52 +3108,111 @@ async function closePlayer() {
   if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
   p.active = false;
   p.minimized = false;
-  if (p.fullscreen) { p.fullscreen = false; await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {}); }
+  if (p.pip) { p.pip = false; await invoke("mpv_set_pip", { enabled: false, title: null }).catch(() => {}); }
+  if (p.fullscreen) { p.fullscreen = false; setFsHudVisible(false); await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {}); }
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
   updateWatchOverlayUI();
   syncMpvRect(true);
 }
 
-function minimizePlayer(mini) {
+async function minimizePlayer(mini) {
   const p = state.player;
   if (!p.active) return;
-  if (mini && p.fullscreen) toggleFullscreen(false);
+  if (!mini && p.pip) await togglePip(false);
+  if (mini && p.fullscreen) await toggleFullscreen(false);
   p.minimized = mini;
   updateWatchOverlayUI();
   requestAnimationFrame(() => syncMpvRect(true));
 }
 
+async function togglePip(force) {
+  const p = state.player;
+  if (!p.active && force !== false) return;
+  const next = typeof force === "boolean" ? force : !p.pip;
+  if (next === !!p.pip) return;
+  if (next && p.fullscreen) {
+    p.fullscreen = false;
+    setFsHudVisible(false);
+    await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {});
+  }
+  p.pip = next;
+  const pipTitle = p.anime
+    ? (p.episode ? `${p.anime.title} · Episode ${p.episode.number}` : p.anime.title)
+    : "Nanami Anime";
+  await invoke("mpv_set_pip", { enabled: next, title: pipTitle }).catch(() => {});
+  updateWatchOverlayUI();
+  if (!next) setTimeout(() => syncMpvRect(true), 60);
+}
+
+function buildFsHudPayload() {
+  const p = state.player;
+  const s = p.mpv || {};
+  const nextEp = getAdjacentEpisode(1);
+  const seg = (p.segments || []).find((x) => (s.position || 0) >= x.start && (s.position || 0) < x.end);
+  const activeSkipLabel = seg
+    ? (seg.type === "op" ? "Skip Intro" : seg.type === "ed" ? "Skip Ending" : "Skip")
+    : null;
+  const upNextLabel = (p.nextCountdown != null && nextEp) ? `Play E${nextEp.number} (${p.nextCountdown}s)` : null;
+  return {
+    title: p.anime?.title || "",
+    subtitle: p.episode ? `Episode ${p.episode.number} · ${p.episode.title}` : (p.anime?.format || ""),
+    position: s.position || 0,
+    duration: s.duration || 0,
+    buffered: s.buffered || 0,
+    paused: !!s.paused,
+    volume: s.volume ?? 100,
+    muted: !!s.muted,
+    hasPrev: !!getAdjacentEpisode(-1),
+    hasNext: !!nextEp,
+    segments: p.segments || [],
+    activeSkipLabel,
+    upNextLabel,
+  };
+}
+
+function emitFsHudState() {
+  if (!state.player.active || !state.player.fullscreen) return;
+  emit("fs:state", buildFsHudPayload()).catch(() => {});
+}
+
+function setFsHudVisible(visible) {
+  const p = state.player;
+  const modalOrSheet = !$("modal-root").classList.contains("hidden") || !$("player-sheet-root").classList.contains("hidden");
+  const show = Boolean(visible && p.active && p.fullscreen && !p.minimized && !p.pip && !modalOrSheet);
+  p.fsHudVisible = show;
+  invoke("fs_hud_set_visible", { visible: show }).catch(() => {});
+  if (show) emitFsHudState();
+}
+
 function pulseFullscreenDeck() {
   const p = state.player;
-  const overlay = $("watch-overlay");
-  overlay.classList.remove("deck-autohidden");
-  $("fullscreen-thin-progress").classList.add("hidden");
+  if (!p.fullscreen) return;
+  setFsHudVisible(true);
   if (p.fsHideTimer) clearTimeout(p.fsHideTimer);
   if (p.fullscreen && !p.mpv.paused) {
     p.fsHideTimer = setTimeout(() => {
       if (state.player.fullscreen && !state.player.mpv.paused) {
-        overlay.classList.add("deck-autohidden");
-        if (state.settings.persistentProgress) $("fullscreen-thin-progress").classList.remove("hidden");
-        syncMpvRect(true);
+        setFsHudVisible(false);
       }
     }, 3500);
   }
-  syncMpvRect(true);
 }
 
 async function toggleFullscreen(force) {
   const p = state.player;
   const next = typeof force === "boolean" ? force : !p.fullscreen;
   p.fullscreen = next;
+  if (!next) {
+    if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
+    setFsHudVisible(false);
+  }
   await invoke("window_set_fullscreen", { fullscreen: next }).catch(() => {});
   updateWatchOverlayUI();
-  if (next) pulseFullscreenDeck();
-  else {
-    $("watch-overlay").classList.remove("deck-autohidden");
-    $("fullscreen-thin-progress").classList.add("hidden");
-  }
-  setTimeout(() => syncMpvRect(true), 80);
+  setTimeout(() => {
+    syncMpvRect(true);
+    if (next) pulseFullscreenDeck();
+  }, 110);
 }
 
 function clearNextCountdown() {
@@ -3186,6 +3272,7 @@ function handleMpvStateUpdate(snap) {
   $("ic-volume").innerHTML = (snap.muted || snap.volume === 0) ? ICONS.volumeOff : ICONS.volumeUp;
 
   updateContextBanner();
+  if (p.fullscreen && p.fsHudVisible) emitFsHudState();
 
   if (state.settings.autoSkipOp && !snap.paused && p.segments.length) {
     const op = p.segments.find((s) => s.type === "op" && snap.position >= s.start && snap.position < s.end - 1);
@@ -3199,6 +3286,7 @@ function handleMpvStateUpdate(snap) {
     if (nextEp) {
       p.nextCountdown = 8;
       updateContextBanner();
+  if (p.fullscreen && p.fsHudVisible) emitFsHudState();
       p.nextTimer = setInterval(() => {
         if (!p.active || p.nextCountdown == null) { clearNextCountdown(); return; }
         p.nextCountdown--;
@@ -3244,28 +3332,36 @@ function updateWatchOverlayUI() {
   $("app").classList.toggle("has-miniplayer", p.active && p.minimized);
   $("watch-drawer").classList.toggle("collapsed", !p.drawerOpen || p.fullscreen);
   $("ic-fullscreen").innerHTML = p.fullscreen ? ICONS.fullscreenExit : ICONS.fullscreen;
+  $("btn-player-pip")?.classList.toggle("active", !!p.pip);
   updateRailUI();
   updateTopbar();
 
-  const showStatus = p.active && !p.minimized && (!p.mpv.ready || !!p.errorText);
+  const showStatus = p.active && !p.minimized && (!!p.pip || !p.mpv.ready || !!p.errorText);
   $("video-status-layer").classList.toggle("hidden", !showStatus);
   if (showStatus) {
-    $("video-status-text").textContent = p.errorText || p.loadingText || "Buffering…";
-    $("video-status-sub").textContent = p.errorText ? "Try another source or switch Sub/Dub." : (p.loadingSub || "");
-    $("video-spinner").classList.toggle("hidden", !!p.errorText);
-    $("video-error-icon").classList.toggle("hidden", !p.errorText);
-    $("video-prebuffer-wrap").classList.toggle("hidden", !!p.errorText || p.prebufferPct <= 0);
-    $("video-error-actions").classList.toggle("hidden", !p.errorText);
+    if (p.pip && !p.errorText) {
+      $("video-status-text").textContent = "Playing in Picture-in-Picture";
+      $("video-status-sub").textContent = "Double-click the floating video or close its window to bring it back here.";
+      $("video-spinner").classList.add("hidden");
+      $("video-error-icon").classList.add("hidden");
+      $("video-prebuffer-wrap").classList.add("hidden");
+      $("video-error-actions").classList.add("hidden");
+    } else {
+      $("video-status-text").textContent = p.errorText || p.loadingText || "Buffering…";
+      $("video-status-sub").textContent = p.errorText ? "Try another source or switch Sub/Dub." : (p.loadingSub || "");
+      $("video-spinner").classList.toggle("hidden", !!p.errorText);
+      $("video-error-icon").classList.toggle("hidden", !p.errorText);
+      $("video-prebuffer-wrap").classList.toggle("hidden", !!p.errorText || p.prebufferPct <= 0);
+      $("video-error-actions").classList.toggle("hidden", !p.errorText);
+    }
   }
 
   $("btn-player-next").classList.toggle("hidden", !getAdjacentEpisode(1));
   $("btn-player-prev").classList.toggle("hidden", !getAdjacentEpisode(-1));
 
   if (p.anime) {
-    $("watch-title").textContent = p.anime.title;
     $("mini-title").textContent = p.anime.title;
     const sub = p.episode ? `Episode ${p.episode.number} · ${p.episode.title}` : p.anime.format;
-    $("watch-subtitle").textContent = sub;
     $("mini-subtitle").textContent = sub;
   }
   requestAnimationFrame(() => syncMpvRect(true));
@@ -3336,29 +3432,31 @@ function renderWatchDrawer() {
   const watchedUpTo = entry?.progress || 0;
   const hasOverview = Boolean(p.anime.overview);
 
+  const epSub = p.episode ? `Episode ${p.episode.number} · ${p.episode.title}` : "";
   host.innerHTML = `
     <div>
-      <div style="font-size:16px;font-weight:800;color:#fff;line-height:1.25">${esc(p.anime.title)}</div>
-      <div style="font-size:11.5px;color:var(--muted);margin-top:4px">${esc(metaLine)}</div>
+      <div style="font-size:16.5px;font-weight:800;color:#fff;line-height:1.25">${esc(p.anime.title)}</div>
+      ${epSub ? `<div style="font-size:13px;font-weight:700;color:var(--accent);margin-top:4px">${esc(epSub)}</div>` : ""}
+      <div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(metaLine)}</div>
     </div>
     <div class="drawer-quiet-row">
+      <button id="dw-clip-btn" class="drawer-quiet-pill">${svgIcon("cut", 14)}<span>Clip</span></button>
+      <button id="dw-pip-btn" class="drawer-quiet-pill ${p.pip ? "active" : ""}">${svgIcon("pip", 14)}<span>${p.pip ? "Exit PiP" : "PiP"}</span></button>
       <button id="dw-series-btn" class="drawer-quiet-pill">${svgIcon("info", 14)}<span>Series Page</span></button>
       <button id="dw-list-btn" class="drawer-quiet-pill ${entry?.status ? "active" : ""}">${svgIcon(entry?.status ? "bookmark" : "bookmarkBorder", 14)}<span>${entry?.status ? "In My List" : "My List"}</span></button>
     </div>
     ${(hasOverview || p.anime.genres?.length) ? `
       <div class="drawer-overview-card">
         ${p.anime.genres?.length ? `<div class="drawer-genre-row">${p.anime.genres.slice(0, 4).map((g) => `<span class="drawer-genre-tag">${esc(g)}</span>`).join("")}</div>` : ""}
-        ${hasOverview ? `
-          <div style="font-size:12px;color:#C7CBD6;line-height:1.48;${p.drawerOverviewExpanded ? "" : "display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden"}">${esc(p.anime.overview)}</div>
-          ${p.anime.overview.length > 140 ? `<button id="dw-toggle-ov" class="text-link-orange" style="align-self:flex-start;padding:0">${p.drawerOverviewExpanded ? "Show less" : "Show more"}</button>` : ""}
-        ` : ""}
+        ${hasOverview ? `<div style="font-size:12.5px;color:#C7CBD6;line-height:1.52">${esc(p.anime.overview)}</div>` : ""}
       </div>
     ` : ""}
     <div class="drawer-ep-heading">Episodes (${p.mapping?.episodes?.length || 0})</div>
   `;
+  host.querySelector("#dw-clip-btn").addEventListener("click", () => openClipStudioModal());
+  host.querySelector("#dw-pip-btn").addEventListener("click", () => togglePip());
   host.querySelector("#dw-series-btn").addEventListener("click", () => { minimizePlayer(true); openAnimeDetail(p.anime); });
   host.querySelector("#dw-list-btn").addEventListener("click", () => openFullListEditorModal(p.anime, renderWatchDrawer));
-  host.querySelector("#dw-toggle-ov")?.addEventListener("click", () => { p.drawerOverviewExpanded = !p.drawerOverviewExpanded; renderWatchDrawer(); });
 
   for (const ep of (p.mapping?.episodes || [])) {
     const isNow = p.episode?.number === ep.number;
@@ -3390,6 +3488,7 @@ function renderWatchDrawer() {
 // Unified Right-Side Slide-In Playback Settings Sheet + Modals
 // ============================================================================
 function openModal({ title, html, actions = [], onMount = null }) {
+  if (state.player.fullscreen) setFsHudVisible(false);
   const root = $("modal-root");
   root.classList.remove("hidden");
   root.innerHTML = `
@@ -3409,6 +3508,150 @@ function closeModal() {
   $("modal-root").classList.add("hidden");
   $("modal-root").innerHTML = "";
   syncMpvRect(true);
+  if (state.player.active && state.player.fullscreen) pulseFullscreenDeck();
+}
+
+function openClipStudioModal() {
+  const p = state.player;
+  if (!p.active || !p.mpv.ready) {
+    toast("Wait for the video to start playing before clipping.");
+    return;
+  }
+  const dur = Math.max(1, p.mpv.duration || 0);
+  const nowPos = Math.max(0, Math.min(dur, p.mpv.position || 0));
+  let startSec = Math.max(0, Math.floor(nowPos - 10));
+  let endSec = Math.min(dur, Math.max(startSec + 5, Math.ceil(nowPos + 5)));
+  let burnSubs = (p.mpv.subTracks || []).some((t) => t.selected) || !!p.activeExtSubUrl;
+  let exporting = false;
+  let savedPath = null;
+
+  const baseName = p.anime
+    ? `${p.anime.title}${p.episode ? ` E${p.episode.number}` : ""}`
+    : "Nanami Anime Clip";
+
+  const drawBody = (root) => {
+    const len = Math.max(1, Math.round(endSec - startSec));
+    root.querySelector("#clip-start-val").textContent = fmtTime(startSec);
+    root.querySelector("#clip-end-val").textContent = fmtTime(endSec);
+    root.querySelector("#clip-dur-badge").textContent = `${len}s clip`;
+  };
+
+  openModal({
+    title: "Clip Studio",
+    html: `
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+          <span style="font-size:12.5px;color:var(--muted)">Save an MP4 clip to Videos/Nanami Clips</span>
+          <span id="clip-dur-badge" style="font-size:12px;font-weight:800;color:var(--accent)"></span>
+        </div>
+        <div class="clip-range-row">
+          <div class="clip-time-box">
+            <span class="clip-time-label">Start Time</span>
+            <div class="clip-time-controls">
+              <button class="clip-nudge-btn" data-cs="-5">-5s</button>
+              <button class="clip-nudge-btn" data-cs="-1">-1s</button>
+              <span id="clip-start-val" class="clip-time-val"></span>
+              <button class="clip-nudge-btn" data-cs="1">+1s</button>
+              <button class="clip-nudge-btn" data-cs="5">+5s</button>
+            </div>
+          </div>
+          <div class="clip-time-box">
+            <span class="clip-time-label">End Time</span>
+            <div class="clip-time-controls">
+              <button class="clip-nudge-btn" data-ce="-5">-5s</button>
+              <button class="clip-nudge-btn" data-ce="-1">-1s</button>
+              <span id="clip-end-val" class="clip-time-val"></span>
+              <button class="clip-nudge-btn" data-ce="1">+1s</button>
+              <button class="clip-nudge-btn" data-ce="5">+5s</button>
+            </div>
+          </div>
+        </div>
+        <div class="clip-presets">
+          ${[5, 10, 15, 30, 60].map((sec) => `<button class="cr-chip" data-cp="${sec}">Last ${sec}s</button>`).join("")}
+        </div>
+        <div class="setting-row" style="min-height:36px">
+          <div>
+            <div class="setting-label">Include Subtitles</div>
+            <div class="setting-sub">Burn currently active subtitles into the exported clip</div>
+          </div>
+          ${renderSwitch("clip-subs-sw", burnSubs)}
+        </div>
+        <div id="clip-progress-box" class="hidden" style="display:flex;flex-direction:column;gap:6px">
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted)">
+            <span id="clip-prog-label">Preparing clip…</span>
+            <span id="clip-prog-pct">0%</span>
+          </div>
+          <div class="clip-progress-track"><div id="clip-prog-fill" class="clip-progress-fill"></div></div>
+        </div>
+      </div>
+    `,
+    actions: [
+      { label: "Close", cls: "btn-ghost", onClick: () => { if (!exporting) closeModal(); } },
+      { label: "Open Folder", cls: "btn-ghost hidden", onClick: () => { if (savedPath) invoke("open_file_location", { path: savedPath }).catch(() => {}); } },
+      {
+        label: "Export MP4",
+        cls: "btn-primary",
+        onClick: async () => {
+          if (exporting) return;
+          exporting = true;
+          const root = $("modal-root");
+          const exportBtn = root.querySelector('[data-act="2"]');
+          const openBtn = root.querySelector('[data-act="1"]');
+          const progBox = root.querySelector("#clip-progress-box");
+          if (exportBtn) { exportBtn.disabled = true; exportBtn.textContent = "Exporting…"; }
+          progBox?.classList.remove("hidden");
+          let unlisten = null;
+          try {
+            unlisten = await listen("mpv:clip-progress", (ev) => {
+              const pct = Math.max(0, Math.min(100, Number(ev.payload?.percent || 0)));
+              const st = ev.payload?.status || "Saving clip…";
+              const lbl = root.querySelector("#clip-prog-label");
+              const pEl = root.querySelector("#clip-prog-pct");
+              const fEl = root.querySelector("#clip-prog-fill");
+              if (lbl) lbl.textContent = st;
+              if (pEl) pEl.textContent = `${pct}%`;
+              if (fEl) fEl.style.width = `${pct}%`;
+            });
+            savedPath = await invoke("mpv_export_clip", {
+              startSec,
+              endSec,
+              burnSubtitles: burnSubs,
+              outputName: baseName,
+            });
+            toast("Clip saved to Videos/Nanami Clips!");
+            if (openBtn) openBtn.classList.remove("hidden");
+            if (exportBtn) { exportBtn.disabled = false; exportBtn.textContent = "Export Another"; }
+          } catch (e) {
+            toast(typeof e === "string" ? e : (e?.message || "Could not export clip."));
+            if (exportBtn) { exportBtn.disabled = false; exportBtn.textContent = "Retry Export"; }
+          } finally {
+            exporting = false;
+            if (unlisten) unlisten();
+          }
+        },
+      },
+    ],
+    onMount: (root) => {
+      drawBody(root);
+      root.querySelectorAll("[data-cs]").forEach((b) => b.addEventListener("click", () => {
+        const d = Number(b.dataset.cs);
+        startSec = Math.max(0, Math.min(endSec - 1, startSec + d));
+        drawBody(root);
+      }));
+      root.querySelectorAll("[data-ce]").forEach((b) => b.addEventListener("click", () => {
+        const d = Number(b.dataset.ce);
+        endSec = Math.min(dur, Math.max(startSec + 1, Math.min(startSec + 180, endSec + d)));
+        drawBody(root);
+      }));
+      root.querySelectorAll("[data-cp]").forEach((b) => b.addEventListener("click", () => {
+        const len = Number(b.dataset.cp);
+        endSec = Math.min(dur, Math.max(len, Math.ceil(nowPos)));
+        startSec = Math.max(0, endSec - len);
+        drawBody(root);
+      }));
+      root.querySelector("#clip-subs-sw")?.addEventListener("change", (e) => { burnSubs = e.target.checked; });
+    },
+  });
 }
 
 function closePlayerSheet() {
@@ -3417,9 +3660,11 @@ function closePlayerSheet() {
   root.classList.add("hidden");
   root.innerHTML = "";
   syncMpvRect(true);
+  if (state.player.active && state.player.fullscreen) pulseFullscreenDeck();
 }
 
 function openPlayerSheet(focusSection = null) {
+  if (state.player.fullscreen) setFsHudVisible(false);
   const root = $("player-sheet-root");
   const p = state.player;
   const s = state.settings;
@@ -3514,7 +3759,7 @@ function openPlayerSheet(focusSection = null) {
             ` : ""}
             ${p.sources.length ? p.sources.slice(0, 14).map((src, i) => {
               const q = streamQuality(src) || "HD";
-              const dub = streamIsDub(src) ? "English Dub" : "Subtitled";
+              const dub = streamAudioLabel(src);
               const subTags = [i === 0 ? "Recommended" : null, dub].filter(Boolean).join(" · ");
               const sel = i === p.sourceIdx && p.selectedSource;
               return `
@@ -3627,6 +3872,7 @@ async function init() {
   if (savedStore.progress) state.progress = savedStore.progress;
   if (savedStore.vaultMeta) state.vaultMeta = savedStore.vaultMeta;
   if (savedStore.sourceMemory) state.sourceMemory = savedStore.sourceMemory;
+  if (Array.isArray(savedStore.knownDubIds)) hydrateKnownDubIds(savedStore.knownDubIds);
   if (savedStore.settings) state.settings = { ...state.settings, ...savedStore.settings };
   if (Array.isArray(savedStore.anilistAccounts)) state.anilistAccounts = savedStore.anilistAccounts;
   else if (savedStore.anilist?.token && savedStore.anilist?.user) {
@@ -3687,7 +3933,9 @@ async function init() {
     toast(`Speed ${next}×`);
   };
   $("btn-player-drawer").addEventListener("click", () => { state.player.drawerOpen = !state.player.drawerOpen; updateWatchOverlayUI(); setTimeout(() => syncMpvRect(true), 30); });
-  $("btn-player-fullscreen").addEventListener("click", () => toggleFullscreen());
+  $("btn-player-clip").addEventListener("click", () => openClipStudioModal());
+  $("btn-player-pip").addEventListener("click", () => togglePip());
+  $("btn-player-fullscreen").addEventListener("click", () => { if (state.player.pip) togglePip(false).then(() => toggleFullscreen(true)); else toggleFullscreen(); });
   $("btn-video-retry").addEventListener("click", () => openSourceAtIndex(state.player.sourceIdx));
   $("btn-video-pick-source").addEventListener("click", () => openPlayerSheet("sources"));
   $("time-combined").addEventListener("click", () => {
@@ -3733,8 +3981,9 @@ async function init() {
   $("mini-close-btn").addEventListener("click", closePlayer);
 
   await listen("mpv:state", (ev) => handleMpvStateUpdate(ev.payload));
-  await listen("mpv:video-click", () => { if (state.player.minimized) minimizePlayer(false); else { invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); } });
-  await listen("mpv:video-dblclick", () => { if (!state.player.minimized) toggleFullscreen(); });
+  await listen("mpv:video-click", () => { if (state.player.pip) invoke("mpv_toggle_pause").catch(() => {}); else if (state.player.minimized) minimizePlayer(false); else { invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); } });
+  await listen("mpv:video-dblclick", () => { if (state.player.pip) togglePip(false); else if (!state.player.minimized) toggleFullscreen(); });
+  await listen("mpv:pip-closed", () => { if (state.player.pip) togglePip(false); });
   await listen("mpv:video-wheel", (ev) => {
     const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + Number(ev.payload || 0)));
     $("volume-slider").value = String(Math.round(next));
@@ -3742,6 +3991,36 @@ async function init() {
   });
   await listen("mpv:video-mousemove", () => {
     if (state.player.fullscreen) pulseFullscreenDeck();
+  });
+  await listen("fs:action", (ev) => {
+    const { type, value } = ev.payload || {};
+    if (!state.player.active) return;
+    if (type === "hud-ready") { emitFsHudState(); return; }
+    if (type === "keep-alive") { if (state.player.fullscreen) pulseFullscreenDeck(); return; }
+    if (type === "hide-hud") { setFsHudVisible(false); return; }
+    if (type === "toggle-pause") { invoke("mpv_toggle_pause").catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "seek" && typeof value === "number") { invoke("mpv_seek", { seconds: value }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "seek-rel" && typeof value === "number") { invoke("mpv_seek_relative", { deltaSeconds: value }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "prev") { const pr = getAdjacentEpisode(-1); if (pr) startAnimePlayback(state.player.anime, pr.number, state.player.mapping); return; }
+    if (type === "next") { clearNextCountdown(); const n = getAdjacentEpisode(1); if (n) startAnimePlayback(state.player.anime, n.number, state.player.mapping); return; }
+    if (type === "mute") { invoke("mpv_set_mute", { muted: !state.player.mpv.muted }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "volume" && typeof value === "number") { $("volume-slider").value = String(Math.round(value)); invoke("mpv_set_volume", { volume: value }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "volume-delta" && typeof value === "number") {
+      const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + value));
+      $("volume-slider").value = String(Math.round(next));
+      invoke("mpv_set_volume", { volume: next }).catch(() => {});
+      pulseFullscreenDeck();
+      return;
+    }
+    if (type === "skip-seg") {
+      const seg = (state.player.segments || []).find((x) => state.player.mpv.position >= x.start && state.player.mpv.position < x.end);
+      if (seg) invoke("mpv_seek", { seconds: seg.end }).catch(() => {});
+      return;
+    }
+    if (type === "exit-fs") { toggleFullscreen(false); return; }
+    if (type === "pip") { togglePip(true); return; }
+    if (type === "settings") { openPlayerSheet("speed"); return; }
+    if (type === "clip") { openClipStudioModal(); return; }
   });
 
   const ro = new ResizeObserver(() => syncMpvRect());
@@ -3765,6 +4044,7 @@ async function init() {
       if (!$("lightbox-root").classList.contains("hidden")) { $("lightbox-root").click(); return; }
       if (!$("player-sheet-root").classList.contains("hidden")) { closePlayerSheet(); return; }
       if (!$("modal-root").classList.contains("hidden")) closeModal();
+      else if (state.player.active && state.player.pip) togglePip(false);
       else if (state.player.active && state.player.fullscreen) toggleFullscreen(false);
       else if (state.player.active && !state.player.minimized) minimizePlayer(true);
       else navigateBack();
