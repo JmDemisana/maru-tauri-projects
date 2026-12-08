@@ -331,7 +331,7 @@ async function syncMpvRect(force = false) {
   const modalOpen = !$("modal-root").classList.contains("hidden");
   const sheetOpen = !$("player-sheet-root").classList.contains("hidden");
   const dropOpen = !$("account-dropdown").classList.contains("hidden");
-  if (!p.active || modalOpen || sheetOpen || dropOpen) {
+  if (!p.active || modalOpen || dropOpen) {
     if (lastRectKey !== "hidden" || force) {
       lastRectKey = "hidden";
       await invoke("mpv_set_rect", { rect: { x: 0, y: 0, width: 0, height: 0, visible: false } }).catch(() => {});
@@ -348,13 +348,20 @@ async function syncMpvRect(force = false) {
     return;
   }
   const r = slot.getBoundingClientRect();
+  let effWidth = r.width;
+  if (sheetOpen && !p.minimized) {
+    const sheetEl = document.querySelector("#player-sheet-root .player-sheet");
+    const sheetW = sheetEl ? (sheetEl.offsetWidth || 380) : 380;
+    const maxRight = Math.max(r.left, window.innerWidth - sheetW);
+    effWidth = Math.max(0, Math.min(r.right, maxRight) - r.left);
+  }
   const dpr = window.devicePixelRatio || 1;
   const rect = {
     x: Math.round(r.left * dpr),
     y: Math.round(r.top * dpr),
-    width: Math.round(r.width * dpr),
+    width: Math.round(effWidth * dpr),
     height: Math.round(r.height * dpr),
-    visible: r.width > 10 && r.height > 10,
+    visible: effWidth > 10 && r.height > 10,
   };
   const key = `${rect.x},${rect.y},${rect.width},${rect.height},${rect.visible}`;
   if (key !== lastRectKey || force) {
@@ -3650,6 +3657,7 @@ function openPlayerSheet(focusSection = null) {
     requestAnimationFrame(() => root.querySelector(`#ps-sec-${focusSection}`)?.scrollIntoView({ behavior: "instant", block: "start" }));
   }
   syncMpvRect(true);
+  requestAnimationFrame(() => syncMpvRect(true));
 }
 
 // ============================================================================
@@ -4020,6 +4028,10 @@ async function init() {
   let videoClickTimer = null;
   await listen("mpv:state", (ev) => handleMpvStateUpdate(ev.payload));
   await listen("mpv:video-click", () => {
+    if (!$("player-sheet-root").classList.contains("hidden")) {
+      closePlayerSheet();
+      return;
+    }
     if (videoClickTimer) { clearTimeout(videoClickTimer); videoClickTimer = null; }
     videoClickTimer = setTimeout(() => {
       videoClickTimer = null;

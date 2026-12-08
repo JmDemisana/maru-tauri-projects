@@ -1558,13 +1558,13 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   position: fixed;
   inset: 0;
   z-index: 82;
-  background: rgba(0, 0, 0, 0.56);
+  background: rgba(0, 0, 0, 0.36);
   display: flex;
   justify-content: flex-end;
 }
 .player-sheet {
   width: 100%;
-  max-width: 440px;
+  max-width: 380px;
   height: 100%;
   background: rgba(14, 14, 18, 0.97);
   border-left: 1px solid var(--border);
