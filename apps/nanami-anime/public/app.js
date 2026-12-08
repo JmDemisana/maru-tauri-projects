@@ -2959,6 +2959,7 @@ function showOpeningAdvisory(anime) {
 
 async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   const p = state.player;
+  const sid = (p.sessionId = (p.sessionId || 0) + 1);
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
@@ -2967,8 +2968,10 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   if (p.pip) await togglePip(false);
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
+  if (p.sessionId !== sid) return;
 
   const mapping = existingMapping || await fetchAnimeMappingAndEpisodes(anime);
+  if (p.sessionId !== sid) return;
   const ep = mapping.episodes.find((e) => e.number === epNum) || { number: epNum, title: `Episode ${epNum}` };
 
   p.active = true;
@@ -2998,12 +3001,13 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   const offline = await invoke("vault_get_completed", {
     key: dlKey, seriesId: `al${anime.id}`, season: mapping.seasonNumber || 1, episode: ep.number,
   }).catch(() => null);
+  if (p.sessionId !== sid || !p.active) return;
 
   if (offline && offline.filePath) {
     p.offlinePath = offline.filePath;
     p.loadingText = "Opening saved offline episode…";
     updateWatchOverlayUI();
-    await loadIntoMpv(offline.filePath);
+    await loadIntoMpv(offline.filePath, sid);
     return;
   }
 
@@ -3020,7 +3024,7 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
 
   try {
     const sources = await findAnimeSources(anime, mapping, ep.number, state.settings.preferDub, state.settings.preferredQuality);
-    if (p.anime?.id !== anime.id || p.episode?.number !== ep.number) return;
+    if (p.sessionId !== sid || !p.active || p.anime?.id !== anime.id || p.episode?.number !== ep.number) return;
     p.sources = sources;
     if (sources.some((s) => streamIsDub(s))) {
       anime.hasEnglishDub = true;
@@ -3046,8 +3050,9 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
 
 async function openSourceAtIndex(idx, userPicked = false) {
   const p = state.player;
+  const sid = p.sessionId || 0;
   const src = p.sources[idx];
-  if (!src) return;
+  if (!src || !p.active) return;
   p.sourceIdx = idx;
   p.selectedSource = src;
   p.attemptedIndices.add(idx);
@@ -3068,7 +3073,7 @@ async function openSourceAtIndex(idx, userPicked = false) {
       p.loadingText = "Loading video…";
       p.loadingSub = "";
       updateWatchOverlayUI();
-      await loadIntoMpv(src.url);
+      await loadIntoMpv(src.url, sid);
     } else {
       const magnet = streamMagnet(src);
       if (!magnet) throw new Error("This source isn't available right now.");
@@ -3082,15 +3087,18 @@ async function openSourceAtIndex(idx, userPicked = false) {
         season: p.mapping?.seasonNumber || 1,
         episode: p.episode?.number || 1,
       });
-      if (p.selectedSource !== src || !p.active) return;
+      if (p.sessionId !== sid || p.selectedSource !== src || !p.active) {
+        if (!p.active) invoke("torrent_stop_stream").catch(() => {});
+        return;
+      }
       p.torrentId = info.torrentId;
       p.loadingText = "Loading video…";
       p.loadingSub = "Preparing playback…";
       updateWatchOverlayUI();
       p.statsInterval = setInterval(async () => {
-        if (!p.active || p.torrentId == null) return;
+        if (p.sessionId !== sid || !p.active || p.torrentId == null) return;
         const st = await invoke("torrent_stream_stats", { torrentId: p.torrentId }).catch(() => null);
-        if (st && !p.mpv.ready) {
+        if (st && !p.mpv.ready && p.sessionId === sid && p.active) {
           p.prebufferPct = Math.min(99, Math.round(st.percent || 0));
           p.loadingSub = p.prebufferPct > 0 ? `Loading… ${p.prebufferPct}%` : "Preparing playback…";
           $("video-status-sub").textContent = p.loadingSub;
@@ -3098,16 +3106,17 @@ async function openSourceAtIndex(idx, userPicked = false) {
           $("video-prebuffer-fill").style.width = `${p.prebufferPct}%`;
         }
       }, 1000);
-      await loadIntoMpv(info.streamUrl);
+      await loadIntoMpv(info.streamUrl, sid);
     }
   } catch {
+    if (p.sessionId !== sid || !p.active) return;
     if (p.attemptedIndices.size < 4) {
       const nextIdx = p.sources.findIndex((_, i) => !p.attemptedIndices.has(i));
       if (nextIdx >= 0) {
         p.loadingText = "Trying another source…";
         p.loadingSub = "";
         updateWatchOverlayUI();
-        setTimeout(() => { if (p.active) openSourceAtIndex(nextIdx); }, 650);
+        setTimeout(() => { if (p.active && p.sessionId === sid) openSourceAtIndex(nextIdx); }, 650);
         return;
       }
     }
@@ -3116,12 +3125,17 @@ async function openSourceAtIndex(idx, userPicked = false) {
   }
 }
 
-async function loadIntoMpv(urlOrPath) {
+async function loadIntoMpv(urlOrPath, sid = state.player.sessionId) {
   const p = state.player;
+  if (!p.active || p.sessionId !== sid) return;
   const pk = progressKey(p.anime.id, p.episode.number);
   const prev = state.progress[pk];
   const resumeSec = state.settings.rememberPosition && prev && !prev.completed && prev.position >= 5 ? prev.position : 0;
   await invoke("mpv_load", { url: urlOrPath, startSeconds: resumeSec });
+  if (!p.active || p.sessionId !== sid) {
+    invoke("mpv_stop").catch(() => {});
+    return;
+  }
   await invoke("mpv_set_speed", { speed: state.settings.defaultSpeed || 1.0 }).catch(() => {});
   await invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
   await invoke("mpv_set_video_fit", { mode: state.settings.videoFit }).catch(() => {});
@@ -3130,6 +3144,7 @@ async function loadIntoMpv(urlOrPath) {
 
 async function closePlayer() {
   const p = state.player;
+  p.sessionId = (p.sessionId || 0) + 1;
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
@@ -3492,8 +3507,6 @@ function renderWatchDrawer() {
       <div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(metaLine)}</div>
     </div>
     <div class="drawer-quiet-row">
-      <button id="dw-clip-btn" class="drawer-quiet-pill">${svgIcon("cut", 14)}<span>Clip</span></button>
-      <button id="dw-pip-btn" class="drawer-quiet-pill ${p.pip ? "active" : ""}">${svgIcon("pip", 14)}<span>${p.pip ? "Exit PiP" : "PiP"}</span></button>
       <button id="dw-series-btn" class="drawer-quiet-pill">${svgIcon("info", 14)}<span>Series Page</span></button>
       <button id="dw-list-btn" class="drawer-quiet-pill ${entry?.status ? "active" : ""}">${svgIcon(entry?.status ? "bookmark" : "bookmarkBorder", 14)}<span>${entry?.status ? "In My List" : "My List"}</span></button>
     </div>
@@ -3505,8 +3518,6 @@ function renderWatchDrawer() {
     ` : ""}
     <div class="drawer-ep-heading">Episodes (${p.mapping?.episodes?.length || 0})</div>
   `;
-  host.querySelector("#dw-clip-btn").addEventListener("click", () => openClipStudioModal());
-  host.querySelector("#dw-pip-btn").addEventListener("click", () => togglePip());
   host.querySelector("#dw-series-btn").addEventListener("click", () => { minimizePlayer(true); openAnimeDetail(p.anime); });
   host.querySelector("#dw-list-btn").addEventListener("click", () => openFullListEditorModal(p.anime, renderWatchDrawer));
 
@@ -3916,16 +3927,16 @@ function navigateBack() {
 
 function handlePhoneBack() {
   if (!$("lightbox-root").classList.contains("hidden")) { $("lightbox-root").click(); return; }
+  if (!$("account-dropdown").classList.contains("hidden")) { toggleAccountDropdown(false); return; }
+  const openSort = document.querySelector(".sort-menu:not(.hidden)");
+  if (openSort) { openSort.classList.add("hidden"); return; }
   if (!$("player-sheet-root").classList.contains("hidden")) { closePlayerSheet(); return; }
   if (!$("modal-root").classList.contains("hidden")) { closeModal(); return; }
   if (state.player.active && state.player.pip) { togglePip(false); return; }
   if (state.player.active && state.player.fullscreen) { toggleFullscreen(false); return; }
-  if (state.player.active && !state.player.minimized) {
-    if (!state.player.mpv?.ready) { closePlayer(); return; }
-    minimizePlayer(true);
-    return;
-  }
+  if (state.player.active && !state.player.minimized) { closePlayer(); return; }
   if (state.detailStack.length > 0) { navigateBack(); return; }
+  if (state.player.active && state.player.minimized) { closePlayer(); return; }
   if (state.tab !== "home") { state.tab = "home"; renderCurrentView(); }
 }
 
@@ -4159,6 +4170,7 @@ async function init() {
     });
   });
   $("btn-phone-back")?.addEventListener("click", handlePhoneBack);
+  window.addEventListener("mouseup", (e) => { if (e.button === 3) { e.preventDefault(); handlePhoneBack(); } });
   $("btn-phone-pip")?.addEventListener("click", () => { if (state.player.active) togglePip(true); });
   $("btn-phone-exit")?.addEventListener("click", () => invoke("app_exit").catch(() => {}));
   const stepSysVol = (delta) => {
@@ -4340,13 +4352,7 @@ async function init() {
     if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); navigateBack(); return; }
     if (inInput) return;
     if (e.key === "Escape") {
-      if (!$("lightbox-root").classList.contains("hidden")) { $("lightbox-root").click(); return; }
-      if (!$("player-sheet-root").classList.contains("hidden")) { closePlayerSheet(); return; }
-      if (!$("modal-root").classList.contains("hidden")) closeModal();
-      else if (state.player.active && state.player.pip) togglePip(false);
-      else if (state.player.active && state.player.fullscreen) toggleFullscreen(false);
-      else if (state.player.active && !state.player.minimized) minimizePlayer(true);
-      else navigateBack();
+      handlePhoneBack();
       return;
     }
     if (!state.player.active || state.player.minimized) return;

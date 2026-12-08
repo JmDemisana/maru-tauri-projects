@@ -44,6 +44,7 @@ svg.ic { display: inline-block; flex-shrink: 0; fill: currentColor; vertical-ali
    LEFT NAVIGATION RAIL (Exact 1:1 Android Tablet/TV Material 3 NavigationRail)
    ============================================================================ */
 .left-rail {
+  position: relative;
   width: var(--rail-w);
   height: 100%;
   background: #0D0E12;
@@ -53,7 +54,7 @@ svg.ic { display: inline-block; flex-shrink: 0; fill: currentColor; vertical-ali
   align-items: center;
   padding: 12px 0;
   flex-shrink: 0;
-  z-index: 30;
+  z-index: 105;
 }
 .rail-header-btn {
   background: none;

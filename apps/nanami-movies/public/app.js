@@ -2547,6 +2547,7 @@ function showOpeningAdvisory(title) {
 
 async function startPlayback(title, episode = null) {
   const p = state.player;
+  const sid = (p.sessionId = (p.sessionId || 0) + 1);
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
@@ -2554,9 +2555,11 @@ async function startPlayback(title, episode = null) {
   if (p.pip) await togglePip(false);
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
+  if (p.sessionId !== sid) return;
 
   if (title.kind === "SERIES" && (!title.episodes || !title.episodes.length)) {
     title = await fetchDetails(title.kind, title.imdbId).catch(() => state.vaultMeta[title.imdbId] || title);
+    if (p.sessionId !== sid) return;
   }
 
   p.active = true;
@@ -2588,6 +2591,7 @@ async function startPlayback(title, episode = null) {
     season: episode ? episode.season : null,
     episode: episode ? episode.episode : null,
   }).catch(() => null);
+  if (p.sessionId !== sid || !p.active) return;
 
   if (offline && offline.filePath) {
     p.offlinePath = offline.filePath;
@@ -2603,7 +2607,7 @@ async function startPlayback(title, episode = null) {
     p.loadingText = "Opening saved offline file…";
     updateWatchOverlayUI();
     renderWatchDrawer();
-    await loadIntoMpv(offline.filePath);
+    await loadIntoMpv(offline.filePath, sid);
     return;
   }
 
@@ -2622,7 +2626,7 @@ async function startPlayback(title, episode = null) {
 
   try {
     const sources = await findSources(title, episode, state.settings.preferredQuality);
-    if (p.title?.imdbId !== title.imdbId || p.episode?.id !== episode?.id) return;
+    if (p.sessionId !== sid || !p.active || p.title?.imdbId !== title.imdbId || p.episode?.id !== episode?.id) return;
     p.sources = sources;
     if (!sources.length) {
       p.errorText = "No playable video sources found for this title.";
@@ -2639,8 +2643,9 @@ async function startPlayback(title, episode = null) {
 
 async function openSourceAtIndex(idx, userPicked = false) {
   const p = state.player;
+  const sid = p.sessionId || 0;
   const src = p.sources[idx];
-  if (!src) return;
+  if (!src || !p.active) return;
   p.sourceIdx = idx;
   p.selectedSource = src;
   p.attemptedIndices.add(idx);
@@ -2675,7 +2680,7 @@ async function openSourceAtIndex(idx, userPicked = false) {
       p.loadingText = "Loading video…";
       p.loadingSub = "";
       updateWatchOverlayUI();
-      await loadIntoMpv(src.url);
+      await loadIntoMpv(src.url, sid);
     } else {
       const magnet = streamMagnet(src);
       if (!magnet) throw new Error("This source isn't available right now.");
@@ -2689,15 +2694,18 @@ async function openSourceAtIndex(idx, userPicked = false) {
         season: p.episode ? p.episode.season : null,
         episode: p.episode ? p.episode.episode : null,
       });
-      if (p.selectedSource !== src || !p.active) return;
+      if (p.sessionId !== sid || p.selectedSource !== src || !p.active) {
+        if (!p.active) invoke("torrent_stop_stream").catch(() => {});
+        return;
+      }
       p.torrentId = info.torrentId;
       p.loadingText = "Loading video…";
       p.loadingSub = "Preparing playback…";
       updateWatchOverlayUI();
       p.statsInterval = setInterval(async () => {
-        if (!p.active || p.torrentId == null) return;
+        if (p.sessionId !== sid || !p.active || p.torrentId == null) return;
         const st = await invoke("torrent_stream_stats", { torrentId: p.torrentId }).catch(() => null);
-        if (st && !p.mpv.ready) {
+        if (st && !p.mpv.ready && p.sessionId === sid && p.active) {
           p.prebufferPct = Math.min(99, Math.round(st.percent || 0));
           p.loadingSub = p.prebufferPct > 0 ? `Loading… ${p.prebufferPct}%` : "Preparing playback…";
           $("video-status-sub").textContent = p.loadingSub;
@@ -2705,9 +2713,10 @@ async function openSourceAtIndex(idx, userPicked = false) {
           $("video-prebuffer-fill").style.width = `${p.prebufferPct}%`;
         }
       }, 1000);
-      await loadIntoMpv(info.streamUrl);
+      await loadIntoMpv(info.streamUrl, sid);
     }
   } catch {
+    if (p.sessionId !== sid || !p.active) return;
     // Auto-fallback up to 4 sources!
     if (p.attemptedIndices.size < 4) {
       const nextIdx = p.sources.findIndex((_, i) => !p.attemptedIndices.has(i));
@@ -2715,7 +2724,7 @@ async function openSourceAtIndex(idx, userPicked = false) {
         p.loadingText = "Trying another source…";
         p.loadingSub = "";
         updateWatchOverlayUI();
-        setTimeout(() => { if (p.active) openSourceAtIndex(nextIdx); }, 650);
+        setTimeout(() => { if (p.active && p.sessionId === sid) openSourceAtIndex(nextIdx); }, 650);
         return;
       }
     }
@@ -2724,10 +2733,15 @@ async function openSourceAtIndex(idx, userPicked = false) {
   }
 }
 
-async function loadIntoMpv(urlOrPath) {
+async function loadIntoMpv(urlOrPath, sid = state.player.sessionId) {
   const p = state.player;
+  if (!p.active || p.sessionId !== sid) return;
   const resumeSec = getResumeSeconds(p.title.refKey, p.episode);
   await invoke("mpv_load", { url: urlOrPath, startSeconds: resumeSec });
+  if (!p.active || p.sessionId !== sid) {
+    invoke("mpv_stop").catch(() => {});
+    return;
+  }
   await invoke("mpv_set_speed", { speed: state.settings.defaultSpeed || 1.0 }).catch(() => {});
   await invoke("mpv_set_sub_style", { scale: state.settings.subScale, blackFill: state.settings.subBlackFill }).catch(() => {});
   await invoke("mpv_set_video_fit", { mode: state.settings.videoFit }).catch(() => {});
@@ -2736,6 +2750,7 @@ async function loadIntoMpv(urlOrPath) {
 
 async function closePlayer() {
   const p = state.player;
+  p.sessionId = (p.sessionId || 0) + 1;
   clearNextCountdown();
   if (p.statsInterval) { clearInterval(p.statsInterval); p.statsInterval = null; }
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
@@ -3183,12 +3198,6 @@ function renderWatchDrawer() {
       ${metaLine ? `<div style="font-size:12px;color:var(--muted);margin-top:4px">${esc(metaLine)}</div>` : ""}
     </div>
     <div class="drawer-quiet-row">
-      <button id="drawer-clip-btn" class="drawer-quiet-pill">
-        ${svgIcon("cut", 15)}<span>Clip</span>
-      </button>
-      <button id="drawer-pip-btn" class="drawer-quiet-pill ${p.pip ? "active" : ""}">
-        ${svgIcon("pip", 15)}<span>${p.pip ? "Exit PiP" : "PiP"}</span>
-      </button>
       <button id="drawer-mylist-btn" class="drawer-quiet-pill ${isSaved ? "active" : ""}">
         ${svgIcon(isSaved ? "check" : "add", 15)}<span>My List</span>
       </button>
@@ -3205,8 +3214,6 @@ function renderWatchDrawer() {
       </div>
     ` : ""}
   `;
-  header.querySelector("#drawer-clip-btn").addEventListener("click", () => openClipStudioModal());
-  header.querySelector("#drawer-pip-btn").addEventListener("click", () => togglePip());
   header.querySelector("#drawer-mylist-btn").addEventListener("click", () => { toggleSaveTitle(p.title); renderWatchDrawer(); });
   header.querySelector("#drawer-details-btn").addEventListener("click", () => { minimizePlayer(true); openTitleDetail(p.title); });
   host.appendChild(header);
@@ -3673,16 +3680,16 @@ function navigateBack() {
 }
 
 function handlePhoneBack() {
+  if (!$("account-dropdown").classList.contains("hidden")) { toggleAccountDropdown(false); return; }
+  const openSort = document.querySelector(".sort-menu:not(.hidden)");
+  if (openSort) { openSort.classList.add("hidden"); return; }
   if (!$("player-sheet-root").classList.contains("hidden")) { closePlayerSheet(); return; }
   if (!$("modal-root").classList.contains("hidden")) { closeModal(); return; }
   if (state.player.active && state.player.pip) { togglePip(false); return; }
   if (state.player.active && state.player.fullscreen) { toggleFullscreen(false); return; }
-  if (state.player.active && !state.player.minimized) {
-    if (!state.player.mpv?.ready) { closePlayer(); return; }
-    minimizePlayer(true);
-    return;
-  }
+  if (state.player.active && !state.player.minimized) { closePlayer(); return; }
   if (state.detailStack.length > 0) { navigateBack(); return; }
+  if (state.player.active && state.player.minimized) { closePlayer(); return; }
   if (state.tab !== "home") { state.tab = "home"; renderCurrentView(); }
 }
 
@@ -3896,6 +3903,7 @@ async function init() {
     });
   });
   $("btn-phone-back")?.addEventListener("click", handlePhoneBack);
+  window.addEventListener("mouseup", (e) => { if (e.button === 3) { e.preventDefault(); handlePhoneBack(); } });
   $("btn-phone-pip")?.addEventListener("click", () => { if (state.player.active) togglePip(true); });
   $("btn-phone-exit")?.addEventListener("click", () => invoke("app_exit").catch(() => {}));
   const stepSysVol = (delta) => {
@@ -4096,12 +4104,7 @@ async function init() {
     if (e.altKey && e.key === "ArrowLeft") { e.preventDefault(); navigateBack(); return; }
     if (inInput) return;
     if (e.key === "Escape") {
-      if (!$("player-sheet-root").classList.contains("hidden")) closePlayerSheet();
-      else if (!$("modal-root").classList.contains("hidden")) closeModal();
-      else if (state.player.active && state.player.pip) togglePip(false);
-      else if (state.player.active && state.player.fullscreen) toggleFullscreen(false);
-      else if (state.player.active && !state.player.minimized) minimizePlayer(true);
-      else navigateBack();
+      handlePhoneBack();
       return;
     }
     if (!state.player.active || state.player.minimized) return;
