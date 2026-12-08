@@ -892,7 +892,6 @@ impl NativeMpvPlayer {
         hud_window: &WebviewWindow,
         visible: bool,
     ) {
-        let video_hwnd = self.child_hwnd();
         #[cfg(target_os = "windows")]
         {
             let Ok(main_raw) = main_window.hwnd().map(|h| h.0 as isize) else {
@@ -901,7 +900,7 @@ impl NativeMpvPlayer {
             let Ok(hud_raw) = hud_window.hwnd().map(|h| h.0 as isize) else {
                 return;
             };
-            let owner_raw = if video_hwnd != 0 { video_hwnd } else { main_raw };
+            // Always own fs-hud to main_raw (never to video_hwnd, which is hidden while loading!).
             let _ = app.run_on_main_thread(move || unsafe {
                 use windows::Win32::Foundation::{HWND, POINT, RECT};
                 use windows::Win32::Graphics::Gdi::ClientToScreen;
@@ -913,7 +912,7 @@ impl NativeMpvPlayer {
                 MPV_HUD_HWND_GLOBAL.store(hud_raw, Ordering::Relaxed);
                 let main_h = HWND(main_raw as *mut c_void);
                 let hud_h = HWND(hud_raw as *mut c_void);
-                let _ = SetWindowLongPtrW(hud_h, GWLP_HWNDPARENT, owner_raw);
+                let _ = SetWindowLongPtrW(hud_h, GWLP_HWNDPARENT, main_raw);
                 if visible {
                     let mut rc = RECT::default();
                     let _ = GetClientRect(main_h, &mut rc);
@@ -956,7 +955,7 @@ impl NativeMpvPlayer {
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = (app, main_window, hud_window, video_hwnd, visible);
+            let _ = (app, main_window, hud_window, visible);
         }
     }
 

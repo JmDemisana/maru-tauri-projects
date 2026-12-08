@@ -2849,10 +2849,11 @@ function pulseFullscreenDeck() {
   const p = state.player;
   if (!p.fullscreen) return;
   setFsHudVisible(true);
-  if (p.fsHideTimer) clearTimeout(p.fsHideTimer);
-  if (p.fullscreen && !p.mpv.paused) {
+  if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
+  // Never auto-hide fullscreen controls while loading or paused so user can always exit!
+  if (p.fullscreen && p.mpv?.ready && !p.mpv.paused) {
     p.fsHideTimer = setTimeout(() => {
-      if (state.player.fullscreen && !state.player.mpv.paused) {
+      if (state.player.fullscreen && state.player.mpv?.ready && !state.player.mpv.paused) {
         setFsHudVisible(false);
       }
     }, 3500);
@@ -2892,6 +2893,7 @@ function handleMpvStateUpdate(snap) {
     updateWatchOverlayUI();
     showOpeningAdvisory(p.title);
     syncMpvRect(true);
+    if (p.fullscreen) pulseFullscreenDeck();
   }
 
   const timeCombined = $("time-combined");
@@ -3020,6 +3022,11 @@ function recordPlaybackProgress(posSec, durSec) {
 
 function updateWatchOverlayUI() {
   const p = state.player;
+  if (p.errorText && p.fullscreen) {
+    p.fullscreen = false;
+    if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
+    setFsHudVisible(false);
+  }
   $("watch-overlay").classList.toggle("hidden", !p.active || p.minimized);
   $("watch-overlay").classList.toggle("fullscreen-mode", !!p.fullscreen);
   $("left-rail").classList.toggle("hidden", p.active && p.fullscreen && !p.minimized);
@@ -3034,6 +3041,10 @@ function updateWatchOverlayUI() {
   const statusLayer = $("video-status-layer");
   const showStatus = p.active && !p.minimized && (!!p.pip || !p.mpv.ready || !!p.errorText);
   statusLayer.classList.toggle("hidden", !showStatus);
+  $("btn-video-exit-fs")?.classList.toggle("hidden", !(showStatus && p.fullscreen && !p.pip));
+  if (showStatus && p.fullscreen && !p.pip && !p.errorText) {
+    pulseFullscreenDeck();
+  }
   if (showStatus) {
     if (p.pip && !p.errorText) {
       $("video-status-text").textContent = "Playing in Picture-in-Picture";
@@ -3947,6 +3958,11 @@ async function init() {
   $("btn-player-fullscreen").addEventListener("click", () => { if (state.player.pip) togglePip(false).then(() => toggleFullscreen(true)); else toggleFullscreen(); });
   $("btn-video-retry").addEventListener("click", () => openSourceAtIndex(state.player.sourceIdx));
   $("btn-video-pick-source").addEventListener("click", () => openPlayerSheet("sources"));
+  $("btn-video-exit-fs")?.addEventListener("click", () => toggleFullscreen(false));
+  $("video-status-layer")?.addEventListener("dblclick", (e) => {
+    if (e.target.closest("button")) return;
+    if (state.player.fullscreen) toggleFullscreen(false);
+  });
   $("time-combined").addEventListener("click", () => {
     state.player.showRemaining = !state.player.showRemaining;
     const s = state.player.mpv;
@@ -4028,7 +4044,7 @@ async function init() {
     if (!state.player.active) return;
     if (type === "hud-ready") { emitFsHudState(); return; }
     if (type === "keep-alive") { if (state.player.fullscreen) pulseFullscreenDeck(); return; }
-    if (type === "hide-hud") { setFsHudVisible(false); return; }
+    if (type === "hide-hud") { if (state.player.mpv?.ready) setFsHudVisible(false); return; }
     if (type === "toggle-pause") { invoke("mpv_toggle_pause").catch(() => {}); pulseFullscreenDeck(); return; }
     if (type === "seek" && typeof value === "number") { invoke("mpv_seek", { seconds: value }).catch(() => {}); pulseFullscreenDeck(); return; }
     if (type === "seek-rel" && typeof value === "number") { invoke("mpv_seek_relative", { deltaSeconds: value }).catch(() => {}); pulseFullscreenDeck(); return; }
