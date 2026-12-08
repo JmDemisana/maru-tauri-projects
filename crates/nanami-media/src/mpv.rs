@@ -1172,6 +1172,68 @@ impl NativeMpvPlayer {
     }
 }
 
+pub struct SharedInstanceGuard {
+    #[cfg(target_os = "windows")]
+    handle: isize,
+}
+
+impl SharedInstanceGuard {
+    pub fn acquire_or_notify(app_title: &str) -> Option<Self> {
+        #[cfg(target_os = "windows")]
+        unsafe {
+            use windows::core::PCWSTR;
+            use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+            use windows::Win32::System::Threading::CreateMutexW;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                MessageBoxW, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+            };
+
+            let name: Vec<u16> = "Local\\ComMaruNanamiMediaSingleInstance\0"
+                .encode_utf16()
+                .collect();
+            let Ok(handle) = CreateMutexW(None, true, PCWSTR::from_raw(name.as_ptr())) else {
+                return Some(Self { handle: 0 });
+            };
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(handle);
+                let msg: Vec<u16> = "Another instance of Nanami Anime or Nanami Movies is already running. Please close it first.\0"
+                    .encode_utf16()
+                    .collect();
+                let title: Vec<u16> = format!("{app_title}\0").encode_utf16().collect();
+                MessageBoxW(
+                    None,
+                    PCWSTR::from_raw(msg.as_ptr()),
+                    PCWSTR::from_raw(title.as_ptr()),
+                    MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
+                );
+                return None;
+            }
+            Some(Self {
+                handle: handle.0 as isize,
+            })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = app_title;
+            Some(Self {})
+        }
+    }
+}
+
+impl Drop for SharedInstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.handle != 0 {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(self.handle as *mut c_void),
+                );
+            }
+            self.handle = 0;
+        }
+    }
+}
+
 pub fn adjust_system_volume(delta: i32) -> Option<u32> {
     #[cfg(target_os = "windows")]
     unsafe {

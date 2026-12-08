@@ -1,5 +1,7 @@
 use nanami_media::http::{proxy_fetch, HttpProxyRequest, HttpProxyResponse};
-use nanami_media::mpv::{adjust_system_volume, MpvRect, MpvStateSnapshot, NativeMpvPlayer};
+use nanami_media::mpv::{
+    adjust_system_volume, MpvRect, MpvStateSnapshot, NativeMpvPlayer, SharedInstanceGuard,
+};
 use nanami_media::oauth::{
     cancel_active_oauth, finish_oauth_window, open_oauth_popup, start_loopback_callback,
     OAuthCallbackResult,
@@ -404,6 +406,9 @@ async fn install_app_update(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let Some(_instance_guard) = SharedInstanceGuard::acquire_or_notify("Nanami Anime") else {
+        return;
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
