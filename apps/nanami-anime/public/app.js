@@ -42,6 +42,7 @@ import {
   hydrateKnownDubIds,
   recordKnownDub,
   setDubUpdateHandlers,
+  invalidateUserListsDiskCache,
 } from "./api.js";
 
 const invoke = (cmd, args = {}) => window.__TAURI__.core.invoke(cmd, args);
@@ -496,16 +497,23 @@ function toggleAccountDropdown(force) {
   syncMpvRect(true);
 }
 
+let userListsInFlight = null;
 async function ensureUserListsLoaded(force = false) {
   const acc = activeAniList();
   if (!acc?.token || !acc?.user?.id) return null;
   if (!force && Array.isArray(state.userLists)) return state.userLists;
-  try {
-    state.userLists = await fetchUserAnimeLists(acc.user.id, acc.token);
-    return state.userLists;
-  } catch {
-    return state.userLists;
-  }
+  if (!force && userListsInFlight) return userListsInFlight;
+  userListsInFlight = (async () => {
+    try {
+      state.userLists = await fetchUserAnimeLists(acc.user.id, acc.token, force);
+      return state.userLists;
+    } catch {
+      return state.userLists;
+    } finally {
+      userListsInFlight = null;
+    }
+  })();
+  return userListsInFlight;
 }
 
 // ============================================================================
@@ -628,9 +636,9 @@ async function renderHome(container, forceRefresh = false) {
   container.appendChild(body);
 
   let cached = state.homeCache.get(state.homeFilter);
-  if (forceRefresh || !cached || Date.now() - cached.ts > 5 * 60 * 1000) {
+  if (forceRefresh || !cached || Date.now() - cached.ts > 60 * 60 * 1000) {
     try {
-      const shelves = await fetchCuratedHomeShelves(state.homeFilter, canShowNsfw(), activeToken());
+      const shelves = await fetchCuratedHomeShelves(state.homeFilter, canShowNsfw(), activeToken(), forceRefresh);
       cached = { ts: Date.now(), shelves };
       state.homeCache.set(state.homeFilter, cached);
     } catch (e) {
@@ -3123,7 +3131,7 @@ async function closePlayer() {
   p.active = false;
   p.minimized = false;
   if (p.pip) { p.pip = false; await invoke("mpv_set_pip", { enabled: false, title: null }).catch(() => {}); }
-  if (p.fullscreen) { p.fullscreen = false; setFsHudVisible(false); await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {}); }
+  if (p.fullscreen) { p.fullscreen = false; setFsHudVisible(false); }
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
   updateWatchOverlayUI();
@@ -3148,7 +3156,6 @@ async function togglePip(force) {
   if (next && p.fullscreen) {
     p.fullscreen = false;
     setFsHudVisible(false);
-    await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {});
   }
   p.pip = next;
   const pipTitle = p.anime
@@ -3221,12 +3228,11 @@ async function toggleFullscreen(force) {
     if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
     setFsHudVisible(false);
   }
-  await invoke("window_set_fullscreen", { fullscreen: next }).catch(() => {});
   updateWatchOverlayUI();
   setTimeout(() => {
     syncMpvRect(true);
     if (next) pulseFullscreenDeck();
-  }, 110);
+  }, 50);
 }
 
 function clearNextCountdown() {
@@ -3332,6 +3338,7 @@ function recordPlaybackProgress(posSec, durSec) {
   if (state.settings.reportProgress && completed && !wasCompleted && activeToken()) {
     const status = p.anime.episodesCount && p.episode.number >= p.anime.episodesCount ? "COMPLETED" : "CURRENT";
     saveAniListEntry(p.anime.id, { status, progress: p.episode.number }, activeToken()).catch(() => {});
+    invalidateUserListsDiskCache(activeUser()?.id);
     state.userLists = null;
   }
   saveStore("progress", state.progress);
@@ -3935,6 +3942,7 @@ async function init() {
       renderCurrentView();
     });
   });
+  $("btn-rail-exit")?.addEventListener("click", () => invoke("app_exit").catch(() => {}));
 
   $("brand-lockup").addEventListener("click", () => { state.tab = "home"; state.detailStack = []; renderCurrentView(); });
   $("btn-account-chip").addEventListener("click", (e) => { e.stopPropagation(); toggleAccountDropdown(); });

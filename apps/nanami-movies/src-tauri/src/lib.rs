@@ -348,6 +348,17 @@ fn window_is_fullscreen(window: WebviewWindow) -> bool {
 }
 
 #[tauri::command]
+async fn app_exit(app: AppHandle, state: State<'_, AppRuntime>) -> Result<(), String> {
+    if let Some(hud) = app.get_webview_window("fs-hud") {
+        let _ = hud.destroy();
+    }
+    let _ = state.mpv.stop(&app);
+    let _ = state.torrent.stop_stream().await;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
@@ -398,6 +409,9 @@ pub fn run() {
                 },
             };
             app.manage(runtime);
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_fullscreen(true);
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -467,6 +481,7 @@ pub fn run() {
             open_external_url,
             window_set_fullscreen,
             window_is_fullscreen,
+            app_exit,
             get_app_version,
             check_app_update,
             install_app_update,

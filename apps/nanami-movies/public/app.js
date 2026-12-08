@@ -2743,7 +2743,6 @@ async function closePlayer() {
   if (p.fullscreen) {
     p.fullscreen = false;
     setFsHudVisible(false);
-    await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {});
   }
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
@@ -2769,7 +2768,6 @@ async function togglePip(force) {
   if (next && p.fullscreen) {
     p.fullscreen = false;
     setFsHudVisible(false);
-    await invoke("window_set_fullscreen", { fullscreen: false }).catch(() => {});
   }
   p.pip = next;
   const pipTitle = p.title
@@ -2849,12 +2847,11 @@ async function toggleFullscreen(force) {
     if (p.fsHideTimer) { clearTimeout(p.fsHideTimer); p.fsHideTimer = null; }
     setFsHudVisible(false);
   }
-  await invoke("window_set_fullscreen", { fullscreen: next }).catch(() => {});
   updateWatchOverlayUI();
   setTimeout(() => {
     syncMpvRect(true);
     if (next) pulseFullscreenDeck();
-  }, 110);
+  }, 50);
 }
 
 function clearNextCountdown() {
@@ -3005,6 +3002,7 @@ function updateWatchOverlayUI() {
   const p = state.player;
   $("watch-overlay").classList.toggle("hidden", !p.active || p.minimized);
   $("watch-overlay").classList.toggle("fullscreen-mode", !!p.fullscreen);
+  $("left-rail").classList.toggle("hidden", p.active && p.fullscreen && !p.minimized);
   $("ic-fullscreen").innerHTML = p.fullscreen ? ICONS.fullscreenExit : ICONS.fullscreen;
   $("btn-player-pip")?.classList.toggle("active", !!p.pip);
   updateRailUI();
@@ -3682,6 +3680,7 @@ async function init() {
       renderCurrentView();
     });
   });
+  $("btn-rail-exit")?.addEventListener("click", () => invoke("app_exit").catch(() => {}));
 
   $("brand-lockup").addEventListener("click", () => { state.tab = "home"; state.detailStack = []; renderCurrentView(); });
   $("btn-account-chip").addEventListener("click", (e) => { e.stopPropagation(); toggleAccountDropdown(); });
