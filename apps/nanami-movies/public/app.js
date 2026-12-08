@@ -3305,38 +3305,40 @@ function renderWatchDrawer() {
       row.className = `drawer-ep ${isNow ? "now" : ""}`;
       if (isCombined) {
         row.innerHTML = `
-          <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0">
-            ${cardEps.map((ep, idx) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <div class="ep-combo-header">Set ${setNum} (${cardEps.map((e) => `E${e.episode}`).join(", ")})</div>
+            ${isNow ? `<span class="drawer-eq-icon">${svgIcon("graphicEq", 18)}</span>` : ""}
+          </div>
+          ${cardEps.map((ep, idx) => `
+            ${idx > 0 ? `<div class="ep-combo-divider"></div>` : ""}
+            <div class="drawer-ep-top">
               <div class="drawer-ep-thumb">
                 <img src="${esc(ep.thumbnail || p.title.backdrop || p.title.poster || "")}" loading="lazy" alt="" />
                 <span class="ep-num-tag">E${ep.episode}</span>
                 ${idx === 0 && isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
               </div>
-            `).join("")}
-          </div>
-          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
-            <div class="ep-combo-header">Set ${setNum} (${cardEps.map((e) => `E${e.episode}`).join(", ")})</div>
-            ${cardEps.map((ep, idx) => `
-              ${idx > 0 ? `<div class="ep-combo-divider"></div>` : ""}
-              <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
-              <div style="font-size:11px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(ep.overview || "")}</div>
-            `).join("")}
-          </div>
-          ${isNow ? `<span class="drawer-eq-icon">${svgIcon("graphicEq", 18)}</span>` : ""}
+              <div style="flex:1;min-width:0">
+                <div style="font-size:13px;font-weight:700;line-height:1.35;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
+              </div>
+            </div>
+            ${ep.overview ? `<div class="drawer-ep-desc">${esc(ep.overview)}</div>` : ""}
+          `).join("")}
         `;
       } else {
         const ep = cardEps[0];
         row.innerHTML = `
-          <div class="drawer-ep-thumb">
-            <img src="${esc(ep.thumbnail || p.title.backdrop || p.title.poster || "")}" loading="lazy" alt="" />
-            ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
+          <div class="drawer-ep-top">
+            <div class="drawer-ep-thumb">
+              <img src="${esc(ep.thumbnail || p.title.backdrop || p.title.poster || "")}" loading="lazy" alt="" />
+              ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
+            </div>
+            <div style="flex:1;min-width:0">
+              ${inSetSeason ? `<div class="ep-combo-header">Set ${setNum} (E${ep.episode})</div>` : ""}
+              <div style="font-size:13px;font-weight:700;line-height:1.35;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
+            </div>
+            ${isNow ? `<span class="drawer-eq-icon">${svgIcon("graphicEq", 18)}</span>` : ""}
           </div>
-          <div style="flex:1;min-width:0">
-            ${inSetSeason ? `<div class="ep-combo-header">Set ${setNum} (E${ep.episode})</div>` : ""}
-            <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"}">${ep.episode}. ${esc(ep.title)}</div>
-            <div style="font-size:11px;color:var(--muted);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">${esc(ep.overview || "")}</div>
-          </div>
-          ${isNow ? `<span class="drawer-eq-icon">${svgIcon("graphicEq", 18)}</span>` : ""}
+          ${ep.overview ? `<div class="drawer-ep-desc">${esc(ep.overview)}</div>` : ""}
         `;
       }
       row.addEventListener("click", () => { if (!isNow) startPlayback(p.title, group.playEpisode); });

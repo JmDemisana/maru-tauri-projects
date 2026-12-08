@@ -1538,14 +1538,16 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .drawer-ep-heading { font-size: 15px; font-weight: 800; color: #FFFFFF; margin-top: 2px; }
 .drawer-ep {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
   border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--border);
   cursor: pointer;
 }
+.drawer-ep-top { display: flex; align-items: center; gap: 10px; }
+.drawer-ep-desc { font-size: 12px; color: #B2B6C4; line-height: 1.48; }
 .drawer-ep:hover { border-color: #46465C; }
 .drawer-ep.now { background: var(--accent-soft); border-color: var(--accent); }
 .drawer-ep-thumb { position: relative; width: 106px; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: var(--card); flex-shrink: 0; }

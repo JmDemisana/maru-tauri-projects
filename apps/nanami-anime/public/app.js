@@ -3572,21 +3572,23 @@ function renderWatchDrawer() {
     const isWatched = ep.number <= watchedUpTo || !!state.progress[progressKey(p.anime.id, ep.number)]?.completed;
     const row = document.createElement("div");
     row.className = `drawer-ep ${isNow ? "now" : ""}`;
+    const metaBits = [ep.runtime ? `${ep.runtime}m` : null, isWatched ? "Watched" : null].filter(Boolean).join(" · ");
     row.innerHTML = `
-      <div class="drawer-ep-thumb">
-        <img src="${esc(ep.thumbnail || p.anime.banner || p.anime.poster || "")}" loading="lazy" alt="" />
-        <span class="drawer-ep-num">E${ep.number}</span>
-        ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
-      </div>
-      <div style="flex:1;min-width:0">
-        <div style="font-size:12.5px;font-weight:700;color:${isNow ? "var(--accent)" : "#fff"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${ep.number}. ${esc(ep.title)}</div>
-        <div style="font-size:11px;color:${isWatched ? "var(--teal)" : "var(--muted)"};margin-top:3px;font-weight:${isWatched ? "700" : "500"}">
-          ${[ep.runtime ? `${ep.runtime}m` : null, isWatched ? "Watched" : null].filter(Boolean).join(" · ") || (ep.overview ? esc(ep.overview).slice(0, 60) : "")}
+      <div class="drawer-ep-top">
+        <div class="drawer-ep-thumb">
+          <img src="${esc(ep.thumbnail || p.anime.banner || p.anime.poster || "")}" loading="lazy" alt="" />
+          <span class="drawer-ep-num">E${ep.number}</span>
+          ${isNow ? `<span class="drawer-ep-badge">NOW</span>` : ""}
         </div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:13px;font-weight:700;line-height:1.35;color:${isNow ? "var(--accent)" : "#fff"}">${ep.number}. ${esc(ep.title)}</div>
+          ${metaBits ? `<div style="font-size:11.5px;color:${isWatched ? "var(--teal)" : "var(--muted)"};margin-top:3px;font-weight:${isWatched ? "700" : "500"}">${esc(metaBits)}</div>` : ""}
+        </div>
+        ${isNow
+          ? `<span style="color:var(--accent);display:inline-flex;flex-shrink:0">${svgIcon("graphicEq", 20)}</span>`
+          : (isWatched ? `<span style="color:var(--teal);display:inline-flex;flex-shrink:0">${svgIcon("checkCircle", 18)}</span>` : "")}
       </div>
-      ${isNow
-        ? `<span style="color:var(--accent);display:inline-flex;flex-shrink:0">${svgIcon("graphicEq", 20)}</span>`
-        : (isWatched ? `<span style="color:var(--teal);display:inline-flex;flex-shrink:0">${svgIcon("checkCircle", 18)}</span>` : "")}
+      ${ep.overview ? `<div class="drawer-ep-desc">${esc(ep.overview)}</div>` : ""}
     `;
     row.addEventListener("click", () => { if (!isNow) startAnimePlayback(p.anime, ep.number, p.mapping); });
     host.appendChild(row);
