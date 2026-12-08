@@ -1,5 +1,5 @@
 use nanami_media::http::{proxy_fetch, HttpProxyRequest, HttpProxyResponse};
-use nanami_media::mpv::{MpvRect, MpvStateSnapshot, NativeMpvPlayer};
+use nanami_media::mpv::{adjust_system_volume, MpvRect, MpvStateSnapshot, NativeMpvPlayer};
 use nanami_media::oauth::{
     cancel_active_oauth, finish_oauth_window, open_oauth_popup, start_loopback_callback,
     OAuthCallbackResult,
@@ -52,13 +52,33 @@ fn mpv_set_rect(app: AppHandle, state: State<'_, AppRuntime>, rect: MpvRect) -> 
 }
 
 #[tauri::command]
-fn mpv_set_pip(
+async fn mpv_set_pip(
     app: AppHandle,
+    window: WebviewWindow,
     state: State<'_, AppRuntime>,
     enabled: bool,
     title: Option<String>,
 ) -> Result<bool, String> {
-    state.mpv.set_pip(&app, enabled, title)
+    if enabled {
+        if let Some(hud) = app.get_webview_window("fs-hud") {
+            let _ = hud.hide();
+        }
+        let res = state.mpv.set_pip(&app, true, title)?;
+        let _ = window.set_skip_taskbar(true);
+        let _ = window.hide();
+        Ok(res)
+    } else {
+        let _ = window.set_skip_taskbar(false);
+        let _ = window.show();
+        let _ = window.set_fullscreen(true);
+        let _ = window.set_focus();
+        state.mpv.set_pip(&app, false, None)
+    }
+}
+
+#[tauri::command]
+fn system_volume_step(delta: i32) {
+    adjust_system_volume(delta);
 }
 
 #[tauri::command]
@@ -449,6 +469,7 @@ pub fn run() {
             mpv_stop,
             mpv_set_rect,
             mpv_set_pip,
+            system_volume_step,
             mpv_set_pause,
             mpv_toggle_pause,
             mpv_seek,

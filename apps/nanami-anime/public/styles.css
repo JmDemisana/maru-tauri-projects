@@ -1345,16 +1345,65 @@ button:active:not(:disabled) { transform: scale(0.975); }
 .clip-progress-track { height: 6px; border-radius: 99px; background: var(--card); overflow: hidden; }
 .clip-progress-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.2s ease; }
 
-/* Bottom-left Sidebar Exit Button (Fullscreen Kiosk Mode) */
-.rail-footer {
+/* Phone-Simulated Sidebar: Hardware Volume Rocker + Android 3-Button Bar */
+.left-rail.phone-focus .rail-items { display: none; }
+.rail-phone-dock {
   margin-top: auto;
+  width: 100%;
+  padding: 12px 12px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.phone-vol-rocker {
+  width: 46px;
+  border-radius: 23px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+}
+.phone-vol-btn {
+  width: 100%;
+  height: 40px;
+  border: none;
+  background: transparent;
+  color: #D6D9E4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.phone-vol-btn:hover { background: rgba(255, 255, 255, 0.10); color: #FFFFFF; }
+.phone-vol-btn svg { fill: currentColor; display: block; }
+.phone-vol-divider { width: 24px; height: 1px; background: rgba(255, 255, 255, 0.10); }
+
+.phone-nav-stack {
   width: 100%;
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
   display: flex;
   flex-direction: column;
   align-items: center;
+  gap: 6px;
 }
-.rail-exit-btn { color: var(--muted); }
-.rail-exit-btn:hover { color: #FF7B7B; }
-.rail-exit-btn:hover .rail-pill { background: rgba(231, 76, 60, 0.16); }
+.phone-nav-btn {
+  width: 52px;
+  height: 40px;
+  border-radius: 20px;
+  border: none;
+  background: transparent;
+  color: #D5D8E4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+.phone-nav-btn:hover { background: rgba(255, 255, 255, 0.10); color: #FFFFFF; }
+.phone-nav-btn.pip-circle:hover { background: rgba(244, 117, 33, 0.18); color: var(--accent); }
+.phone-nav-btn.exit-square:hover { background: rgba(231, 76, 60, 0.18); color: #FF7B7B; }

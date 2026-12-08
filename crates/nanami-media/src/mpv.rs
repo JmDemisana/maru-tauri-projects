@@ -598,6 +598,7 @@ impl NativeMpvPlayer {
         let title_text = title.unwrap_or_else(|| "Picture-in-Picture".to_string());
         #[cfg(target_os = "windows")]
         {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
             let _ = app.run_on_main_thread(move || unsafe {
                 use windows::core::PCWSTR;
                 use windows::Win32::Foundation::HWND;
@@ -613,7 +614,7 @@ impl NativeMpvPlayer {
                 if enabled {
                     let wide: Vec<u16> = title_text.encode_utf16().chain(std::iter::once(0)).collect();
                     let _ = SetWindowTextW(popup, PCWSTR::from_raw(wide.as_ptr()));
-                    // Detach from main window owner so minimizing/browsing main app never hides PiP
+                    // Detach from main window owner BEFORE main window hides so PiP stays visible!
                     let _ = SetWindowLongPtrW(popup, GWLP_HWNDPARENT, 0);
                     let pip_style = (WS_OVERLAPPED
                         | WS_CAPTION
@@ -656,7 +657,9 @@ impl NativeMpvPlayer {
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                     );
                 }
+                let _ = tx.send(());
             });
+            let _ = rx.recv_timeout(Duration::from_secs(2));
         }
         if !enabled {
             self.sync_to_owner(app);
@@ -1116,6 +1119,50 @@ impl NativeMpvPlayer {
                 ..Default::default()
             }
         }
+    }
+}
+
+pub fn adjust_system_volume(delta: i32) {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_VOLUME_DOWN,
+            VK_VOLUME_UP,
+        };
+        let vk = if delta >= 0 {
+            VK_VOLUME_UP
+        } else {
+            VK_VOLUME_DOWN
+        };
+        let steps = delta.abs().clamp(1, 5);
+        for _ in 0..steps {
+            let inputs = [
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: vk,
+                            ..Default::default()
+                        },
+                    },
+                },
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: vk,
+                            dwFlags: KEYEVENTF_KEYUP,
+                            ..Default::default()
+                        },
+                    },
+                },
+            ];
+            let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = delta;
     }
 }
 

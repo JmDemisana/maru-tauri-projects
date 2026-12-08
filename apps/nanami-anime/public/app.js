@@ -414,8 +414,12 @@ async function syncMpvRect(force = false) {
 // Left NavigationRail, TopAppBar & Multi-Account AniList Switcher (1:1 Android)
 // ============================================================================
 function updateRailUI() {
-  const showRail = !(state.player.active && !state.player.minimized);
-  $("left-rail").classList.toggle("hidden", !showRail);
+  const inVideoFs = state.player.active && !state.player.minimized && state.player.fullscreen;
+  const rail = $("left-rail");
+  rail.classList.toggle("hidden", inVideoFs);
+  const inDetailOrVideo = state.detailStack.length > 0 || (state.player.active && !state.player.minimized);
+  rail.classList.toggle("phone-focus", inDetailOrVideo);
+  $("btn-phone-pip")?.classList.toggle("hidden", !state.player.active);
   document.querySelectorAll(".rail-item[data-tab]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === state.tab);
   });
@@ -3883,6 +3887,133 @@ function navigateBack() {
   if (state.detailStack.length > 0) { state.detailStack.pop(); renderCurrentView(); }
 }
 
+function handlePhoneBack() {
+  if (!$("lightbox-root").classList.contains("hidden")) { $("lightbox-root").click(); return; }
+  if (!$("player-sheet-root").classList.contains("hidden")) { closePlayerSheet(); return; }
+  if (!$("modal-root").classList.contains("hidden")) { closeModal(); return; }
+  if (state.player.active && state.player.pip) { togglePip(false); return; }
+  if (state.player.active && state.player.fullscreen) { toggleFullscreen(false); return; }
+  if (state.player.active && !state.player.minimized) { minimizePlayer(true); return; }
+  if (state.detailStack.length > 0) { navigateBack(); return; }
+  if (state.tab !== "home") { state.tab = "home"; renderCurrentView(); }
+}
+
+function installAndroidInertiaScroll() {
+  window.addEventListener("contextmenu", (e) => e.preventDefault());
+  window.addEventListener("dragstart", (e) => e.preventDefault());
+
+  let activeElX = null;
+  let activeElY = null;
+  let dragging = false;
+  let moved = false;
+  let startX = 0, startY = 0, lastX = 0, lastY = 0, lastT = 0;
+  let vx = 0, vy = 0;
+  let flingRaf = 0;
+  let suppressClickUntil = 0;
+
+  const stopFling = () => { if (flingRaf) { cancelAnimationFrame(flingRaf); flingRaf = 0; } };
+
+  const findScrollable = (startNode, axis) => {
+    let el = startNode && startNode.nodeType === 1 ? startNode : startNode?.parentElement;
+    while (el && el !== document.body && el !== document.documentElement) {
+      const st = getComputedStyle(el);
+      if (axis === "y" && /(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 2) return el;
+      if (axis === "x" && /(auto|scroll)/.test(st.overflowX) && el.scrollWidth > el.clientWidth + 2) return el;
+      el = el.parentElement;
+    }
+    return null;
+  };
+
+  window.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest("input, textarea, select, option, .seekbar-track, .volume-slider, .full-slider, [contenteditable='true']")) return;
+    stopFling();
+    activeElY = findScrollable(e.target, "y");
+    activeElX = findScrollable(e.target, "x");
+    if (!activeElY && !activeElX) return;
+    dragging = true;
+    moved = false;
+    startX = lastX = e.clientX;
+    startY = lastY = e.clientY;
+    lastT = performance.now();
+    vx = 0;
+    vy = 0;
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    const now = performance.now();
+    const dt = Math.max(4, now - lastT);
+    if (!moved && Math.hypot(e.clientX - startX, e.clientY - startY) < 6) return;
+    moved = true;
+    if (activeElX && Math.abs(dx) >= Math.abs(dy) * 0.65) {
+      activeElX.scrollLeft -= dx;
+      vx = vx * 0.45 + (-dx / dt) * 16 * 0.55;
+    }
+    if (activeElY) {
+      activeElY.scrollTop -= dy;
+      vy = vy * 0.45 + (-dy / dt) * 16 * 0.55;
+    }
+    lastX = e.clientX;
+    lastY = e.clientY;
+    lastT = now;
+  }, { passive: true });
+
+  const finishDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    if (!moved) return;
+    suppressClickUntil = performance.now() + 260;
+    const elX = activeElX;
+    const elY = activeElY;
+    if (performance.now() - lastT > 90) { vx = 0; vy = 0; }
+    const step = () => {
+      vx *= 0.92;
+      vy *= 0.92;
+      let keep = false;
+      if (elX && Math.abs(vx) > 0.35) { elX.scrollLeft += vx; keep = true; }
+      if (elY && Math.abs(vy) > 0.35) { elY.scrollTop += vy; keep = true; }
+      if (keep) flingRaf = requestAnimationFrame(step);
+      else flingRaf = 0;
+    };
+    if (Math.abs(vx) > 0.6 || Math.abs(vy) > 0.6) flingRaf = requestAnimationFrame(step);
+  };
+  window.addEventListener("mouseup", finishDrag);
+  window.addEventListener("mouseleave", finishDrag);
+
+  window.addEventListener("click", (e) => {
+    if (performance.now() < suppressClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  // Smooth Android-style momentum wheel inertia
+  const wheelVel = new WeakMap();
+  const wheelRaf = new WeakMap();
+  window.addEventListener("wheel", (e) => {
+    if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    const sc = findScrollable(e.target, "y");
+    if (!sc) return;
+    e.preventDefault();
+    stopFling();
+    const cur = (wheelVel.get(sc) || 0) + e.deltaY * 0.34;
+    wheelVel.set(sc, Math.max(-95, Math.min(95, cur)));
+    if (!wheelRaf.get(sc)) {
+      const tick = () => {
+        const v = wheelVel.get(sc) || 0;
+        if (Math.abs(v) < 0.35) { wheelVel.set(sc, 0); wheelRaf.delete(sc); return; }
+        sc.scrollTop += v;
+        wheelVel.set(sc, v * 0.86);
+        wheelRaf.set(sc, requestAnimationFrame(tick));
+      };
+      wheelRaf.set(sc, requestAnimationFrame(tick));
+    }
+  }, { passive: false });
+}
+
 async function init() {
   const [savedStore, version] = await Promise.all([
     invoke("store_get_all").catch(() => ({})),
@@ -3942,7 +4073,12 @@ async function init() {
       renderCurrentView();
     });
   });
-  $("btn-rail-exit")?.addEventListener("click", () => invoke("app_exit").catch(() => {}));
+  $("btn-phone-back")?.addEventListener("click", handlePhoneBack);
+  $("btn-phone-pip")?.addEventListener("click", () => { if (state.player.active) togglePip(true); });
+  $("btn-phone-exit")?.addEventListener("click", () => invoke("app_exit").catch(() => {}));
+  $("btn-sys-vol-up")?.addEventListener("click", () => invoke("system_volume_step", { delta: 1 }).catch(() => {}));
+  $("btn-sys-vol-down")?.addEventListener("click", () => invoke("system_volume_step", { delta: -1 }).catch(() => {}));
+  installAndroidInertiaScroll();
 
   $("brand-lockup").addEventListener("click", () => { state.tab = "home"; state.detailStack = []; renderCurrentView(); });
   $("btn-account-chip").addEventListener("click", (e) => { e.stopPropagation(); toggleAccountDropdown(); });
@@ -4062,6 +4198,8 @@ async function init() {
       return;
     }
     if (type === "exit-fs") { toggleFullscreen(false); return; }
+    if (type === "exit-app") { invoke("app_exit").catch(() => {}); return; }
+    if (type === "sys-vol" && typeof value === "number") { invoke("system_volume_step", { delta: value }).catch(() => {}); pulseFullscreenDeck(); return; }
     if (type === "pip") { togglePip(true); return; }
     if (type === "settings") { openPlayerSheet("speed"); return; }
     if (type === "clip") { openClipStudioModal(); return; }

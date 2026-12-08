@@ -48,13 +48,28 @@
         </button>
       </div>
 
-      <div class="rail-footer">
-        <button id="btn-rail-exit" class="rail-item rail-exit-btn" title="Exit Nanami Movies">
-          <span class="rail-pill">
-            <svg viewBox="0 0 24 24" width="22" height="22"><path d="M13 3h-2v10h2V3zm4.83 2.17-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.27 1.08-4.28 2.76-5.56L6.34 5.02A8.932 8.932 0 0 0 3 12c0 4.97 4.03 9 9 9s9-4.03 9-9c0-2.74-1.23-5.18-3.17-6.83z"/></svg>
-          </span>
-          <span class="rail-label">Exit</span>
-        </button>
+      <div class="rail-phone-dock">
+        <div class="phone-vol-rocker" aria-label="System Volume">
+          <button id="btn-sys-vol-up" class="phone-vol-btn" title="System Volume Up">
+            <svg viewBox="0 0 24 24" width="18" height="18"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+          </button>
+          <div class="phone-vol-divider"></div>
+          <button id="btn-sys-vol-down" class="phone-vol-btn" title="System Volume Down">
+            <svg viewBox="0 0 24 24" width="18" height="18"><path d="M19 13H5v-2h14v2z"/></svg>
+          </button>
+        </div>
+
+        <div class="phone-nav-stack" aria-label="Navigation Controls">
+          <button id="btn-phone-back" class="phone-nav-btn" title="Back (Esc)">
+            <svg viewBox="0 0 24 24" width="20" height="20"><path d="M16.5 4.8L6.2 11.1c-.7.4-.7 1.4 0 1.8l10.3 6.3c.7.4 1.5-.1 1.5-.9V5.7c0-.8-.8-1.3-1.5-.9z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/></svg>
+          </button>
+          <button id="btn-phone-pip" class="phone-nav-btn pip-circle hidden" title="Picture-in-Picture">
+            <svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2.1"/></svg>
+          </button>
+          <button id="btn-phone-exit" class="phone-nav-btn exit-square" title="Exit Nanami Movies">
+            <svg viewBox="0 0 24 24" width="19" height="19"><rect x="5" y="5" width="14" height="14" rx="2.6" fill="none" stroke="currentColor" stroke-width="2.1"/></svg>
+          </button>
+        </div>
       </div>
     </nav>
 
