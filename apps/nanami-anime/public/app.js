@@ -374,6 +374,7 @@ async function refreshDownloads() {
 let lastRectKey = "";
 async function syncMpvRect(force = false) {
   const p = state.player;
+  if (p.pip) return;
   const modalOpen = !$("modal-root").classList.contains("hidden");
   const sheetOpen = !$("player-sheet-root").classList.contains("hidden");
   const lbOpen = !$("lightbox-root").classList.contains("hidden");
@@ -2963,6 +2964,7 @@ async function startAnimePlayback(anime, epNum = 1, existingMapping = null) {
   if (p.advisoryTimer) { clearTimeout(p.advisoryTimer); p.advisoryTimer = null; }
   $("watch-advisory-strip").classList.add("hidden");
   closePlayerSheet();
+  if (p.pip) await togglePip(false);
   await invoke("mpv_stop").catch(() => {});
   await invoke("torrent_stop_stream").catch(() => {});
 
@@ -3161,17 +3163,26 @@ async function togglePip(force) {
     toast("Wait for the video to finish loading first.");
     return;
   }
+  const pipTitle = p.anime
+    ? (p.episode ? `${p.anime.title} · Episode ${p.episode.number}` : p.anime.title)
+    : "Nanami Anime";
+  try {
+    await invoke("mpv_set_pip", { enabled: next, title: pipTitle });
+  } catch (e) {
+    toast(typeof e === "string" ? e : "Could not toggle Picture-in-Picture.");
+    return;
+  }
   if (next && p.fullscreen) {
     p.fullscreen = false;
     setFsHudVisible(false);
   }
   p.pip = next;
-  const pipTitle = p.anime
-    ? (p.episode ? `${p.anime.title} · Episode ${p.episode.number}` : p.anime.title)
-    : "Nanami Anime";
-  await invoke("mpv_set_pip", { enabled: next, title: pipTitle }).catch(() => {});
+  if (!next) p.minimized = false;
   updateWatchOverlayUI();
-  if (!next) setTimeout(() => syncMpvRect(true), 60);
+  if (!next) {
+    setTimeout(() => syncMpvRect(true), 80);
+    setTimeout(() => syncMpvRect(true), 280);
+  }
 }
 
 function buildFsHudPayload() {
@@ -3190,6 +3201,7 @@ function buildFsHudPayload() {
     duration: s.duration || 0,
     buffered: s.buffered || 0,
     paused: !!s.paused,
+    ready: !!s.ready,
     volume: s.volume ?? 100,
     muted: !!s.muted,
     hasPrev: !!getAdjacentEpisode(-1),
@@ -3897,7 +3909,11 @@ function handlePhoneBack() {
   if (!$("modal-root").classList.contains("hidden")) { closeModal(); return; }
   if (state.player.active && state.player.pip) { togglePip(false); return; }
   if (state.player.active && state.player.fullscreen) { toggleFullscreen(false); return; }
-  if (state.player.active && !state.player.minimized) { minimizePlayer(true); return; }
+  if (state.player.active && !state.player.minimized) {
+    if (!state.player.mpv?.ready) { closePlayer(); return; }
+    minimizePlayer(true);
+    return;
+  }
   if (state.detailStack.length > 0) { navigateBack(); return; }
   if (state.tab !== "home") { state.tab = "home"; renderCurrentView(); }
 }
@@ -4223,9 +4239,25 @@ async function init() {
   $("mini-play-btn").addEventListener("click", () => invoke("mpv_toggle_pause").catch(() => {}));
   $("mini-close-btn").addEventListener("click", closePlayer);
 
+  let videoClickTimer = null;
   await listen("mpv:state", (ev) => handleMpvStateUpdate(ev.payload));
-  await listen("mpv:video-click", () => { if (state.player.pip) invoke("mpv_toggle_pause").catch(() => {}); else if (state.player.minimized) minimizePlayer(false); else { invoke("mpv_toggle_pause").catch(() => {}); if (state.player.fullscreen) pulseFullscreenDeck(); } });
-  await listen("mpv:video-dblclick", () => { if (state.player.pip) togglePip(false); else if (!state.player.minimized) toggleFullscreen(); });
+  await listen("mpv:video-click", () => {
+    if (videoClickTimer) { clearTimeout(videoClickTimer); videoClickTimer = null; }
+    videoClickTimer = setTimeout(() => {
+      videoClickTimer = null;
+      if (state.player.pip) invoke("mpv_toggle_pause").catch(() => {});
+      else if (state.player.minimized) minimizePlayer(false);
+      else {
+        invoke("mpv_toggle_pause").catch(() => {});
+        if (state.player.fullscreen) pulseFullscreenDeck();
+      }
+    }, 220);
+  });
+  await listen("mpv:video-dblclick", () => {
+    if (videoClickTimer) { clearTimeout(videoClickTimer); videoClickTimer = null; }
+    if (state.player.pip) togglePip(false);
+    else if (!state.player.minimized) toggleFullscreen();
+  });
   await listen("mpv:pip-closed", () => { if (state.player.pip) togglePip(false); });
   await listen("mpv:video-wheel", (ev) => {
     const next = Math.max(0, Math.min(150, (state.player.mpv.volume || 100) + Number(ev.payload || 0)));
@@ -4262,7 +4294,13 @@ async function init() {
     }
     if (type === "exit-fs") { toggleFullscreen(false); return; }
     if (type === "exit-app") { invoke("app_exit").catch(() => {}); return; }
-    if (type === "sys-vol" && typeof value === "number") { invoke("system_volume_step", { delta: value }).catch(() => {}); pulseFullscreenDeck(); return; }
+    if (type === "sys-vol" && typeof value === "number") {
+      invoke("system_volume_step", { delta: value }).then((pct) => {
+        if (typeof pct === "number") emit("fs:sys-vol", pct).catch(() => {});
+      }).catch(() => {});
+      pulseFullscreenDeck();
+      return;
+    }
     if (type === "pip") { togglePip(true); return; }
     if (type === "settings") { openPlayerSheet("speed"); return; }
     if (type === "clip") { openClipStudioModal(); return; }

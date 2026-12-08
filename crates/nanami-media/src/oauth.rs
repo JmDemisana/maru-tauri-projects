@@ -58,6 +58,7 @@ pub fn finish_oauth_window(app: &AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.unminimize();
         let _ = main.show();
+        let _ = main.set_fullscreen(true);
         let _ = main.set_focus();
     }
 }
@@ -83,6 +84,7 @@ pub fn open_oauth_popup(
             .min_inner_size(420.0, 560.0)
             .center()
             .resizable(true)
+            .always_on_top(true)
             .theme(Some(Theme::Dark));
 
     if clear_cookies {

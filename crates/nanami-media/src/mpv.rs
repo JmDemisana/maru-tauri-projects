@@ -208,6 +208,15 @@ unsafe extern "system" fn mpv_child_wndproc(
             }
         }
         WM_CLOSE => {
+            if MPV_PIP_ACTIVE.load(Ordering::SeqCst) {
+                let owner = MPV_OWNER_HWND_GLOBAL.load(Ordering::SeqCst);
+                if owner != 0 {
+                    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOW};
+                    let owner_h = HWND(owner as *mut c_void);
+                    let _ = ShowWindow(owner_h, SW_SHOW);
+                    let _ = SetForegroundWindow(owner_h);
+                }
+            }
             if let Some(app) = MPV_EVENT_APP.get() {
                 let _ = app.emit("mpv:pip-closed", ());
             }
@@ -547,9 +556,9 @@ impl NativeMpvPlayer {
                 use windows::Win32::Foundation::{HWND, POINT};
                 use windows::Win32::Graphics::Gdi::ClientToScreen;
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    GetForegroundWindow, IsIconic, IsWindowVisible, SetWindowPos, ShowWindow,
-                    HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SWP_SHOWWINDOW, SW_HIDE,
+                    GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+                    SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE,
+                    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
                 };
                 if MPV_PIP_ACTIVE.load(Ordering::SeqCst) {
                     return;
@@ -564,9 +573,12 @@ impl NativeMpvPlayer {
                         y: rect.y,
                     };
                     let _ = ClientToScreen(owner, &mut pt);
-                    let fg = GetForegroundWindow().0 as isize;
-                    let app_has_focus =
-                        fg == owner_raw || fg == hwnd_raw || (hud_raw != 0 && fg == hud_raw);
+                    let fg = GetForegroundWindow();
+                    let mut fg_pid: u32 = 0;
+                    if !fg.0.is_null() {
+                        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                    }
+                    let app_has_focus = fg_pid == std::process::id();
                     let z_after = if app_has_focus {
                         HWND_TOPMOST
                     } else {
@@ -642,12 +654,12 @@ impl NativeMpvPlayer {
                 use windows::core::PCWSTR;
                 use windows::Win32::Foundation::HWND;
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    GetSystemMetrics, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, GWL_EXSTYLE,
-                    GWL_STYLE, GWLP_HWNDPARENT, HWND_NOTOPMOST, HWND_TOPMOST, SM_CXSCREEN,
-                    SM_CYSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SWP_SHOWWINDOW, WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE,
-                    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
-                    WS_THICKFRAME,
+                    GetSystemMetrics, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+                    SetWindowTextW, ShowWindow, GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT,
+                    HWND_NOTOPMOST, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_FRAMECHANGED,
+                    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOW, WS_CAPTION,
+                    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                    WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
                 };
                 let popup = HWND(hwnd_raw as *mut c_void);
                 if enabled {
@@ -680,6 +692,8 @@ impl NativeMpvPlayer {
                         h,
                         SWP_FRAMECHANGED | SWP_SHOWWINDOW,
                     );
+                    let _ = ShowWindow(popup, SW_SHOW);
+                    let _ = SetForegroundWindow(popup);
                 } else {
                     let _ = SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner_raw);
                     let dock_style = (WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN).0 as isize;
@@ -760,6 +774,12 @@ impl NativeMpvPlayer {
 
     pub fn stop(&self, app: &AppHandle) -> Result<(), String> {
         if self.pip_mode.load(Ordering::SeqCst) {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_skip_taskbar(false);
+                let _ = main_win.show();
+                let _ = main_win.set_fullscreen(true);
+                let _ = main_win.set_focus();
+            }
             let _ = self.set_pip(app, false, None);
         }
         let mut guard = self.runtime.lock().map_err(|_| "MPV mutex poisoned")?;
@@ -886,9 +906,9 @@ impl NativeMpvPlayer {
                 use windows::Win32::Foundation::{HWND, POINT, RECT};
                 use windows::Win32::Graphics::Gdi::ClientToScreen;
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    GetClientRect, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT,
-                    HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-                    SWP_SHOWWINDOW, SW_HIDE,
+                    GetClientRect, GetForegroundWindow, GetWindowThreadProcessId,
+                    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, HWND_NOTOPMOST,
+                    HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
                 };
                 MPV_HUD_HWND_GLOBAL.store(hud_raw, Ordering::Relaxed);
                 let main_h = HWND(main_raw as *mut c_void);
@@ -901,9 +921,19 @@ impl NativeMpvPlayer {
                     let _ = ClientToScreen(main_h, &mut pt);
                     let w = (rc.right - rc.left).max(1);
                     let h = (rc.bottom - rc.top).max(1);
+                    let fg = GetForegroundWindow();
+                    let mut fg_pid: u32 = 0;
+                    if !fg.0.is_null() {
+                        let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                    }
+                    let z_after = if fg_pid == std::process::id() {
+                        HWND_TOPMOST
+                    } else {
+                        HWND_NOTOPMOST
+                    };
                     let _ = SetWindowPos(
                         hud_h,
-                        Some(HWND_TOPMOST),
+                        Some(z_after),
                         pt.x,
                         pt.y,
                         w,

@@ -63,7 +63,7 @@ async fn mpv_set_pip(
 ) -> Result<bool, String> {
     if enabled {
         if let Some(hud) = app.get_webview_window("fs-hud") {
-            let _ = hud.hide();
+            state.mpv.position_fs_hud(&app, &window, &hud, false);
         }
         let res = state.mpv.set_pip(&app, true, title)?;
         let _ = window.set_skip_taskbar(true);
@@ -440,10 +440,19 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() != "main" {
+            let label = window.label();
+            let app = window.app_handle().clone();
+            if label == "fs-hud" {
+                if let tauri::WindowEvent::Focused(_) = event {
+                    if let Some(rt) = app.try_state::<AppRuntime>() {
+                        rt.mpv.sync_to_owner(&app);
+                    }
+                }
                 return;
             }
-            let app = window.app_handle().clone();
+            if label != "main" {
+                return;
+            }
             match event {
                 tauri::WindowEvent::Moved(_)
                 | tauri::WindowEvent::Resized(_)

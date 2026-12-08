@@ -167,6 +167,12 @@
     .fs-bottom-left, .fs-bottom-right { display: flex; align-items: center; gap: 10px; }
     .time-label { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: #FFFFFF; text-shadow: 0 1px 4px rgba(0,0,0,0.8); }
     .vol-slider { width: 88px; accent-color: var(--accent); cursor: pointer; }
+    .fs-vol-toast {
+      position: fixed; left: 96px; bottom: 26px; z-index: 6;
+      padding: 7px 14px; border-radius: 999px;
+      background: rgba(14, 15, 20, 0.88); border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #FFFFFF; font-size: 12.5px; font-weight: 800; pointer-events: none;
+    }
   </style>
 </head>
 <body>
@@ -265,6 +271,7 @@
       </div>
     </div>
     </div>
+    <div id="fs-vol-toast" class="fs-vol-toast hidden"></div>
   </div>
 
   <script>
@@ -302,6 +309,9 @@
       $("fs-sub").textContent = s.subtitle || "";
       $("btn-prev").classList.toggle("hidden", !s.hasPrev);
       $("btn-next").classList.toggle("hidden", !s.hasNext);
+      const canPip = s.ready !== false;
+      $("btn-phone-pip").classList.toggle("hidden", !canPip);
+      $("btn-pip").classList.toggle("hidden", !canPip);
 
       $("ic-play").innerHTML = s.paused
         ? '<path d="M8 5v14l11-7z"/>'
@@ -360,6 +370,7 @@
     wireBtn("btn-sys-vol-up", () => send("sys-vol", 1));
     wireBtn("btn-sys-vol-down", () => send("sys-vol", -1));
     window.addEventListener("contextmenu", (e) => e.preventDefault());
+    window.addEventListener("dragstart", (e) => e.preventDefault());
     wireBtn("btn-exit-fs", () => send("exit-fs"));
     wireBtn("btn-clip", () => send("clip"));
     wireBtn("btn-pip", () => send("pip"));
@@ -451,6 +462,14 @@
     window.addEventListener("keydown", (e) => {
       keepAlive();
       const k = e.key.toLowerCase();
+      if (
+        ((e.ctrlKey || e.metaKey) && ["f", "g", "p", "r", "s", "u", "j"].includes(k)) ||
+        ["f3", "f5", "f7", "f12"].includes(k)
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (k === " " || k === "k") { e.preventDefault(); send("toggle-pause"); }
       else if (k === "escape" || k === "f") { e.preventDefault(); send("exit-fs"); }
       else if (k === "arrowleft" || k === "j") { e.preventDefault(); send("seek-rel", -10); }
@@ -460,6 +479,14 @@
       else if (k === "m") { e.preventDefault(); send("mute"); }
     });
 
+    let volToastTimer = null;
+    listen("fs:sys-vol", (ev) => {
+      const el = $("fs-vol-toast");
+      el.textContent = `Volume ${ev.payload}%`;
+      el.classList.remove("hidden");
+      if (volToastTimer) clearTimeout(volToastTimer);
+      volToastTimer = setTimeout(() => el.classList.add("hidden"), 1500);
+    });
     listen("fs:state", (ev) => applyState(ev.payload));
     send("hud-ready");
   </script>
