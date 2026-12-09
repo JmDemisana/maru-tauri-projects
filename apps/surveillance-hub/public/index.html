@@ -1,0 +1,1122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Surveillance Camera Hub</title>
+<style>
+  :root {
+    --page-top: #18191A;
+    --page-mid: #111315;
+    --page-bottom: #0B0D0F;
+    --panel: rgba(32, 35, 39, 0.94);
+    --panel-solid: #202327;
+    --panel-alt: #242526;
+    --panel-deep: #111213;
+    --border-soft: #3A3B3C;
+    --border-strong: #4B4C4E;
+    --accent: #2A7FFF;
+    --accent-deep: #2374E1;
+    --accent-soft: rgba(35, 116, 225, 0.42);
+    --accent-border: rgba(62, 143, 255, 0.72);
+    --text-strong: #E4E6EB;
+    --text-muted: #B0B3B8;
+    --text-faint: #82858B;
+    --danger: #FF8D8D;
+    --danger-bg: rgba(239, 68, 68, 0.20);
+    --danger-border: rgba(255, 141, 141, 0.55);
+    --warn: #F5C065;
+    --warn-bg: rgba(245, 158, 11, 0.18);
+    --warn-border: rgba(245, 192, 101, 0.58);
+    --success: #6FCF97;
+  }
+
+  * { box-sizing: border-box; border-radius: 0 !important; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    background: linear-gradient(180deg, var(--page-top) 0%, var(--page-mid) 55%, var(--page-bottom) 100%);
+    color: var(--text-strong);
+    font-size: 13.5px;
+    user-select: none;
+  }
+
+  .app { display: flex; flex-direction: column; height: 100vh; }
+  .top-accent { height: 3px; background: var(--accent); flex-shrink: 0; }
+
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    height: 58px; padding: 0 18px;
+    background: var(--panel-deep);
+    border-bottom: 1px solid var(--border-soft);
+    flex-shrink: 0;
+  }
+  .topbar-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .topbar-title { font-size: 16px; font-weight: 700; color: var(--text-strong); letter-spacing: -0.1px; }
+  .topbar-sub { font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .ribbon {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 12px;
+    background: var(--panel-deep);
+    border-bottom: 1px solid var(--border-soft);
+    overflow-x: auto; flex-shrink: 0;
+  }
+  .ribbon-group { display: flex; align-items: center; gap: 2px; }
+  .ribbon-btn {
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 36px; padding: 0 11px;
+    background: transparent; color: var(--text-muted);
+    border: 1px solid transparent; cursor: pointer;
+    font-size: 12.5px; font-weight: 600; white-space: nowrap;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+  .ribbon-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); color: var(--text-strong); }
+  .ribbon-btn.active { background: var(--accent-soft); color: var(--accent); }
+  .ribbon-btn.danger-solid { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger); font-weight: 700; }
+  .ribbon-btn.danger-solid:hover { background: rgba(239, 68, 68, 0.34); color: #fff; }
+  .ribbon-btn.primary-solid { background: var(--accent-deep); color: #fff; font-weight: 700; }
+  .ribbon-btn.primary-solid:hover { background: var(--accent); }
+  .ribbon-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .ribbon-btn svg { width: 16px; height: 16px; fill: currentColor; flex-shrink: 0; }
+  .ribbon-sep { width: 1px; height: 20px; background: var(--border-soft); margin: 0 6px; flex-shrink: 0; }
+
+  .scroll-area { flex: 1; overflow-y: auto; }
+  .content {
+    max-width: 1200px; width: 100%;
+    margin: 0 auto;
+    padding: 16px 20px 40px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+
+  .glass-card { background: var(--panel); border: 1px solid var(--border-soft); }
+  .divider { height: 1px; background: var(--border-soft); width: 100%; }
+
+  .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  @media (max-width: 820px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
+  .stat-tile { padding: 13px 14px; display: flex; flex-direction: column; gap: 5px; }
+  .stat-label { font-size: 9.5px; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase; color: var(--accent); }
+  .stat-label.danger { color: var(--danger); }
+  .stat-label.warn { color: var(--warn); }
+  .stat-label.ok { color: var(--success); }
+  .stat-val { font-size: 20px; font-weight: 700; color: var(--text-strong); }
+
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 2px; flex-wrap: wrap; }
+  .section-label { font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; color: var(--accent); }
+  .section-count { font-size: 11px; color: var(--text-faint); font-weight: 600; }
+
+  .tag {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 7px;
+    border: 1px solid var(--border-soft);
+    background: var(--panel-deep);
+    color: var(--text-muted);
+    font-size: 9.5px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .tag.accent { border-color: var(--accent-border); color: #B4D4FF; background: rgba(42, 127, 255, 0.16); }
+  .tag.ok { border-color: rgba(111, 207, 151, 0.48); color: var(--success); }
+  .tag.danger { border-color: var(--danger-border); color: var(--danger); background: var(--danger-bg); }
+  .tag.warn { border-color: var(--warn-border); color: var(--warn); background: var(--warn-bg); }
+
+  .btn-primary {
+    height: 34px; padding: 0 14px;
+    background: var(--accent-deep); color: #FFFFFF;
+    border: none; font-size: 12px; font-weight: 700; letter-spacing: 0.3px;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent); }
+  .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .btn-ghost {
+    height: 30px; padding: 0 10px;
+    background: var(--panel-deep); color: var(--text-strong);
+    border: 1px solid var(--border-soft);
+    font-size: 11px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .btn-ghost:hover:not(:disabled) { border-color: var(--accent-border); color: #FFFFFF; }
+  .btn-ghost.active { background: var(--accent-deep); border-color: var(--accent); color: #FFFFFF; }
+  .btn-ghost.danger { border-color: var(--danger-border); color: var(--danger); }
+  .btn-ghost.danger:hover:not(:disabled) { background: var(--danger-bg); color: #FFFFFF; }
+  .btn-ghost.warn { border-color: var(--warn-border); color: var(--warn); }
+  .btn-ghost:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .maru-input, .maru-select {
+    height: 34px; padding: 0 10px;
+    background: var(--panel-deep); color: var(--text-strong);
+    border: 1px solid var(--border-soft);
+    font-size: 12.5px; outline: none;
+  }
+  .maru-input:focus, .maru-select:focus { border-color: var(--accent-border); }
+
+  /* Camera Grid */
+  .cam-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(490px, 1fr)); gap: 14px; }
+  @media (max-width: 600px) { .cam-grid { grid-template-columns: 1fr; } }
+  .cam-card { display: flex; flex-direction: column; }
+  .cam-card.priv { border-color: var(--danger-border); }
+  .cam-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 14px; background: var(--panel-deep); border-bottom: 1px solid var(--border-soft);
+    flex-wrap: wrap;
+  }
+  .cam-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cam-name { font-size: 14.5px; font-weight: 700; color: var(--text-strong); }
+  .cam-viewport {
+    width: 100%; aspect-ratio: 4/3; background: #000; position: relative;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .cam-viewport img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cam-overlay-tl { position: absolute; top: 10px; left: 10px; display: flex; gap: 6px; }
+  .cam-overlay-tr { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; }
+  .priv-cover { text-align: center; padding: 28px; color: var(--text-muted); }
+  .priv-cover h3 { margin: 0 0 6px; color: var(--accent); font-size: 12px; letter-spacing: 1.2px; text-transform: uppercase; }
+  .cam-controls {
+    padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+    border-top: 1px solid var(--border-soft);
+  }
+  .ctrl-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .ctrl-group { display: flex; flex-direction: column; gap: 5px; }
+  .ctrl-label { font-size: 9.5px; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase; color: var(--text-faint); }
+  .btn-strip { display: flex; gap: 3px; flex-wrap: wrap; }
+
+  /* Mobile Devices */
+  .device-stack { display: flex; flex-direction: column; gap: 12px; }
+  .rx-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .rx-card.paused { border-color: var(--danger-border); }
+  .rx-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .rx-title { font-size: 15px; font-weight: 700; color: var(--text-strong); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rx-meta { font-size: 11.5px; color: var(--text-faint); font-family: Consolas, "Cascadia Mono", monospace; }
+  .rx-settings-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;
+    padding-top: 10px; border-top: 1px solid var(--border-soft);
+  }
+
+  /* Recordings Grid */
+  .filter-bar {
+    padding: 12px 14px; display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+  }
+  .rec-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(245px, 1fr)); gap: 12px; }
+  .clip-card { display: flex; flex-direction: column; transition: border-color 140ms ease; }
+  .clip-card:hover { border-color: var(--border-strong); }
+  .clip-card.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .clip-thumb-box {
+    width: 100%; aspect-ratio: 4/3; background: #000; position: relative; cursor: pointer;
+    overflow: hidden; display: flex; align-items: center; justify-content: center;
+  }
+  .clip-thumb-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .clip-check {
+    position: absolute; top: 8px; left: 8px; width: 20px; height: 20px;
+    background: rgba(17,18,19,0.88); border: 1px solid var(--border-strong);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer; z-index: 2; color: #fff; font-size: 12px; font-weight: 700;
+  }
+  .clip-check.checked { background: var(--accent-deep); border-color: var(--accent); }
+  .clip-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 7px; border-top: 1px solid var(--border-soft); }
+  .clip-meta { font-size: 11px; color: var(--text-faint); }
+  .clip-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.78);
+    display: none; align-items: center; justify-content: center; z-index: 100; padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: 100%; max-width: 780px; background: var(--panel-solid);
+    border: 1px solid var(--border-strong); display: flex; flex-direction: column;
+  }
+  .modal-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 12px 15px; background: var(--panel-deep); border-bottom: 1px solid var(--border-soft);
+  }
+  .modal-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .modal-body video { width: 100%; max-height: 460px; background: #000; border: 1px solid var(--border-soft); }
+
+  .toast {
+    position: fixed; bottom: 18px; right: 18px;
+    background: var(--panel-solid); border: 1px solid var(--accent-border);
+    color: var(--text-strong); padding: 10px 15px; font-size: 12.5px;
+    display: none; z-index: 200;
+  }
+  .empty-card { padding: 22px; display: flex; flex-direction: column; gap: 6px; }
+  .empty-card h3 { margin: 0; font-size: 14.5px; color: var(--text-strong); }
+  .empty-card p { margin: 0; color: var(--text-muted); font-size: 12.5px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top-accent"></div>
+
+  <div class="topbar">
+    <div class="topbar-left">
+      <div class="topbar-title">Surveillance Camera Hub</div>
+      <div class="topbar-sub" id="topSub">Scanning local WiFi for cameras and mobile Surveillance Camera devices...</div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px">
+      <span class="tag" id="topStatusTag">SCANNING</span>
+    </div>
+  </div>
+
+  <div class="ribbon">
+    <div class="ribbon-group">
+      <button class="ribbon-btn active" id="tabLive" onclick="switchTab('live')">
+        <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg>
+        Live &amp; Controls
+      </button>
+      <div class="ribbon-sep"></div>
+      <button class="ribbon-btn" id="tabDevices" onclick="switchTab('devices')">
+        <svg viewBox="0 0 24 24"><path d="M17 1H7c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 18H7V5h10v14z"/></svg>
+        <span id="tabDevicesLabel">Mobile Devices</span>
+      </button>
+      <div class="ribbon-sep"></div>
+      <button class="ribbon-btn" id="tabRecordings" onclick="switchTab('recordings')">
+        <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"/></svg>
+        <span id="tabRecordingsLabel">Recordings</span>
+      </button>
+    </div>
+
+    <div class="ribbon-group">
+      <button class="ribbon-btn" id="scanBtn" onclick="rescan()">
+        <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+        Scan WiFi
+      </button>
+      <button class="ribbon-btn active" id="autoBtn" onclick="toggleAuto()">Auto 5s</button>
+      <div class="ribbon-sep"></div>
+      <button class="ribbon-btn danger-solid" id="globalPauseBtn" onclick="toggleAllPrivacy()">
+        Pause ALL Mobile Apps
+      </button>
+    </div>
+  </div>
+
+  <div class="scroll-area">
+    <div class="content">
+      <!-- Stat Tiles -->
+      <div class="stats-grid">
+        <div class="glass-card stat-tile">
+          <div class="stat-label">Cameras Found</div>
+          <div class="stat-val" id="statCams">0</div>
+        </div>
+        <div class="glass-card stat-tile">
+          <div class="stat-label ok">Mobile Apps Online</div>
+          <div class="stat-val" id="statDevices">0</div>
+        </div>
+        <div class="glass-card stat-tile">
+          <div class="stat-label">Total Recordings</div>
+          <div class="stat-val" id="statClips">0</div>
+        </div>
+        <div class="glass-card stat-tile">
+          <div class="stat-label warn">Mobile Vault Used</div>
+          <div class="stat-val" id="statStorage">0 MB</div>
+        </div>
+      </div>
+
+      <!-- TAB 1: LIVE & CONTROLS -->
+      <div id="viewLive" style="display:flex;flex-direction:column;gap:12px">
+        <div class="section-head">
+          <div class="section-label">Live Cameras &amp; Hardware Controls</div>
+          <div class="section-count" id="liveSectionHint">Night vision, rotation, quality, snapshots, and privacy pause</div>
+        </div>
+        <div id="camGrid" class="cam-grid"></div>
+      </div>
+
+      <!-- TAB 2: MOBILE DEVICES -->
+      <div id="viewDevices" style="display:none;flex-direction:column;gap:12px">
+        <div class="section-head">
+          <div class="section-label">Connected Mobile Apps (Tablets &amp; Phones)</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn-ghost danger" onclick="toggleAllPrivacyExplicit(true)">Pause Video on All Mobile Apps</button>
+            <button class="btn-ghost" onclick="toggleAllPrivacyExplicit(false)">Resume All Mobile Apps</button>
+          </div>
+        </div>
+        <div id="devicesList" class="device-stack"></div>
+      </div>
+
+      <!-- TAB 3: RECORDINGS (ALL DEVICES) -->
+      <div id="viewRecordings" style="display:none;flex-direction:column;gap:12px">
+        <div class="glass-card filter-bar">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <select class="maru-select" id="filterDevice" onchange="renderRecordings()">
+              <option value="ALL">All Mobile Devices</option>
+            </select>
+            <select class="maru-select" id="filterCamera" onchange="renderRecordings()">
+              <option value="ALL">All Cameras</option>
+            </select>
+            <select class="maru-select" id="filterTrigger" onchange="renderRecordings()">
+              <option value="ALL">All Triggers</option>
+              <option value="MOTION">Motion Only</option>
+              <option value="MANUAL">Manual Only</option>
+            </select>
+            <button class="btn-ghost" onclick="loadRecordings(true)">Refresh Clips</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <button class="btn-ghost" id="selectVisibleBtn" onclick="toggleSelectAllVisible()">Select Visible</button>
+            <button class="btn-ghost danger" id="deleteSelectedBtn" onclick="deleteSelectedClips()" disabled>Delete Selected (0)</button>
+            <button class="btn-ghost danger" onclick="clearAllDevicesClips(false)">Clear Unprotected (All)</button>
+          </div>
+        </div>
+        <div class="section-head">
+          <div class="section-label">Recordings Across All Connected Devices</div>
+          <div class="section-count" id="recCountLabel">0 clips</div>
+        </div>
+        <div id="recGrid" class="rec-grid"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Video Player Modal -->
+<div class="modal-backdrop" id="playerModal" onclick="if(event.target===this) closePlayer()">
+  <div class="modal-box">
+    <div class="top-accent"></div>
+    <div class="modal-head">
+      <div>
+        <div style="font-size:11px;font-weight:700;letter-spacing:1px;color:var(--accent);text-transform:uppercase" id="playerTitle">RECORDING</div>
+        <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px" id="playerMeta"></div>
+      </div>
+      <button class="btn-ghost" onclick="closePlayer()">Close</button>
+    </div>
+    <div class="modal-body">
+      <video id="playerVideo" controls autoplay loop></video>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <div class="btn-strip">
+          <button class="btn-ghost active" id="spd1" onclick="setVideoSpeed(1)">1x</button>
+          <button class="btn-ghost" id="spd2" onclick="setVideoSpeed(2)">2x</button>
+          <button class="btn-ghost" id="spd4" onclick="setVideoSpeed(4)">4x</button>
+        </div>
+        <div class="btn-strip">
+          <button class="btn-primary" onclick="downloadCurrentClip()">Download to PC</button>
+          <button class="btn-ghost warn" id="playerProtectBtn" onclick="toggleProtectCurrentClip()">Protect</button>
+          <button class="btn-ghost danger" onclick="deleteCurrentClip()">Delete from Device</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Rename Camera Modal -->
+<div class="modal-backdrop" id="renameModal" onclick="if(event.target===this) closeRenameModal()">
+  <div class="modal-box" style="max-width:420px">
+    <div class="top-accent"></div>
+    <div class="modal-head">
+      <div style="font-size:12px;font-weight:700;letter-spacing:1px;color:var(--accent);text-transform:uppercase">RENAME CAMERA</div>
+      <button class="btn-ghost" onclick="closeRenameModal()">Close</button>
+    </div>
+    <div class="modal-body">
+      <input class="maru-input" id="renameInput" placeholder="e.g. Living Room, Front Door, Camera 1">
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="btn-ghost" onclick="closeRenameModal()">Cancel</button>
+        <button class="btn-primary" onclick="confirmRename()">Save Name</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const invoke = window.__TAURI__.core.invoke;
+
+let state = { mediaBaseUrl: '', cameras: [], receivers: [], allPrivacy: false, totalClips: 0, totalStorageBytes: 0 };
+let clips = [];
+let selectedClipKeys = new Set();
+let activeTab = 'live';
+let autoRefresh = true;
+let prevCamSignature = '';
+let prevConnected = {};
+let activePlayerClip = null;
+let renameTargetDid = null;
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function fmtBytes(b) {
+  const n = Number(b || 0);
+  if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+
+function fmtDur(ms) {
+  const s = Math.max(1, Math.round(Number(ms || 0) / 1000));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function fmtDate(ms) {
+  if (!ms) return '';
+  return new Date(ms).toLocaleString(undefined, { month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit' });
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window._t);
+  window._t = setTimeout(() => { el.style.display = 'none'; }, 3200);
+}
+
+function switchTab(tab) {
+  activeTab = tab;
+  document.getElementById('tabLive').classList.toggle('active', tab === 'live');
+  document.getElementById('tabDevices').classList.toggle('active', tab === 'devices');
+  document.getElementById('tabRecordings').classList.toggle('active', tab === 'recordings');
+  document.getElementById('viewLive').style.display = tab === 'live' ? 'flex' : 'none';
+  document.getElementById('viewDevices').style.display = tab === 'devices' ? 'flex' : 'none';
+  document.getElementById('viewRecordings').style.display = tab === 'recordings' ? 'flex' : 'none';
+  if (tab === 'recordings') loadRecordings(false);
+}
+
+function toggleAuto() {
+  autoRefresh = !autoRefresh;
+  const btn = document.getElementById('autoBtn');
+  btn.classList.toggle('active', autoRefresh);
+  btn.textContent = autoRefresh ? 'Auto 5s' : 'Auto Off';
+}
+
+function applyState(next, forceGrid = false) {
+  state = next;
+  document.getElementById('statCams').textContent = state.cameras.length;
+  document.getElementById('statDevices').textContent = state.receivers.length;
+  document.getElementById('statClips').textContent = state.totalClips;
+  document.getElementById('statStorage').textContent = fmtBytes(state.totalStorageBytes);
+
+  document.getElementById('tabDevicesLabel').textContent =
+    state.receivers.length ? `Mobile Devices (${state.receivers.length})` : 'Mobile Devices';
+  document.getElementById('tabRecordingsLabel').textContent =
+    state.totalClips ? `Recordings (${state.totalClips})` : 'Recordings';
+
+  document.getElementById('topSub').textContent =
+    `${state.cameras.length} camera(s) · ${state.receivers.length} mobile app(s) connected · ${state.totalClips} recording(s) across devices`;
+
+  const topTag = document.getElementById('topStatusTag');
+  const gBtn = document.getElementById('globalPauseBtn');
+  if (state.allPrivacy) {
+    topTag.className = 'tag danger';
+    topTag.textContent = 'ALL PAUSED (PRIVACY)';
+    gBtn.className = 'ribbon-btn primary-solid';
+    gBtn.textContent = 'Resume ALL Mobile Apps';
+  } else if (state.cameras.length > 0 || state.receivers.length > 0) {
+    topTag.className = 'tag ok';
+    topTag.textContent = 'ACTIVE';
+    gBtn.className = 'ribbon-btn danger-solid';
+    gBtn.textContent = 'Pause ALL Mobile Apps';
+  } else {
+    topTag.className = 'tag warn';
+    topTag.textContent = 'SCANNING';
+  }
+
+  const sig = state.cameras.map(c => `${c.did}:${c.privacyMode}:${c.name}:${c.nightMode}:${c.flipMode}:${c.resolution}`).join('|');
+  if (forceGrid || sig !== prevCamSignature) {
+    prevCamSignature = sig;
+    renderCameras();
+  } else {
+    patchCameraMetrics();
+  }
+  renderDevices();
+  syncFilterOptions();
+}
+
+function scheduleImgReload(did) {
+  setTimeout(() => {
+    const img = document.getElementById('img_' + did);
+    const cam = state.cameras.find(c => c.did === did);
+    if (img && cam && !cam.privacyMode && state.mediaBaseUrl) {
+      img.src = `${state.mediaBaseUrl}/cam/${encodeURIComponent(did)}/stream.mjpg?t=${Date.now()}`;
+    }
+  }, 1800);
+}
+
+function renderCameras() {
+  const grid = document.getElementById('camGrid');
+  if (!state.cameras.length) {
+    grid.innerHTML = `
+      <div class="glass-card empty-card">
+        <h3>No Linklemo cameras detected yet</h3>
+        <p>Make sure your cameras are powered on and connected to the same WiFi, then click <strong>Scan WiFi</strong> in the top ribbon.</p>
+      </div>`;
+    return;
+  }
+
+  grid.innerHTML = state.cameras.map(c => {
+    const streamUrl = state.mediaBaseUrl ? `${state.mediaBaseUrl}/cam/${encodeURIComponent(c.did)}/stream.mjpg?t=${Date.now()}` : '';
+    const liveBadge = c.privacyMode ? 'PAUSED (PRIVACY)' : (c.connected ? `LIVE · ${Math.round(c.fps)} FPS` : 'CONNECTING...');
+    const badgeCls = c.privacyMode ? 'danger' : (c.isRecording ? 'danger' : (c.connected ? 'ok' : 'warn'));
+    return `
+      <div class="glass-card cam-card ${c.privacyMode ? 'priv' : ''}">
+        <div class="cam-head">
+          <div class="cam-title-wrap">
+            <span class="cam-name">${esc(c.name)}</span>
+            <span class="tag">${esc(c.ip)}</span>
+            ${c.viaAndroid ? `<span class="tag accent">RELAY · ${esc(c.viaAndroid)}</span>` : ''}
+            ${c.isRecording && !c.privacyMode ? `<span class="tag danger">REC</span>` : ''}
+          </div>
+          <div class="btn-strip">
+            <button class="btn-ghost" onclick="openRenameModal('${esc(c.did)}')">Rename</button>
+            <button class="btn-ghost ${c.privacyMode ? 'active' : 'danger'}" onclick="toggleCamPrivacy('${esc(c.did)}', ${!c.privacyMode})">
+              ${c.privacyMode ? 'Resume Camera' : 'Pause Camera'}
+            </button>
+          </div>
+        </div>
+
+        <div class="cam-viewport">
+          ${c.privacyMode ? `
+            <div class="priv-cover">
+              <h3>Privacy Mode Active</h3>
+              <div>Camera paused across PC and mobile apps</div>
+            </div>
+          ` : `
+            <img id="img_${esc(c.did)}" src="${streamUrl}" alt="${esc(c.name)}" onerror="scheduleImgReload('${esc(c.did)}')">
+          `}
+          <div class="cam-overlay-tl">
+            <span class="tag ${badgeCls}" id="fps_${esc(c.did)}">${liveBadge}</span>
+          </div>
+          <div class="cam-overlay-tr">
+            ${c.battery != null ? `<span class="tag" id="bat_${esc(c.did)}">BAT ${c.battery}%</span>` : `<span class="tag" id="bat_${esc(c.did)}" style="display:none"></span>`}
+          </div>
+        </div>
+
+        <div class="cam-controls">
+          <div class="ctrl-row">
+            <div class="ctrl-group">
+              <span class="ctrl-label">Night Vision (IR)</span>
+              <div class="btn-strip">
+                ${[[3,'Auto'],[1,'On'],[2,'Off']].map(([v,lbl]) =>
+                  `<button class="btn-ghost ${c.nightMode===v?'active':''}" onclick="camCtrl('${esc(c.did)}',{nightMode:${v}})">${lbl}</button>`
+                ).join('')}
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label">Flip / Rotate</span>
+              <div class="btn-strip">
+                ${[[1,'Normal'],[2,'Mirror'],[3,'Flip V'],[4,'180°']].map(([v,lbl]) =>
+                  `<button class="btn-ghost ${c.flipMode===v?'active':''}" onclick="camCtrl('${esc(c.did)}',{flipMode:${v}})">${lbl}</button>`
+                ).join('')}
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label">Stream Quality</span>
+              <div class="btn-strip">
+                ${[[10,'HD'],[15,'UHD']].map(([v,lbl]) =>
+                  `<button class="btn-ghost ${c.resolution===v?'active':''}" onclick="camCtrl('${esc(c.did)}',{resolution:${v}})">${lbl}</button>`
+                ).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="ctrl-row" style="padding-top:8px;border-top:1px solid var(--border-soft)">
+            <span style="font-size:11px;color:var(--text-faint)">DID: ${esc(c.did)} · FW ${esc(c.firmware || 'unknown')}</span>
+            <div class="btn-strip">
+              <button class="btn-ghost" onclick="saveSnap('${esc(c.did)}')">Save Snapshot</button>
+              <button class="btn-ghost ${c.isRecording ? 'danger' : ''}" onclick="manualRecord('${esc(c.did)}', null)">
+                ${c.isRecording ? 'Stop Mobile REC' : 'Manual Mobile REC'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function patchCameraMetrics() {
+  state.cameras.forEach(c => {
+    const wasConn = prevConnected[c.did];
+    prevConnected[c.did] = c.connected;
+    if (!wasConn && c.connected && !c.privacyMode && state.mediaBaseUrl) {
+      const img = document.getElementById('img_' + c.did);
+      if (img) img.src = `${state.mediaBaseUrl}/cam/${encodeURIComponent(c.did)}/stream.mjpg?t=${Date.now()}`;
+    }
+    const fpsEl = document.getElementById('fps_' + c.did);
+    if (fpsEl) {
+      fpsEl.textContent = c.privacyMode ? 'PAUSED (PRIVACY)' : (c.connected ? `LIVE · ${Math.round(c.fps)} FPS` : 'CONNECTING...');
+    }
+    const batEl = document.getElementById('bat_' + c.did);
+    if (batEl && c.battery != null) {
+      batEl.style.display = 'inline-flex';
+      batEl.textContent = `BAT ${c.battery}%`;
+    }
+  });
+}
+
+function renderDevices() {
+  const wrap = document.getElementById('devicesList');
+  if (!state.receivers.length) {
+    wrap.innerHTML = `
+      <div class="glass-card empty-card">
+        <h3>No mobile Surveillance Camera apps found on WiFi</h3>
+        <p>Open <strong>Surveillance Camera</strong> on your Huawei MatePad or phone (on the same WiFi), then click <strong>Scan WiFi</strong>.</p>
+      </div>`;
+    return;
+  }
+
+  wrap.innerHTML = state.receivers.map(r => {
+    const s = r.settings || {};
+    const thr = Number(s.motionThresholdPercent ?? 2.2);
+    const sens = thr <= 1.3 ? 'high' : (thr >= 4.0 ? 'low' : 'med');
+    const capMb = Number(s.storageCapMb ?? 0);
+    const batStr = r.deviceBatteryPercent != null
+      ? `Battery ${r.deviceBatteryPercent}%${r.deviceCharging ? ' (Charging)' : ''}`
+      : 'Battery N/A';
+    const sleepTag = r.ignoringBatteryOpt
+      ? `<span class="tag ok">SLEEP RECORDING READY</span>`
+      : `<span class="tag warn">BATTERY OPT ON</span>`;
+    const camsText = (r.cameras && r.cameras.length)
+      ? r.cameras.map(c => `${c.name || c.ip} (${c.paused ? 'Paused' : c.connectionState})`).join(' · ')
+      : (r.cameraIp || 'auto');
+
+    return `
+      <div class="glass-card rx-card ${r.privacyMode ? 'paused' : ''}">
+        <div class="rx-top">
+          <div>
+            <div class="rx-title">
+              <span>${esc(r.device)}</span>
+              <span class="tag ${r.privacyMode ? 'danger' : 'ok'}">${r.privacyMode ? 'PAUSED BY PC' : esc(r.connectionState || 'ONLINE')}</span>
+              ${sleepTag}
+              ${r.isRecording ? `<span class="tag danger">RECORDING</span>` : ''}
+            </div>
+            <div class="rx-meta" style="margin-top:4px">
+              ${esc(r.ip)} · ${batStr} · ${r.clipCount} clips (${r.clipsToday} today) · ${fmtBytes(r.totalStorageBytes)} used (${capMb > 0 ? Math.round(capMb/1024)+' GB cap' : 'Unlimited'})
+            </div>
+            <div class="rx-meta" style="margin-top:2px;color:var(--text-muted)">
+              Cameras: ${esc(camsText)}
+            </div>
+          </div>
+
+          <div class="btn-strip">
+            <button class="btn-primary" onclick="openDeviceRecordings('${esc(r.ip)}')">View Recordings</button>
+            <button class="btn-ghost ${r.privacyMode ? 'active' : 'danger'}" onclick="rxPrivacy('${esc(r.ip)}', ${!r.privacyMode})">
+              ${r.privacyMode ? 'Resume App' : 'Pause App'}
+            </button>
+            <button class="btn-ghost" onclick="manualRecord(null, '${esc(r.ip)}')">
+              ${r.isRecording ? 'Stop REC' : 'Manual REC'}
+            </button>
+          </div>
+        </div>
+
+        <div class="rx-settings-grid">
+          <div class="ctrl-group">
+            <span class="ctrl-label">Motion Sensitivity</span>
+            <div class="btn-strip">
+              <button class="btn-ghost ${sens==='high'?'active':''}" onclick="rxCtrl('${esc(r.ip)}',{motionThresholdPercent:1.0,pixelDelta:20})">High</button>
+              <button class="btn-ghost ${sens==='med'?'active':''}" onclick="rxCtrl('${esc(r.ip)}',{motionThresholdPercent:2.2,pixelDelta:26})">Medium</button>
+              <button class="btn-ghost ${sens==='low'?'active':''}" onclick="rxCtrl('${esc(r.ip)}',{motionThresholdPercent:5.0,pixelDelta:34})">Low</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <span class="ctrl-label">Storage Limit</span>
+            <div class="btn-strip">
+              <button class="btn-ghost ${capMb===0?'active':''}" onclick="rxCtrl('${esc(r.ip)}',{storageCapMb:0})">Unlimited</button>
+              <button class="btn-ghost ${capMb===10240?'active':''}" onclick="rxCtrl('${esc(r.ip)}',{storageCapMb:10240})">10 GB</button>
+              <button class="btn-ghost ${capMb===20480?'active':''}" onclick="rxCtrl('${esc(r.ip)}',{storageCapMb:20480})">20 GB</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <span class="ctrl-label">Device Options</span>
+            <div class="btn-strip">
+              <button class="btn-ghost ${s.autoExportGallery?'active':''}" onclick="rxCtrl('${esc(r.ip)}',{autoExportGallery:${!s.autoExportGallery}})">Gallery Sync: ${s.autoExportGallery ? 'On' : 'Off'}</button>
+              <button class="btn-ghost ${s.keepScreenOn?'active':''}" onclick="rxCtrl('${esc(r.ip)}',{keepScreenOn:${!s.keepScreenOn}})">Keep Screen: ${s.keepScreenOn ? 'On' : 'Off'}</button>
+              <button class="btn-ghost" onclick="rxCtrl('${esc(r.ip)}',{rediscover:true})">Rescan Cams</button>
+            </div>
+          </div>
+
+          <div class="ctrl-group">
+            <span class="ctrl-label">Remote Cleanup</span>
+            <div class="btn-strip">
+              <button class="btn-ghost danger" onclick="clearDeviceClips('${esc(r.ip)}', false)">Clear Unprotected</button>
+              <button class="btn-ghost danger" onclick="clearDeviceClips('${esc(r.ip)}', true)">Delete All Clips</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function syncFilterOptions() {
+  const devSel = document.getElementById('filterDevice');
+  const prevDev = devSel.value;
+  const devOpts = ['<option value="ALL">All Mobile Devices</option>'];
+  state.receivers.forEach(r => {
+    devOpts.push(`<option value="${esc(r.ip)}">${esc(r.device)} (${esc(r.ip)})</option>`);
+  });
+  devSel.innerHTML = devOpts.join('');
+  if ([...devSel.options].some(o => o.value === prevDev)) devSel.value = prevDev;
+
+  const camSel = document.getElementById('filterCamera');
+  const prevCam = camSel.value;
+  const camNames = new Set(clips.map(c => c.cameraName || 'Camera'));
+  state.cameras.forEach(c => camNames.add(c.name));
+  const camOpts = ['<option value="ALL">All Cameras</option>'];
+  [...camNames].sort().forEach(n => {
+    camOpts.push(`<option value="${esc(n)}">${esc(n)}</option>`);
+  });
+  camSel.innerHTML = camOpts.join('');
+  if ([...camSel.options].some(o => o.value === prevCam)) camSel.value = prevCam;
+}
+
+function openDeviceRecordings(ip) {
+  switchTab('recordings');
+  document.getElementById('filterDevice').value = ip;
+  loadRecordings(false);
+}
+
+async function loadRecordings(showMsg) {
+  try {
+    clips = await invoke('list_all_recordings', { deviceIp: null });
+    syncFilterOptions();
+    renderRecordings();
+    if (showMsg) toast(`Loaded ${clips.length} recording(s) across connected devices`);
+  } catch (e) {
+    toast('Failed to load recordings: ' + e);
+  }
+}
+
+function getFilteredClips() {
+  const dev = document.getElementById('filterDevice').value;
+  const cam = document.getElementById('filterCamera').value;
+  const trig = document.getElementById('filterTrigger').value;
+  return clips.filter(c => {
+    if (dev !== 'ALL' && c.deviceIp !== dev) return false;
+    if (cam !== 'ALL' && (c.cameraName || 'Camera') !== cam) return false;
+    if (trig !== 'ALL' && c.triggerType !== trig) return false;
+    return true;
+  });
+}
+
+function clipKey(c) { return `${c.deviceIp}::${c.id}`; }
+
+function updateSelectionUi() {
+  const btn = document.getElementById('deleteSelectedBtn');
+  const count = selectedClipKeys.size;
+  btn.disabled = count === 0;
+  btn.textContent = `Delete Selected (${count})`;
+}
+
+function renderRecordings() {
+  const list = getFilteredClips();
+  document.getElementById('recCountLabel').textContent =
+    `${list.length} clip(s) · ${fmtBytes(list.reduce((a, c) => a + (c.sizeBytes || 0), 0))}`;
+  updateSelectionUi();
+
+  const grid = document.getElementById('recGrid');
+  if (!list.length) {
+    grid.innerHTML = `
+      <div class="glass-card empty-card" style="grid-column:1/-1">
+        <h3>No recordings match the current filter</h3>
+        <p>When your connected Android phones or tablets detect motion, their recordings will appear here automatically for playback, download, or remote deletion.</p>
+      </div>`;
+    return;
+  }
+
+  grid.innerHTML = list.map((c, idx) => {
+    const key = clipKey(c);
+    const checked = selectedClipKeys.has(key);
+    const thumbUrl = `${state.mediaBaseUrl}/rx/${encodeURIComponent(c.deviceIp)}/clips/${encodeURIComponent(c.id)}/thumb.jpg`;
+    return `
+      <div class="glass-card clip-card ${checked ? 'selected' : ''}">
+        <div class="clip-thumb-box" onclick="openPlayerByKey('${esc(key)}')">
+          <div class="clip-check ${checked ? 'checked' : ''}" onclick="event.stopPropagation(); toggleSelectClip('${esc(key)}')">${checked ? '✓' : ''}</div>
+          ${c.hasThumb ? `<img src="${thumbUrl}" loading="lazy" alt="clip">` : `<span style="color:var(--text-faint);font-size:11px">NO THUMBNAIL</span>`}
+          <div style="position:absolute;top:8px;right:8px;display:flex;gap:4px">
+            ${c.protectedClip ? `<span class="tag warn">LOCKED</span>` : ''}
+            <span class="tag ${c.triggerType==='MOTION'?'danger':'accent'}">${c.triggerType==='MOTION' ? `MOT ${Math.round(c.peakMotionPercent)}%` : 'MANUAL'}</span>
+          </div>
+          <div style="position:absolute;bottom:8px;left:8px">
+            <span class="tag accent">${esc(c.cameraName || 'Camera')}</span>
+          </div>
+          <div style="position:absolute;bottom:8px;right:8px">
+            <span class="tag">${fmtDur(c.durationMs)}</span>
+          </div>
+        </div>
+        <div class="clip-body">
+          <div style="font-size:12.5px;font-weight:700;color:var(--text-strong)">${esc(fmtDate(c.createdAtMs))}</div>
+          <div class="clip-meta">${esc(c.deviceName)} · ${fmtBytes(c.sizeBytes)}</div>
+          <div class="clip-actions">
+            <button class="btn-ghost" onclick="openPlayerByKey('${esc(key)}')">Play</button>
+            <button class="btn-ghost" onclick="downloadClipByKey('${esc(key)}')">Save PC</button>
+            <button class="btn-ghost warn" onclick="toggleProtectByKey('${esc(key)}')">${c.protectedClip ? 'Unlock' : 'Lock'}</button>
+            <button class="btn-ghost danger" onclick="deleteClipByKey('${esc(key)}')">Delete</button>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function findClipByKey(key) { return clips.find(c => clipKey(c) === key); }
+
+function toggleSelectClip(key) {
+  if (selectedClipKeys.has(key)) selectedClipKeys.delete(key);
+  else selectedClipKeys.add(key);
+  renderRecordings();
+}
+
+function toggleSelectAllVisible() {
+  const vis = getFilteredClips();
+  const allSelected = vis.length > 0 && vis.every(c => selectedClipKeys.has(clipKey(c)));
+  if (allSelected) {
+    vis.forEach(c => selectedClipKeys.delete(clipKey(c)));
+  } else {
+    vis.forEach(c => selectedClipKeys.add(clipKey(c)));
+  }
+  renderRecordings();
+}
+
+function openPlayerByKey(key) {
+  const c = findClipByKey(key);
+  if (!c) return;
+  activePlayerClip = c;
+  document.getElementById('playerTitle').textContent =
+    `${(c.cameraName || 'CAMERA').toUpperCase()} · ${c.triggerType} · ${c.deviceName}`;
+  document.getElementById('playerMeta').textContent =
+    `${fmtDate(c.createdAtMs)} · ${fmtDur(c.durationMs)} · ${fmtBytes(c.sizeBytes)}`;
+  document.getElementById('playerProtectBtn').textContent = c.protectedClip ? 'Unlock' : 'Protect';
+  const vid = document.getElementById('playerVideo');
+  vid.src = `${state.mediaBaseUrl}/rx/${encodeURIComponent(c.deviceIp)}/clips/${encodeURIComponent(c.id)}/video.mp4`;
+  setVideoSpeed(1);
+  document.getElementById('playerModal').classList.add('open');
+}
+
+function closePlayer() {
+  const vid = document.getElementById('playerVideo');
+  vid.pause();
+  vid.removeAttribute('src');
+  vid.load();
+  activePlayerClip = null;
+  document.getElementById('playerModal').classList.remove('open');
+}
+
+function setVideoSpeed(spd) {
+  document.getElementById('playerVideo').playbackRate = spd;
+  [1, 2, 4].forEach(s => document.getElementById('spd' + s).classList.toggle('active', s === spd));
+}
+
+async function downloadClipByKey(key) {
+  const c = findClipByKey(key);
+  if (!c) return;
+  try {
+    toast('Downloading recording to PC...');
+    const saved = await invoke('download_recording', { deviceIp: c.deviceIp, clipId: c.id, fileName: c.fileName || (c.id + '.mp4') });
+    toast('Saved to ' + saved);
+  } catch (e) { toast('Download failed: ' + e); }
+}
+
+function downloadCurrentClip() {
+  if (activePlayerClip) downloadClipByKey(clipKey(activePlayerClip));
+}
+
+async function toggleProtectByKey(key) {
+  const c = findClipByKey(key);
+  if (!c) return;
+  try {
+    const next = await invoke('toggle_protect_recording', { deviceIp: c.deviceIp, clipId: c.id });
+    c.protectedClip = next;
+    if (activePlayerClip && clipKey(activePlayerClip) === key) {
+      document.getElementById('playerProtectBtn').textContent = next ? 'Unlock' : 'Protect';
+    }
+    renderRecordings();
+    toast(next ? 'Recording locked' : 'Recording unlocked');
+  } catch (e) { toast('Failed: ' + e); }
+}
+
+function toggleProtectCurrentClip() {
+  if (activePlayerClip) toggleProtectByKey(clipKey(activePlayerClip));
+}
+
+async function deleteClipByKey(key) {
+  const c = findClipByKey(key);
+  if (!c) return;
+  if (!confirm(`Delete recording from ${c.deviceName}?\n${fmtDate(c.createdAtMs)} (${fmtBytes(c.sizeBytes)})`)) return;
+  try {
+    const next = await invoke('delete_recording', { deviceIp: c.deviceIp, clipId: c.id });
+    applyState(next);
+    selectedClipKeys.delete(key);
+    clips = clips.filter(x => clipKey(x) !== key);
+    renderRecordings();
+    if (activePlayerClip && clipKey(activePlayerClip) === key) closePlayer();
+    toast('Recording deleted from ' + c.deviceName);
+  } catch (e) { toast('Delete failed: ' + e); }
+}
+
+function deleteCurrentClip() {
+  if (activePlayerClip) deleteClipByKey(clipKey(activePlayerClip));
+}
+
+async function deleteSelectedClips() {
+  const items = [];
+  selectedClipKeys.forEach(k => {
+    const [deviceIp, clipId] = k.split('::');
+    if (deviceIp && clipId) items.push({ deviceIp, clipId });
+  });
+  if (!items.length) return;
+  if (!confirm(`Delete ${items.length} selected recording(s) from connected mobile devices?`)) return;
+  try {
+    const next = await invoke('delete_recordings_batch', { items });
+    applyState(next);
+    selectedClipKeys.clear();
+    await loadRecordings(false);
+    toast(`Deleted ${items.length} recording(s)`);
+  } catch (e) { toast('Batch delete failed: ' + e); }
+}
+
+async function clearDeviceClips(ip, includeProtected) {
+  const msg = includeProtected
+    ? `Delete ALL recordings (including locked ones) on ${ip}?`
+    : `Clear all unprotected recordings on ${ip}?`;
+  if (!confirm(msg)) return;
+  try {
+    const next = await invoke('clear_device_recordings', { deviceIp: ip, includeProtected });
+    applyState(next);
+    if (activeTab === 'recordings') await loadRecordings(false);
+    toast('Cleared recordings on ' + ip);
+  } catch (e) { toast('Clear failed: ' + e); }
+}
+
+async function clearAllDevicesClips(includeProtected) {
+  if (!state.receivers.length) return;
+  if (!confirm('Clear all unprotected recordings across EVERY connected mobile device?')) return;
+  try {
+    const next = await invoke('clear_all_devices_recordings', { includeProtected });
+    applyState(next);
+    selectedClipKeys.clear();
+    await loadRecordings(false);
+    toast('Cleared unprotected recordings on all devices');
+  } catch (e) { toast('Clear failed: ' + e); }
+}
+
+// =========================================================================
+// Controls & Actions
+// =========================================================================
+
+async function rescan() {
+  const btn = document.getElementById('scanBtn');
+  btn.disabled = true;
+  toast('Scanning WiFi for cameras and mobile apps...');
+  try {
+    const next = await invoke('scan_network');
+    applyState(next, true);
+    if (activeTab === 'recordings') await loadRecordings(false);
+    toast(`Found ${next.cameras.length} camera(s), ${next.receivers.length} mobile app(s)`);
+  } catch (e) {
+    toast('Scan failed: ' + e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function toggleAllPrivacy() {
+  await toggleAllPrivacyExplicit(!state.allPrivacy);
+}
+
+async function toggleAllPrivacyExplicit(enabled) {
+  try {
+    const next = await invoke('set_all_privacy', { enabled });
+    applyState(next, true);
+    toast(enabled ? 'Paused video & recording on ALL mobile apps and cameras' : 'Resumed all mobile apps and cameras');
+  } catch (e) { toast('Error: ' + e); }
+}
+
+async function toggleCamPrivacy(did, enabled) {
+  try {
+    const next = await invoke('set_camera_privacy', { did, enabled });
+    applyState(next, true);
+    toast(enabled ? 'Camera paused' : 'Camera resumed');
+  } catch (e) { toast('Error: ' + e); }
+}
+
+async function camCtrl(did, opts) {
+  try {
+    const next = await invoke('send_camera_control', {
+      did,
+      nightMode: opts.nightMode ?? null,
+      flipMode: opts.flipMode ?? null,
+      resolution: opts.resolution ?? null
+    });
+    applyState(next, true);
+    toast('Applied camera hardware setting');
+  } catch (e) { toast('Control failed: ' + e); }
+}
+
+async function saveSnap(did) {
+  try {
+    const p = await invoke('save_camera_snapshot', { did });
+    toast('Saved snapshot: ' + p);
+  } catch (e) { toast(String(e)); }
+}
+
+async function manualRecord(did, rxIp) {
+  try {
+    const next = await invoke('trigger_manual_record', { cameraDid: did, receiverIp: rxIp });
+    applyState(next, false);
+    toast('Toggled manual recording on mobile device(s)');
+  } catch (e) { toast(String(e)); }
+}
+
+async function rxPrivacy(ip, enabled) {
+  try {
+    const next = await invoke('set_receiver_privacy', { ip, enabled, cameraDid: null });
+    applyState(next, false);
+    toast(enabled ? `Paused ${ip}` : `Resumed ${ip}`);
+  } catch (e) { toast('Failed: ' + e); }
+}
+
+async function rxCtrl(ip, payload) {
+  try {
+    const next = await invoke('update_receiver_control', { ip, payload });
+    applyState(next, false);
+    toast('Updated mobile app settings');
+  } catch (e) { toast('Update failed: ' + e); }
+}
+
+function openRenameModal(did) {
+  const cam = state.cameras.find(c => c.did === did);
+  renameTargetDid = did;
+  document.getElementById('renameInput').value = cam ? cam.name : '';
+  document.getElementById('renameModal').classList.add('open');
+  setTimeout(() => document.getElementById('renameInput').focus(), 40);
+}
+
+function closeRenameModal() {
+  renameTargetDid = null;
+  document.getElementById('renameModal').classList.remove('open');
+}
+
+async function confirmRename() {
+  const name = document.getElementById('renameInput').value.trim();
+  if (!renameTargetDid || !name) return;
+  try {
+    const next = await invoke('rename_camera', { did: renameTargetDid, name });
+    closeRenameModal();
+    applyState(next, true);
+    toast('Renamed camera to ' + name);
+  } catch (e) { toast('Rename failed: ' + e); }
+}
+
+// Initial boot
+(async () => {
+  try {
+    const st = await invoke('get_hub_state');
+    applyState(st, true);
+    if (!st.cameras.length && !st.receivers.length) {
+      setTimeout(() => rescan(), 900);
+    }
+  } catch (e) {
+    toast('Boot error: ' + e);
+  }
+})();
+
+setInterval(async () => {
+  if (!autoRefresh) return;
+  try {
+    const st = await invoke('get_hub_state');
+    applyState(st, false);
+  } catch (_) {}
+}, 5000);
+</script>
+</body>
+</html>

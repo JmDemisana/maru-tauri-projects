@@ -1,0 +1,104 @@
+name: Surveillance Camera Hub Rotator
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/surveillance-hub/**"
+      - "Cargo.toml"
+      - ".github/workflows/surveillance-hub-rotator.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: surveillance-hub-rotator
+  cancel-in-progress: false
+
+jobs:
+  windows-rotator:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve Rotator version
+        shell: pwsh
+        run: |
+          $pkg = Get-Content "apps/surveillance-hub/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $baseVer = $pkg.version
+          $rotatorVer = "$baseVer-rotator.$env:GITHUB_RUN_NUMBER"
+          "HUB_BASE_VERSION=$baseVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "HUB_ROTATOR_VERSION=$rotatorVer" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Output "Building Surveillance Camera Hub $rotatorVer"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build output
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Run Rust unit tests
+        run: cargo test -p surveillance-hub
+
+      - name: Build Surveillance Camera Hub Windows installer
+        working-directory: apps/surveillance-hub
+        run: npm exec --yes --package '@tauri-apps/cli@2.12.6' -- tauri build
+
+      - name: Stage Rotator assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          $exe = Get-ChildItem "target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Missing NSIS setup EXE" }
+          $outName = "SurveillanceCameraHub-rotator-x64-setup.exe"
+          Copy-Item $exe.FullName "out/$outName"
+          $exeHash = (Get-FileHash "out/$outName" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$exeHash  $outName" | Set-Content -Path "out/SHA256SUMS.txt" -Encoding utf8
+          $meta = [ordered]@{
+            version = $env:HUB_ROTATOR_VERSION
+            baseVersion = $env:HUB_BASE_VERSION
+            runNumber = [int]$env:GITHUB_RUN_NUMBER
+            commit = $env:GITHUB_SHA
+            sha256 = $exeHash
+            exeSize = (Get-Item "out/$outName").Length
+          }
+          $meta | ConvertTo-Json -Depth 4 | Set-Content -Path "out/update.json" -Encoding utf8
+
+      - name: Upload Rotator artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: surveillance-hub-rotator-${{ env.HUB_ROTATOR_VERSION }}
+          path: out/*
+          if-no-files-found: error
+
+      - name: Publish rolling Rotator prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: surveillance-hub-rotator
+          target_commitish: ${{ github.sha }}
+          name: Surveillance Camera Hub (${{ env.HUB_ROTATOR_VERSION }})
+          draft: false
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            out/SurveillanceCameraHub-rotator-x64-setup.exe
+            out/SHA256SUMS.txt
+            out/update.json
+          body: |
+            Rolling Windows build for **Surveillance Camera Hub** (`${{ env.HUB_ROTATOR_VERSION }}`).
+
+            Features:
+            - Maru Study `dark_corporate` top ribbon interface (no sidebar)
+            - Dual/multi-camera live MJPEG view with Night Vision (IR), Flip/Rotate, HD/UHD Quality, Snapshots, and custom names
+            - One-click **Pause ALL Mobile Apps** (global Privacy Mode) + per-device controls, sensitivity, and unlimited storage settings
+            - Unified **Recordings** manager across ALL connected phones and tablets (thumbnails, in-app MP4 playback, PC download, lock/unlock, single & bulk remote delete)

@@ -1,0 +1,28 @@
+[package]
+name = "surveillance-hub"
+version = "1.0.0"
+description = "Surveillance Camera Hub — PC controller for Linklemo cameras and Android Surveillance Camera devices"
+authors = ["Maru"]
+edition = "2021"
+
+[lib]
+name = "surveillance_hub_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tokio = { workspace = true }
+tokio-stream = "0.1"
+axum = { workspace = true }
+bytes = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+aes = "0.8"
+cbc = "0.1"
+md-5 = "0.10"
+flate2 = "1"
+chrono = "0.4"
