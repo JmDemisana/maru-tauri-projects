@@ -760,12 +760,12 @@ function renderDeviceCard(d) {
           <span class="access-v"><span class="dot"></span>${d.wifiBlocked ? "Blocked" : "Allowed"}</span>
         </button>
 
-        <button class="access-btn ${d.internetBlocked ? "net-off" : ""}" onclick="toggleInternet('${d.mac}', '${esc(d.displayName)}', ${!d.internetBlocked}, ${d.isSelf})" title="Block outbound Internet while keeping LAN (64 slots)">
+        <button class="access-btn ${d.internetBlocked ? "net-off" : ""}" onclick="toggleInternetByMac('${d.mac}', ${!d.internetBlocked}, ${d.isSelf})" title="Block outbound Internet while keeping LAN (64 slots)">
           <span class="access-k">Internet</span>
           <span class="access-v"><span class="dot"></span>${d.internetBlocked ? "Blocked" : "Allowed"}</span>
         </button>
 
-        <button class="edit-icon-btn" title="Rename device" onclick="openNickModal('${d.mac}', '${esc(d.customName || d.displayName)}')">
+        <button class="edit-icon-btn" title="Rename device" onclick="openNickModalByMac('${d.mac}')">
           <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
         </button>
       </div>
@@ -810,7 +810,7 @@ function renderBlacklists() {
           <div style="font-weight:700;font-size:13.5px;">${esc(dev ? dev.displayName : e.hostname)}</div>
           <div class="dev-meta">${esc(e.mac)} · slot #${e.id}</div>
         </div>
-        <button class="btn-ghost" onclick="toggleInternet('${e.mac}', '${esc(e.hostname)}', false, false)">Unblock</button>
+        <button class="btn-ghost" onclick="toggleInternetByMac('${e.mac}', false, false)">Unblock</button>
       </div>
     `;
   }).join("") : '<div class="empty-box">No devices blocked from Internet.</div>';
@@ -836,11 +836,18 @@ async function toggleWifi(mac, block, isSelf) {
   await runWifi([{ mac, block }], block ? "Blocked from WiFi Access" : "Allowed on WiFi Access");
 }
 
-async function toggleInternet(mac, hostname, block, isSelf) {
+async function toggleInternetByMac(mac, block, isSelf) {
+  const dev = dashboard ? dashboard.devices.find(d => d.mac === mac) : null;
+  const hostname = dev ? dev.displayName : mac;
   if (block && isSelf) {
     if (!(await confirmSelf("Blocking THIS PC from Internet Access will cut your WAN connection (local LAN stays up)."))) return;
   }
   await runInternet([{ mac, hostname, block }], block ? "Blocked from Internet Access" : "Allowed on Internet Access");
+}
+
+function openNickModalByMac(mac) {
+  const dev = dashboard ? dashboard.devices.find(d => d.mac === mac) : null;
+  openNickModal(mac, dev ? (dev.customName || dev.displayName) : "");
 }
 
 async function toggleAllCamerasWifi(block) {
