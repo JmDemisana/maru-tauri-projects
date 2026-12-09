@@ -9,25 +9,26 @@
     --page-top: #18191A;
     --page-mid: #111315;
     --page-bottom: #0B0D0F;
-    --panel: #202327;
+    --panel: rgba(32, 35, 39, 0.94);
+    --panel-solid: #202327;
     --panel-alt: #242526;
     --panel-deep: #111213;
-    --border: #3A3B3C;
+    --border-soft: #3A3B3C;
     --border-strong: #4B4C4E;
     --accent: #2A7FFF;
     --accent-deep: #2374E1;
-    --accent-soft: rgba(35, 116, 225, 0.34);
+    --accent-soft: rgba(35, 116, 225, 0.42);
     --accent-border: rgba(62, 143, 255, 0.72);
-    --text: #E4E6EB;
-    --muted: #B0B3B8;
-    --faint: #82858B;
+    --text-strong: #E4E6EB;
+    --text-muted: #B0B3B8;
+    --text-faint: #82858B;
     --danger: #FF8D8D;
-    --danger-bg: rgba(220, 38, 38, 0.24);
-    --danger-border: rgba(248, 113, 113, 0.65);
+    --danger-bg: rgba(239, 68, 68, 0.20);
+    --danger-border: rgba(255, 141, 141, 0.55);
     --warn: #F5C065;
-    --warn-bg: rgba(217, 119, 6, 0.24);
-    --warn-border: rgba(245, 158, 11, 0.68);
-    --ok: #6FCF97;
+    --warn-bg: rgba(245, 158, 11, 0.18);
+    --warn-border: rgba(245, 192, 101, 0.58);
+    --success: #6FCF97;
   }
 
   * { box-sizing: border-box; border-radius: 0 !important; }
@@ -35,427 +36,459 @@
     margin: 0; height: 100%; overflow: hidden;
     font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
     background: linear-gradient(180deg, var(--page-top) 0%, var(--page-mid) 55%, var(--page-bottom) 100%);
-    color: var(--text);
-    font-size: 13px;
+    color: var(--text-strong);
+    font-size: 13.5px;
     user-select: none;
   }
 
-  .app-shell { display: flex; flex-direction: column; height: 100vh; }
+  .app { display: flex; flex-direction: column; height: 100vh; }
 
-  /* ===== Top Ribbon Bar (Maru Study dark_corporate parity, zero sidebar) ===== */
-  .ribbon {
-    display: flex; align-items: stretch; gap: 0;
-    background: var(--panel);
-    border-bottom: 1px solid var(--border);
-    padding: 6px 10px;
-    overflow-x: auto;
+  /* 3px Maru Study top sapphire bar */
+  .top-accent { height: 3px; background: var(--accent); flex-shrink: 0; }
+
+  /* MaruTopBar (matches Study MainActivity.kt) */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    height: 58px; padding: 0 18px;
+    background: var(--panel-deep);
+    border-bottom: 1px solid var(--border-soft);
     flex-shrink: 0;
   }
-  .ribbon-group {
-    display: flex; align-items: center; gap: 4px;
-    padding: 0 8px;
-  }
-  .ribbon-group:first-child { padding-left: 0; }
-  .ribbon-sep {
-    width: 1px; background: var(--border);
-    margin: 2px 4px; flex-shrink: 0;
+  .topbar-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .topbar-title { font-size: 16px; font-weight: 700; color: var(--text-strong); letter-spacing: -0.1px; }
+  .topbar-sub { font-size: 11px; color: var(--text-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Maru Study RibbonBar (Theme.kt lines 439-504) */
+  .ribbon {
+    display: flex; align-items: center; gap: 2px;
+    padding: 5px 12px;
+    background: var(--panel-deep);
+    border-bottom: 1px solid var(--border-soft);
+    overflow-x: auto; flex-shrink: 0;
   }
   .ribbon-btn {
-    display: inline-flex; align-items: center; gap: 6px;
-    height: 32px; padding: 0 11px;
-    background: transparent; color: var(--text);
-    border: 1px solid transparent;
-    font-size: 12.5px; font-weight: 500;
-    cursor: pointer; white-space: nowrap;
-    transition: background 110ms ease, border-color 110ms ease;
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 36px; padding: 0 11px;
+    background: transparent; color: var(--text-muted);
+    border: none; cursor: pointer;
+    font-size: 12.5px; font-weight: 600; white-space: nowrap;
+    transition: background 160ms ease, color 160ms ease;
   }
-  .ribbon-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.06);
-    border-color: var(--border);
-  }
-  .ribbon-btn.active {
-    background: var(--accent-soft);
-    border-color: var(--accent-border);
-    color: #FFFFFF;
-    font-weight: 600;
-  }
-  .ribbon-btn.danger-btn:hover:not(:disabled) {
-    background: var(--danger-bg);
-    border-color: var(--danger-border);
-    color: #FFD6D6;
-  }
-  .ribbon-btn.warn-btn:hover:not(:disabled) {
-    background: var(--warn-bg);
-    border-color: var(--warn-border);
-    color: #FDE7B2;
-  }
-  .ribbon-btn:disabled { opacity: 0.38; cursor: not-allowed; }
-  .ribbon-btn svg { width: 15px; height: 15px; flex-shrink: 0; fill: currentColor; }
+  .ribbon-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.05); color: var(--text-strong); }
+  .ribbon-btn.active { background: var(--accent-soft); color: var(--accent); }
+  .ribbon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .ribbon-btn svg { width: 17px; height: 17px; fill: currentColor; flex-shrink: 0; }
+  .ribbon-sep { width: 1px; height: 20px; background: var(--border-soft); margin: 0 6px; flex-shrink: 0; }
 
-  .ribbon-spacer { flex: 1; min-width: 12px; }
-  .ribbon-status {
-    display: flex; align-items: center; gap: 10px;
-    padding-left: 8px; white-space: nowrap; font-size: 12px; color: var(--muted);
-  }
-  .status-dot { width: 8px; height: 8px; display: inline-block; background: var(--faint); }
-  .status-dot.ok { background: var(--ok); }
-  .status-dot.err { background: var(--danger); }
-  .slot-tag {
-    padding: 3px 7px; border: 1px solid var(--border);
-    background: var(--panel-deep); font-size: 11.5px; color: var(--muted);
-  }
-  .slot-tag strong { color: var(--text); }
-
-  /* ===== Main Workspace ===== */
-  .workspace {
-    flex: 1; overflow-y: auto; padding: 14px 16px;
-    display: flex; flex-direction: column; gap: 12px;
+  /* Calm Centered Scroll Canvas (matches Maru Study HomeworkScreen / GradeSolverScreen) */
+  .scroll-area { flex: 1; overflow-y: auto; }
+  .content {
+    max-width: 920px; width: 100%;
+    margin: 0 auto;
+    padding: 16px 20px 36px;
+    display: flex; flex-direction: column; gap: 14px;
   }
 
-  .panel {
+  /* GlassCard */
+  .glass-card {
     background: var(--panel);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-soft);
   }
-  .panel-header {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  .divider { height: 1px; background: var(--border-soft); width: 100%; }
+
+  /* StatTiles (Theme.kt lines 326-344) */
+  .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .stat-tile { padding: 13px 14px; display: flex; flex-direction: column; gap: 5px; }
+  .stat-label { font-size: 9.5px; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase; color: var(--accent); }
+  .stat-label.danger { color: var(--danger); }
+  .stat-label.warn { color: var(--warn); }
+  .stat-val { font-size: 21px; font-weight: 700; color: var(--text-strong); }
+
+  /* SegmentedRow (Theme.kt lines 189-225) */
+  .segmented {
+    display: flex; gap: 3px; padding: 3px;
     background: var(--panel-deep);
-    border-bottom: 1px solid var(--border);
-    padding: 9px 12px;
+    border: 1px solid var(--border-soft);
   }
-  .panel-title { font-size: 13px; font-weight: 600; color: var(--text); letter-spacing: 0.01em; }
-  .panel-sub { font-size: 11.5px; color: var(--faint); }
+  .seg-btn {
+    flex: 1; padding: 9px 8px; border: none;
+    background: transparent; color: var(--text-muted);
+    font-size: 11px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;
+    cursor: pointer; white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--text-strong); }
+  .seg-btn.active { background: var(--accent-deep); color: #FFFFFF; }
 
-  /* ===== Toolbar & Inputs ===== */
-  .filter-bar {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-    background: var(--panel); border: 1px solid var(--border); padding: 8px 10px;
+  /* SectionLabel (Theme.kt lines 159-186) */
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-top: 4px;
   }
-  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .input {
-    height: 31px; padding: 0 10px;
-    background: var(--panel-deep); color: var(--text);
-    border: 1px solid var(--border);
-    font-size: 12.5px; outline: none;
+  .section-label {
+    font-size: 11px; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase;
+    color: var(--accent);
   }
-  .input:focus { border-color: var(--accent); }
-  .input::placeholder { color: var(--faint); }
+  .section-label.faint { color: var(--text-faint); }
+  .section-count { font-size: 11px; color: var(--text-faint); font-weight: 600; }
 
-  .btn {
-    height: 31px; padding: 0 12px;
-    background: var(--panel-alt); color: var(--text);
-    border: 1px solid var(--border-strong);
-    font-size: 12px; font-weight: 600; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  /* MaruTextField */
+  .maru-input {
+    width: 100%; height: 38px; padding: 0 12px;
+    background: var(--panel-deep); color: var(--text-strong);
+    border: 1px solid var(--border-soft);
+    font-size: 13.5px; outline: none;
   }
-  .btn:hover:not(:disabled) { border-color: var(--accent); background: #2B3038; }
-  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
-  .btn.primary:hover:not(:disabled) { background: var(--accent-deep); border-color: var(--accent-deep); }
-  .btn.filter-active { background: var(--accent-soft); border-color: var(--accent-border); color: #FFFFFF; }
+  .maru-input:focus { border-color: var(--accent-border); }
+  .maru-input::placeholder { color: var(--text-faint); }
 
-  /* Toggle buttons for the 2 distinct block types */
-  .toggle-btn {
-    height: 28px; padding: 0 10px; min-width: 118px;
-    background: var(--panel-deep); color: var(--muted);
-    border: 1px solid var(--border);
-    font-size: 11.5px; font-weight: 600; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  /* MaruPrimaryButton & MaruGhostButton */
+  .btn-primary {
+    height: 36px; padding: 0 16px;
+    background: var(--accent-deep); color: #FFFFFF;
+    border: none; font-size: 12.5px; font-weight: 700; letter-spacing: 0.3px;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 7px;
   }
-  .toggle-btn:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
-  .toggle-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .toggle-btn.wifi-blocked {
-    background: var(--danger-bg);
-    border-color: var(--danger-border);
-    color: var(--danger);
-  }
-  .toggle-btn.net-blocked {
-    background: var(--warn-bg);
-    border-color: var(--warn-border);
-    color: var(--warn);
-  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent); }
+  .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 
-  /* ===== Devices Table ===== */
-  .table-wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; }
-  th {
-    text-align: left; padding: 8px 10px;
-    background: var(--panel-deep); color: var(--muted);
-    border-bottom: 1px solid var(--border);
-    font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+  .btn-ghost {
+    height: 32px; padding: 0 12px;
+    background: transparent; color: var(--text-strong);
+    border: 1px solid var(--border-soft);
+    font-size: 11.5px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .btn-ghost:hover:not(:disabled) { border-color: var(--accent-border); color: #FFFFFF; }
+  .btn-ghost:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-ghost.danger { border-color: var(--danger-border); color: var(--danger); }
+  .btn-ghost.warn { border-color: var(--warn-border); color: var(--warn); }
+
+  /* TagLabel (Theme.kt lines 539-559) */
+  .tag {
+    display: inline-block; padding: 2px 6px;
+    border: 1px solid var(--border-soft);
+    background: var(--panel-deep);
+    color: var(--text-muted);
+    font-size: 9.5px; font-weight: 700; letter-spacing: 0.7px; text-transform: uppercase;
     white-space: nowrap;
   }
-  td {
-    padding: 9px 10px; border-bottom: 1px solid #2A2D31;
-    vertical-align: middle;
-  }
-  tr:hover td { background: rgba(255, 255, 255, 0.025); }
-  tr.row-blocked td { background: rgba(220, 38, 38, 0.06); }
-  .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; user-select: text; }
-  .dev-name { font-weight: 600; color: var(--text); font-size: 13px; }
-  .dev-sub { font-size: 11.5px; color: var(--faint); margin-top: 2px; }
-  .tag {
-    display: inline-block; padding: 1px 6px; font-size: 10.5px; font-weight: 600;
-    border: 1px solid var(--border); background: var(--panel-deep); color: var(--muted);
-    margin-left: 6px; vertical-align: middle;
-  }
-  .tag.self { border-color: var(--accent-border); background: var(--accent-soft); color: #DCEBFF; }
-  .tag.ssid { color: #A5C8FF; border-color: #2B456E; background: rgba(42, 127, 255, 0.14); }
-  .tag.offline { color: var(--faint); border-color: #333538; }
-  .icon-btn {
-    background: transparent; border: 1px solid transparent; color: var(--faint);
-    cursor: pointer; padding: 2px 5px; font-size: 11px; margin-left: 4px;
-  }
-  .icon-btn:hover { color: var(--text); border-color: var(--border); background: var(--panel-deep); }
+  .tag.accent { border-color: var(--accent-border); color: #B4D4FF; background: rgba(42, 127, 255, 0.16); }
+  .tag.ok { border-color: rgba(111, 207, 151, 0.45); color: var(--success); }
+  .tag.danger { border-color: var(--danger-border); color: var(--danger); background: var(--danger-bg); }
+  .tag.warn { border-color: var(--warn-border); color: var(--warn); background: var(--warn-bg); }
 
-  /* ===== Dual Blacklist Grid ===== */
-  .dual-grid {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
+  /* Device Card (replaces confusing table!) */
+  .card-stack { display: flex; flex-direction: column; gap: 9px; }
+  .device-card {
+    padding: 13px 15px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    transition: border-color 140ms ease;
   }
-  @media (max-width: 900px) { .dual-grid { grid-template-columns: 1fr; } }
-  .rule-item {
+  .device-card:hover { border-color: var(--border-strong); }
+  .device-card.is-wifi-blocked { border-color: var(--danger-border); background: rgba(45, 24, 27, 0.78); }
+  .device-card.is-net-blocked { border-color: var(--warn-border); }
+
+  .dev-left { display: flex; align-items: center; gap: 13px; min-width: 0; flex: 1; }
+  .dev-icon {
+    width: 38px; height: 38px; flex-shrink: 0;
+    background: var(--panel-deep); border: 1px solid var(--border-soft);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--accent);
+  }
+  .dev-icon.offline { color: var(--text-faint); }
+  .dev-icon svg { width: 19px; height: 19px; fill: currentColor; }
+
+  .dev-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+  .dev-title-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .dev-title { font-size: 14.5px; font-weight: 700; color: var(--text-strong); }
+  .dev-meta { font-size: 11.5px; color: var(--text-faint); font-family: Consolas, "Cascadia Mono", monospace; user-select: text; }
+
+  /* Two Crystal-Clear Access Controls on the Right */
+  .dev-controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .access-btn {
+    display: flex; flex-direction: column; align-items: flex-start; justify-content: center;
+    min-width: 112px; height: 42px; padding: 0 11px;
+    background: var(--panel-deep);
+    border: 1px solid var(--border-soft);
+    cursor: pointer; text-align: left;
+    transition: border-color 140ms ease, background 140ms ease;
+  }
+  .access-btn:hover:not(:disabled) { border-color: var(--border-strong); }
+  .access-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .access-k { font-size: 9px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: var(--text-faint); }
+  .access-v { font-size: 12px; font-weight: 700; color: var(--success); margin-top: 2px; display: flex; align-items: center; gap: 5px; }
+  .dot { width: 6px; height: 6px; display: inline-block; background: var(--success); }
+
+  .access-btn.wifi-off { background: var(--danger-bg); border-color: var(--danger-border); }
+  .access-btn.wifi-off .access-v { color: var(--danger); }
+  .access-btn.wifi-off .dot { background: var(--danger); }
+
+  .access-btn.net-off { background: var(--warn-bg); border-color: var(--warn-border); }
+  .access-btn.net-off .access-v { color: var(--warn); }
+  .access-btn.net-off .dot { background: var(--warn); }
+
+  .edit-icon-btn {
+    width: 36px; height: 42px;
+    background: var(--panel-deep); border: 1px solid var(--border-soft);
+    color: var(--text-muted); cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .edit-icon-btn:hover { border-color: var(--accent-border); color: var(--text-strong); }
+  .edit-icon-btn svg { width: 16px; height: 16px; fill: currentColor; }
+
+  /* Collapsible InfoPanel (Theme.kt lines 387-431) */
+  .info-toggle {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 13px; cursor: pointer; font-size: 11.5px; font-weight: 600; color: var(--text-muted);
+  }
+  .info-body { padding: 11px 13px; display: none; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+  .info-body.open { display: flex; }
+
+  /* Blacklists view */
+  .dual-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 780px) {
+    .dual-grid { grid-template-columns: 1fr; }
+    .device-card { flex-direction: column; align-items: stretch; }
+    .dev-controls { justify-content: flex-end; }
+  }
+  .bl-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 9px 12px; border-bottom: 1px solid #2A2D31;
-  }
-  .rule-item:last-child { border-bottom: none; }
-
-  /* ===== Login Card ===== */
-  .login-wrap {
-    max-width: 460px; width: 100%; margin: 28px auto;
-  }
-  .form-body { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
-  .field .input { width: 100%; height: 34px; }
-  .pw-row { display: flex; gap: 6px; }
-  .pw-row .input { flex: 1; }
-  .check-row { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
-  .err-box {
-    padding: 9px 11px; background: var(--danger-bg); border: 1px solid var(--danger-border);
-    color: #FFD6D6; font-size: 12px; display: none;
+    padding: 10px 13px; border-top: 1px solid var(--border-soft);
   }
 
-  /* ===== Modal & Toast ===== */
-  .modal-backdrop {
+  /* Login Form */
+  .login-card { max-width: 460px; width: 100%; margin: 20px auto; }
+  .form-pad { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .field-lbl { font-size: 10.5px; font-weight: 700; letter-spacing: 0.9px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 5px; display: block; }
+  .err-banner { padding: 10px 12px; background: var(--danger-bg); border: 1px solid var(--danger-border); color: var(--danger); font-size: 12px; display: none; }
+
+  /* Modals & Toast */
+  .modal-bg {
     position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72);
     display: none; align-items: center; justify-content: center; z-index: 100;
   }
-  .modal-card {
-    width: 420px; max-width: 92vw; background: var(--panel); border: 1px solid var(--border-strong);
-  }
+  .modal { width: 420px; max-width: 92vw; background: var(--panel-solid); border: 1px solid var(--border-strong); }
   .toast {
-    position: fixed; bottom: 14px; right: 16px; z-index: 120;
+    position: fixed; bottom: 16px; right: 18px; z-index: 120;
     background: var(--panel-deep); border: 1px solid var(--accent-border);
-    color: var(--text); padding: 9px 14px; font-size: 12.5px; display: none;
+    color: var(--text-strong); padding: 10px 15px; font-size: 12.5px; display: none;
     max-width: 460px;
   }
-  .toast.error { border-color: var(--danger-border); color: #FFD6D6; }
-  .empty { padding: 32px 16px; text-align: center; color: var(--faint); font-size: 13px; }
+  .toast.err { border-color: var(--danger-border); color: var(--danger); }
+  .empty-box { padding: 20px; color: var(--text-muted); font-size: 13px; }
+  .row { display: flex; align-items: center; gap: 8px; }
 </style>
 </head>
 <body>
-<div class="app-shell">
-  <!-- ===== TOP RIBBON BAR (NO SIDEBAR) ===== -->
+<div class="app">
+  <div class="top-accent"></div>
+
+  <!-- MaruTopBar -->
+  <div class="topbar">
+    <div class="topbar-left">
+      <div class="topbar-title">Dito Wireless Management</div>
+      <div id="topSubtitle" class="topbar-sub">Sign in to manage WiFi &amp; Internet access</div>
+    </div>
+    <span id="connTag" class="tag">NOT CONNECTED</span>
+  </div>
+
+  <!-- Maru Study RibbonBar (NO SIDEBAR) -->
   <div class="ribbon">
-    <div class="ribbon-group">
-      <button id="tabDevices" class="ribbon-btn active" onclick="switchView('devices')">
-        <svg viewBox="0 0 24 24"><path d="M4 6h16v10H4V6zm-2 12h20v2H2v-2z"/></svg>
-        Devices
-      </button>
-      <button id="tabBlacklists" class="ribbon-btn" onclick="switchView('blacklists')">
-        <svg viewBox="0 0 24 24"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm0 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z"/></svg>
-        Blacklists
-      </button>
-      <button id="tabLogin" class="ribbon-btn" onclick="switchView('login')">
-        <svg viewBox="0 0 24 24"><path d="M12.65 10A5.99 5.99 0 0 0 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/></svg>
-        Router Login
-      </button>
-    </div>
+    <button id="tabDevices" class="ribbon-btn active" onclick="switchView('devices')">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16v10H4V6zm-2 12h20v2H2v-2z"/></svg>
+      Devices
+    </button>
+    <button id="tabBlacklists" class="ribbon-btn" onclick="switchView('blacklists')">
+      <svg viewBox="0 0 24 24"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3z"/></svg>
+      Blacklists
+    </button>
+    <button id="tabLogin" class="ribbon-btn" onclick="switchView('login')">
+      <svg viewBox="0 0 24 24"><path d="M12.65 10A5.99 5.99 0 0 0 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/></svg>
+      Router Login
+    </button>
 
     <div class="ribbon-sep"></div>
 
-    <div class="ribbon-group">
-      <button id="btnRefresh" class="ribbon-btn" onclick="refreshRouter(true)">
-        <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
-        Refresh
-      </button>
-      <button id="btnAutoRefresh" class="ribbon-btn active" onclick="toggleAutoRefresh()">
-        Auto 10s
-      </button>
-      <button class="ribbon-btn" onclick="openRawAdmin()">
-        <svg viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>
-        DITO Admin
-      </button>
-    </div>
-
-    <div class="ribbon-sep"></div>
-
-    <div class="ribbon-group">
-      <button id="bulkWifiBlock" class="ribbon-btn danger-btn" disabled onclick="bulkWifi(true)">Block WiFi</button>
-      <button id="bulkWifiUnblock" class="ribbon-btn" disabled onclick="bulkWifi(false)">Unblock WiFi</button>
-      <button id="bulkNetBlock" class="ribbon-btn warn-btn" disabled onclick="bulkInternet(true)">Block Internet</button>
-      <button id="bulkNetUnblock" class="ribbon-btn" disabled onclick="bulkInternet(false)">Unblock Internet</button>
-    </div>
-
-    <div class="ribbon-spacer"></div>
-
-    <div class="ribbon-status">
-      <span id="connDot" class="status-dot"></span>
-      <span id="connText">Not connected</span>
-      <span class="slot-tag">WiFi <strong id="wifiSlots">0/8</strong></span>
-      <span class="slot-tag">Internet <strong id="netSlots">0/64</strong></span>
-    </div>
+    <button class="ribbon-btn" onclick="refreshRouter(true, true)">
+      <svg viewBox="0 0 24 24"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>
+      Scan Names
+    </button>
+    <button id="btnAuto" class="ribbon-btn active" onclick="toggleAutoRefresh()">
+      <svg viewBox="0 0 24 24"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></svg>
+      Auto 10s
+    </button>
+    <button class="ribbon-btn" onclick="openRawAdmin()">
+      <svg viewBox="0 0 24 24"><path d="M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/></svg>
+      DITO Admin
+    </button>
   </div>
 
-  <!-- ===== MAIN WORKSPACE ===== -->
-  <div class="workspace">
-    <!-- VIEW 1: DEVICES -->
-    <div id="viewDevices" style="display:flex;flex-direction:column;gap:12px;">
-      <div class="filter-bar">
-        <div class="row" style="flex:1;min-width:240px;">
-          <input id="searchInput" class="input" style="width:280px;max-width:100%;" placeholder="Search name, hostname, IP, or MAC..." oninput="renderDevices()">
-          <div id="filterPills" class="row"></div>
-        </div>
-        <div class="row" style="font-size:12px;color:var(--faint);">
-          <span id="deviceCountLabel">0 devices</span>
-        </div>
-      </div>
+  <!-- Main Scroll Workspace -->
+  <div class="scroll-area">
+    <div class="content">
 
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <div class="panel-title">All Network Devices</div>
-            <div class="panel-sub">Block WiFi disconnects from WiFi completely (8 slots). Block Internet cuts WAN access while keeping local LAN (64 slots).</div>
+      <!-- VIEW 1: DEVICES -->
+      <div id="viewDevices" style="display:flex;flex-direction:column;gap:14px;">
+        <!-- 3 StatTiles -->
+        <div class="stats-grid">
+          <div class="glass-card stat-tile">
+            <div class="stat-label">Online Devices</div>
+            <div id="statOnline" class="stat-val">0</div>
           </div>
-          <span id="selectedBadge" class="slot-tag" style="display:none;">0 selected</span>
+          <div class="glass-card stat-tile">
+            <div class="stat-label danger">Blocked from WiFi</div>
+            <div id="statWifi" class="stat-val">0 / 8</div>
+          </div>
+          <div class="glass-card stat-tile">
+            <div class="stat-label warn">Blocked from Internet</div>
+            <div id="statInternet" class="stat-val">0 / 64</div>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th style="width:34px;"><input type="checkbox" id="checkAll" onchange="toggleSelectAll(this.checked)"></th>
-                <th>Device</th>
-                <th>IP &amp; Network</th>
-                <th>MAC Address</th>
-                <th>WiFi Access</th>
-                <th>Internet Access</th>
-              </tr>
-            </thead>
-            <tbody id="devicesBody">
-              <tr><td colspan="6" class="empty">Sign in on the Router Login tab to load devices from your DITO router.</td></tr>
-            </tbody>
-          </table>
+
+        <!-- SegmentedRow + Search -->
+        <div class="segmented">
+          <button id="segAll" class="seg-btn active" onclick="setFilter('all')">All</button>
+          <button id="segOnline" class="seg-btn" onclick="setFilter('online')">Online</button>
+          <button id="segWifi" class="seg-btn" onclick="setFilter('wifi')">WiFi Blocked</button>
+          <button id="segNet" class="seg-btn" onclick="setFilter('internet')">Internet Blocked</button>
+        </div>
+
+        <input id="searchInput" class="maru-input" placeholder="Search device name, model, IP, SSID, or MAC..." oninput="renderDevices()">
+
+        <!-- Collapsible Maru Study InfoPanel -->
+        <div class="glass-card">
+          <div class="info-toggle" onclick="toggleInfo()">
+            <span>How WiFi Block vs Internet Block works</span>
+            <span id="infoArrow">Show</span>
+          </div>
+          <div id="infoBody" class="info-body">
+            <div class="divider" style="margin-bottom:4px;"></div>
+            <div><strong style="color:var(--danger);">WiFi Access: Blocked</strong> kicks the device off your DITO WiFi completely (blocks both local WiFi and Internet, up to 8 devices).</div>
+            <div><strong style="color:var(--warn);">Internet: Blocked</strong> cuts off outbound Internet and cloud servers while keeping local WiFi active (up to 64 devices).</div>
+            <div>Click <strong>Scan Names</strong> anytime in the ribbon to probe friendly names via SSDP, Chromecast, Printer HTTP, NetBIOS, and Linklemo LAN discovery.</div>
+          </div>
+        </div>
+
+        <!-- Device Card Sections -->
+        <div id="deviceSections" style="display:flex;flex-direction:column;gap:14px;">
+          <div class="glass-card empty-box">Sign in on the <strong>Router Login</strong> tab to load your DITO router devices.</div>
         </div>
       </div>
-    </div>
 
-    <!-- VIEW 2: BLACKLISTS -->
-    <div id="viewBlacklists" style="display:none;">
-      <div class="dual-grid">
-        <!-- WiFi Access Blacklist -->
-        <div class="panel">
-          <div class="panel-header">
+      <!-- VIEW 2: BLACKLISTS -->
+      <div id="viewBlacklists" style="display:none;">
+        <div class="dual-grid">
+          <div class="glass-card">
+            <div style="padding:13px 14px;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div class="section-label" style="color:var(--danger);">WiFi Access Blacklist</div>
+                <div id="blWifiSub" style="font-size:11.5px;color:var(--text-faint);margin-top:2px;">0 of 8 slots used</div>
+              </div>
+              <span id="blWifiMode" class="tag">OFF</span>
+            </div>
+            <div class="divider"></div>
+            <div class="row" style="padding:10px 13px;background:var(--panel-deep);">
+              <input id="manualWifiMac" class="maru-input" style="height:34px;font-family:Consolas,monospace;" placeholder="Add MAC (e.g. C8:47:8C:A4:05:12)">
+              <button class="btn-primary" style="height:34px;" onclick="addManualWifi()">Block</button>
+            </div>
+            <div id="blWifiList"></div>
+          </div>
+
+          <div class="glass-card">
+            <div style="padding:13px 14px;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div class="section-label" style="color:var(--warn);">Internet Access Blacklist</div>
+                <div id="blNetSub" style="font-size:11.5px;color:var(--text-faint);margin-top:2px;">0 of 64 slots used</div>
+              </div>
+              <span id="blNetMode" class="tag">OFF</span>
+            </div>
+            <div class="divider"></div>
+            <div class="row" style="padding:10px 13px;background:var(--panel-deep);">
+              <input id="manualNetMac" class="maru-input" style="height:34px;font-family:Consolas,monospace;flex:1.2;" placeholder="Add MAC">
+              <input id="manualNetName" class="maru-input" style="height:34px;flex:1;" placeholder="Label">
+              <button class="btn-primary" style="height:34px;" onclick="addManualInternet()">Block</button>
+            </div>
+            <div id="blNetList"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 3: ROUTER LOGIN -->
+      <div id="viewLogin" style="display:none;">
+        <div class="glass-card login-card">
+          <div style="padding:14px 16px;">
+            <div class="section-label">DITO Home WiFi</div>
+            <div style="font-size:18px;font-weight:700;margin-top:3px;">Router Login</div>
+            <div style="font-size:12px;color:var(--text-faint);margin-top:2px;">Credentials are only saved locally on your PC if checked.</div>
+          </div>
+          <div class="divider"></div>
+          <form class="form-pad" onsubmit="doConnect(event)">
+            <div id="loginErr" class="err-banner"></div>
             <div>
-              <div class="panel-title">Block from WiFi Access (<span id="blWifiCount">0 / 8</span>)</div>
-              <div class="panel-sub">Kicks device completely off WiFi (no LAN, no Internet).</div>
+              <label class="field-lbl" for="routerUrl">Router URL</label>
+              <input id="routerUrl" class="maru-input" style="font-family:Consolas,monospace;" value="http://192.168.8.1" required>
             </div>
-            <span id="blWifiMode" class="slot-tag">acl_disable</span>
-          </div>
-          <div class="row" style="padding:10px 12px;border-bottom:1px solid var(--border);background:var(--panel-alt);">
-            <input id="manualWifiMac" class="input mono" style="flex:1;" placeholder="MAC address (e.g. C8:47:8C:A4:05:12)">
-            <button class="btn primary" onclick="addManualWifi()">Block WiFi</button>
-          </div>
-          <div id="wifiBlacklistRows"><div class="empty">No MACs blocked from WiFi.</div></div>
-        </div>
-
-        <!-- Internet Access Blacklist -->
-        <div class="panel">
-          <div class="panel-header">
             <div>
-              <div class="panel-title">Block from Internet Access (<span id="blNetCount">0 / 64</span>)</div>
-              <div class="panel-sub">Blocks outbound Internet/WAN while keeping local LAN access.</div>
+              <label class="field-lbl" for="routerUser">Username</label>
+              <input id="routerUser" class="maru-input" value="admin" required>
             </div>
-            <span id="blNetMode" class="slot-tag">disablefilter</span>
-          </div>
-          <div class="row" style="padding:10px 12px;border-bottom:1px solid var(--border);background:var(--panel-alt);">
-            <input id="manualNetMac" class="input mono" style="flex:1.2;" placeholder="MAC address">
-            <input id="manualNetName" class="input" style="flex:1;" placeholder="Label (optional)">
-            <button class="btn primary" onclick="addManualInternet()">Block Internet</button>
-          </div>
-          <div id="netBlacklistRows"><div class="empty">No MACs blocked from Internet.</div></div>
+            <div>
+              <label class="field-lbl" for="routerPass">Password</label>
+              <div class="row">
+                <input id="routerPass" class="maru-input" type="password" placeholder="Enter router admin password" required>
+                <button type="button" class="btn-ghost" style="height:38px;" onclick="togglePass()">Show</button>
+              </div>
+            </div>
+            <label class="row" style="font-size:12.5px;color:var(--text-muted);cursor:pointer;">
+              <input id="rememberCreds" type="checkbox">
+              Remember credentials locally on this PC
+            </label>
+            <div class="row" style="justify-content:space-between;margin-top:4px;">
+              <button type="button" class="btn-ghost" onclick="openRawAdmin()">Open Raw DITO Admin</button>
+              <button id="connectBtn" type="submit" class="btn-primary">Connect</button>
+            </div>
+          </form>
         </div>
       </div>
-    </div>
 
-    <!-- VIEW 3: ROUTER LOGIN -->
-    <div id="viewLogin" style="display:none;">
-      <div class="login-wrap panel">
-        <div class="panel-header">
-          <div>
-            <div class="panel-title">DITO Home WiFi Router Login</div>
-            <div class="panel-sub">Credentials stay strictly local on this PC.</div>
-          </div>
-        </div>
-        <form class="form-body" onsubmit="doConnect(event)">
-          <div id="loginErr" class="err-box"></div>
-          <div class="field">
-            <label for="routerUrl">Router Address</label>
-            <input id="routerUrl" class="input mono" value="http://192.168.8.1" required>
-          </div>
-          <div class="field">
-            <label for="routerUser">Username</label>
-            <input id="routerUser" class="input" value="admin" autocomplete="username" required>
-          </div>
-          <div class="field">
-            <label for="routerPass">Password</label>
-            <div class="pw-row">
-              <input id="routerPass" class="input" type="password" placeholder="Enter router admin password" autocomplete="current-password" required>
-              <button type="button" class="btn" onclick="togglePassVisibility()">Show</button>
-            </div>
-          </div>
-          <label class="check-row">
-            <input id="rememberCreds" type="checkbox">
-            Remember credentials locally on this PC
-          </label>
-          <div class="row" style="justify-content:space-between;margin-top:4px;">
-            <button type="button" class="btn" onclick="openRawAdmin()">Open Raw DITO Admin</button>
-            <button id="connectBtn" type="submit" class="btn primary">Connect</button>
-          </div>
-        </form>
+    </div>
+  </div>
+</div>
+
+<!-- Rename Modal -->
+<div id="nickModal" class="modal-bg">
+  <div class="modal">
+    <div style="padding:14px 16px;display:flex;justify-content:space-between;align-items:center;">
+      <div style="font-weight:700;font-size:15px;">Rename Device</div>
+      <span id="nickMac" class="tag"></span>
+    </div>
+    <div class="divider"></div>
+    <div class="form-pad">
+      <div>
+        <label class="field-lbl" for="nickInput">Custom Name (blank resets to auto detected)</label>
+        <input id="nickInput" class="maru-input" placeholder="e.g. Camera 1, House TV, Mom's Phone">
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn-ghost" onclick="closeNickModal()">Cancel</button>
+        <button class="btn-primary" onclick="saveNickModal()">Save</button>
       </div>
     </div>
   </div>
 </div>
 
-<!-- Nickname Modal -->
-<div id="nickModal" class="modal-backdrop">
-  <div class="modal-card">
-    <div class="panel-header">
-      <div class="panel-title">Set Device Nickname</div>
-      <span id="nickMac" class="mono" style="font-size:11.5px;color:var(--faint);"></span>
+<!-- Confirm Self Lockout Modal -->
+<div id="confirmModal" class="modal-bg">
+  <div class="modal">
+    <div style="padding:14px 16px;">
+      <div class="section-label" style="color:var(--danger);">Safety Check</div>
+      <div style="font-weight:700;font-size:15px;margin-top:2px;">Block This PC?</div>
     </div>
-    <div class="form-body">
-      <div class="field">
-        <label for="nickInput">Friendly Label (leave blank to clear)</label>
-        <input id="nickInput" class="input" placeholder="e.g. Living Room Camera, Mom's Phone">
-      </div>
+    <div class="divider"></div>
+    <div class="form-pad">
+      <div id="confirmText" style="color:var(--text-muted);line-height:1.5;font-size:13px;"></div>
       <div class="row" style="justify-content:flex-end;">
-        <button class="btn" onclick="closeNickModal()">Cancel</button>
-        <button class="btn primary" onclick="saveNickModal()">Save</button>
-      </div>
-    </div>
-  </div>
-</div>
-
-<!-- Self-Lockout Confirmation Modal -->
-<div id="confirmModal" class="modal-backdrop">
-  <div class="modal-card">
-    <div class="panel-header">
-      <div class="panel-title" style="color:var(--danger);">Confirm Action on This PC</div>
-    </div>
-    <div class="form-body">
-      <div id="confirmText" style="color:var(--muted);line-height:1.45;"></div>
-      <div class="row" style="justify-content:flex-end;">
-        <button class="btn" onclick="closeConfirmModal(false)">Cancel</button>
-        <button class="btn primary" style="background:#B91C1C;border-color:#B91C1C;" onclick="closeConfirmModal(true)">Proceed Anyway</button>
+        <button class="btn-ghost" onclick="closeConfirm(false)">Cancel</button>
+        <button class="btn-primary" style="background:#B91C1C;" onclick="closeConfirm(true)">Proceed</button>
       </div>
     </div>
   </div>
@@ -466,12 +499,9 @@
 <script>
 const invoke = window.__TAURI__.core.invoke;
 
-let appConfig = { routerUrl: "http://192.168.8.1", username: "admin", password: "", rememberCredentials: false, deviceNames: {} };
-let localIp = "";
-let routerState = null;
+let dashboard = null;
 let currentView = "devices";
 let activeFilter = "all";
-let selectedMacs = new Set();
 let autoRefresh = true;
 let autoTimer = null;
 let busy = false;
@@ -482,16 +512,16 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
 }
 
-function showToast(msg, isError = false) {
+function showToast(msg, isErr = false) {
   const t = document.getElementById("toast");
   t.textContent = msg;
-  t.className = isError ? "toast error" : "toast";
+  t.className = isErr ? "toast err" : "toast";
   t.style.display = "block";
-  clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => { t.style.display = "none"; }, 3400);
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => { t.style.display = "none"; }, 3400);
 }
 
-function formatUptime(sec) {
+function fmtUptime(sec) {
   if (!sec || sec <= 0) return "";
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
@@ -500,401 +530,339 @@ function formatUptime(sec) {
   return `${m}m`;
 }
 
-function switchView(view) {
-  currentView = view;
-  document.getElementById("viewDevices").style.display = view === "devices" ? "flex" : "none";
-  document.getElementById("viewBlacklists").style.display = view === "blacklists" ? "block" : "none";
-  document.getElementById("viewLogin").style.display = view === "login" ? "block" : "none";
-  document.getElementById("tabDevices").classList.toggle("active", view === "devices");
-  document.getElementById("tabBlacklists").classList.toggle("active", view === "blacklists");
-  document.getElementById("tabLogin").classList.toggle("active", view === "login");
+function catIcon(cat) {
+  switch (cat) {
+    case "camera": return '<svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg>';
+    case "tv": return '<svg viewBox="0 0 24 24"><path d="M21 3H3a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5v2h8v-2h5a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2zm0 14H3V5h18v12z"/></svg>';
+    case "printer": return '<svg viewBox="0 0 24 24"><path d="M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"/></svg>';
+    case "pc": return '<svg viewBox="0 0 24 24"><path d="M20 18c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z"/></svg>';
+    case "tablet": return '<svg viewBox="0 0 24 24"><path d="M21 4H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h18c1.1 0 1.99-.9 1.99-2L23 6c0-1.1-.9-2-2-2zm-2 14H5V6h14v12z"/></svg>';
+    case "phone": return '<svg viewBox="0 0 24 24"><path d="M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z"/></svg>';
+    default: return '<svg viewBox="0 0 24 24"><path d="M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3a4.237 4.237 0 0 0-6 0zm-4-4l2 2a7.074 7.074 0 0 1 10 0l2-2C15.14 9.14 8.87 9.14 5 13z"/></svg>';
+  }
 }
 
-function togglePassVisibility() {
-  const inp = document.getElementById("routerPass");
-  inp.type = inp.type === "password" ? "text" : "password";
+function switchView(v) {
+  currentView = v;
+  document.getElementById("viewDevices").style.display = v === "devices" ? "flex" : "none";
+  document.getElementById("viewBlacklists").style.display = v === "blacklists" ? "block" : "none";
+  document.getElementById("viewLogin").style.display = v === "login" ? "block" : "none";
+  document.getElementById("tabDevices").classList.toggle("active", v === "devices");
+  document.getElementById("tabBlacklists").classList.toggle("active", v === "blacklists");
+  document.getElementById("tabLogin").classList.toggle("active", v === "login");
+}
+
+function toggleInfo() {
+  const b = document.getElementById("infoBody");
+  const open = b.classList.toggle("open");
+  document.getElementById("infoArrow").textContent = open ? "Hide" : "Show";
+}
+
+function togglePass() {
+  const i = document.getElementById("routerPass");
+  i.type = i.type === "password" ? "text" : "password";
+}
+
+function setFilter(f) {
+  activeFilter = f;
+  ["All", "Online", "Wifi", "Net"].forEach(k => {
+    const map = { All: "all", Online: "online", Wifi: "wifi", Net: "internet" };
+    document.getElementById("seg" + k).classList.toggle("active", map[k] === f);
+  });
+  renderDevices();
 }
 
 function toggleAutoRefresh() {
   autoRefresh = !autoRefresh;
-  document.getElementById("btnAutoRefresh").classList.toggle("active", autoRefresh);
-  resetAutoTimer();
+  document.getElementById("btnAuto").classList.toggle("active", autoRefresh);
+  resetTimer();
 }
 
-function resetAutoTimer() {
+function resetTimer() {
   clearInterval(autoTimer);
   if (autoRefresh) {
     autoTimer = setInterval(() => {
-      if (routerState && routerState.connected && !busy && currentView !== "login") {
-        refreshRouter(false);
-      }
+      if (dashboard && !busy && currentView !== "login") refreshRouter(false, false);
     }, 10000);
   }
 }
 
 async function openRawAdmin() {
-  try {
-    await invoke("open_dito_admin");
-  } catch (e) {
-    showToast(String(e), true);
-  }
+  try { await invoke("open_dito_admin"); } catch (e) { showToast(String(e), true); }
 }
 
 async function doConnect(ev) {
   if (ev) ev.preventDefault();
-  const url = document.getElementById("routerUrl").value.trim();
-  const user = document.getElementById("routerUser").value.trim();
-  const pass = document.getElementById("routerPass").value;
+  const routerUrl = document.getElementById("routerUrl").value.trim();
+  const username = document.getElementById("routerUser").value.trim();
+  const password = document.getElementById("routerPass").value;
   const remember = document.getElementById("rememberCreds").checked;
-  const errBox = document.getElementById("loginErr");
+  const err = document.getElementById("loginErr");
   const btn = document.getElementById("connectBtn");
-  errBox.style.display = "none";
+  err.style.display = "none";
   btn.disabled = true;
-  btn.textContent = "Connecting...";
+  btn.textContent = "Connecting & Scanning...";
   try {
-    routerState = await invoke("dito_connect", { routerUrl: url, username: user, password: pass, remember });
-    appConfig.routerUrl = url;
-    appConfig.username = user;
-    appConfig.rememberCredentials = remember;
-    updateAllViews();
+    dashboard = await invoke("dito_connect", { routerUrl, username, password, remember });
+    updateAll();
     switchView("devices");
-    showToast(`Connected to DITO router (${routerState.hosts.length} online devices)`);
+    showToast(`Connected · detected ${dashboard.devices.filter(d => d.online).length} online devices`);
   } catch (e) {
-    errBox.textContent = String(e);
-    errBox.style.display = "block";
-    setConnStatus(false, "Login failed");
+    err.textContent = String(e);
+    err.style.display = "block";
+    document.getElementById("connTag").textContent = "LOGIN FAILED";
+    document.getElementById("connTag").className = "tag danger";
   } finally {
     btn.disabled = false;
     btn.textContent = "Connect";
   }
 }
 
-async function refreshRouter(manual = false) {
+async function refreshRouter(manual = false, rescanNames = false) {
   if (busy) return;
-  if (!routerState || !routerState.connected) {
+  if (!dashboard) {
     if (manual) switchView("login");
     return;
   }
   busy = true;
   try {
-    routerState = await invoke("dito_refresh");
-    updateAllViews();
-    if (manual) showToast("Refreshed router devices & blacklists");
+    dashboard = await invoke("dito_refresh", { rescanNames });
+    updateAll();
+    if (manual) showToast(rescanNames ? "Scanned local device names & refreshed router" : "Refreshed");
   } catch (e) {
-    setConnStatus(false, "Disconnected");
     if (manual) showToast(String(e), true);
   } finally {
     busy = false;
   }
 }
 
-function setConnStatus(ok, text) {
-  const dot = document.getElementById("connDot");
-  dot.className = ok ? "status-dot ok" : "status-dot err";
-  document.getElementById("connText").textContent = text;
-}
+function updateAll() {
+  if (!dashboard) return;
+  const r = dashboard.router;
+  const onlineCount = dashboard.devices.filter(d => d.online).length;
+  const wifiCount = r.wifiBlacklist.length;
+  const netCount = r.internetBlacklist.filter(e => e.enabled).length;
 
-function buildUnifiedDevices() {
-  if (!routerState) return [];
-  const wifiSet = new Set((routerState.wifiBlacklist || []).map(m => m.toUpperCase()));
-  const netMap = new Map();
-  (routerState.internetBlacklist || []).forEach(e => {
-    if (e.enabled) netMap.set(e.mac.toUpperCase(), e);
-  });
+  document.getElementById("topSubtitle").textContent =
+    `${onlineCount} online · ${wifiCount} WiFi blocked · ${netCount} Internet blocked`;
+  const tag = document.getElementById("connTag");
+  tag.textContent = `CONNECTED · ${r.routerUrl.replace(/^https?:\/\//, "")}`;
+  tag.className = "tag ok";
 
-  const byMac = new Map();
-  (routerState.hosts || []).forEach(h => {
-    const mac = h.mac.toUpperCase();
-    byMac.set(mac, {
-      mac,
-      online: true,
-      hostname: h.hostname || mac,
-      nickname: (appConfig.deviceNames && appConfig.deviceNames[mac]) || "",
-      ip: h.ip || "",
-      connType: h.connType || "wifi",
-      ssid: h.ssid || "",
-      uptime: h.uptime || 0,
-      isSelf: Boolean(localIp && h.ip === localIp),
-      wifiBlocked: routerState.wifiMode === "deny" && wifiSet.has(mac),
-      internetBlocked: routerState.internetMode === "blacklist" && netMap.has(mac),
-    });
-  });
+  document.getElementById("statOnline").textContent = String(onlineCount);
+  document.getElementById("statWifi").textContent = `${wifiCount} / ${r.wifiMaxSlots}`;
+  document.getElementById("statInternet").textContent = `${netCount} / ${r.internetMaxSlots}`;
 
-  // Also include offline devices that are currently on either blacklist so they can be unblocked in 1 click!
-  for (const mac of wifiSet) {
-    if (!byMac.has(mac)) {
-      byMac.set(mac, {
-        mac,
-        online: false,
-        hostname: (netMap.get(mac)?.hostname) || "Offline Device",
-        nickname: (appConfig.deviceNames && appConfig.deviceNames[mac]) || "",
-        ip: "",
-        connType: "wifi",
-        ssid: "",
-        uptime: 0,
-        isSelf: false,
-        wifiBlocked: routerState.wifiMode === "deny",
-        internetBlocked: routerState.internetMode === "blacklist" && netMap.has(mac),
-      });
-    }
-  }
-  for (const [mac, entry] of netMap.entries()) {
-    if (!byMac.has(mac)) {
-      byMac.set(mac, {
-        mac,
-        online: false,
-        hostname: entry.hostname || "Offline Device",
-        nickname: (appConfig.deviceNames && appConfig.deviceNames[mac]) || "",
-        ip: "",
-        connType: "wifi",
-        ssid: "",
-        uptime: 0,
-        isSelf: false,
-        wifiBlocked: routerState.wifiMode === "deny" && wifiSet.has(mac),
-        internetBlocked: routerState.internetMode === "blacklist",
-      });
-    }
-  }
-
-  return Array.from(byMac.values()).sort((a, b) => {
-    if (a.online !== b.online) return a.online ? -1 : 1;
-    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
-    return (a.ip || "999").localeCompare(b.ip || "999", undefined, { numeric: true });
-  });
-}
-
-function updateAllViews() {
-  if (!routerState) return;
-  const hostLabel = routerState.routerUrl.replace(/^https?:\/\//, "");
-  setConnStatus(true, `Connected · ${hostLabel}`);
-  document.getElementById("wifiSlots").textContent = `${routerState.wifiBlacklist.length}/${routerState.wifiMaxSlots}`;
-  const activeNetCount = routerState.internetBlacklist.filter(e => e.enabled).length;
-  document.getElementById("netSlots").textContent = `${activeNetCount}/${routerState.internetMaxSlots}`;
-  renderFilters();
   renderDevices();
   renderBlacklists();
-  updateBulkButtons();
 }
 
-function renderFilters() {
-  const ssids = Array.from(new Set((routerState?.hosts || []).map(h => h.ssid).filter(Boolean)));
-  const items = [
-    ["all", "All"],
-    ["online", "Online"],
-    ["wifi_blocked", "Blocked WiFi"],
-    ["net_blocked", "Blocked Internet"],
-    ...ssids.map(s => [`ssid:${s}`, s]),
-  ];
-  document.getElementById("filterPills").innerHTML = items.map(([key, label]) => `
-    <button class="btn ${activeFilter === key ? "filter-active" : ""}" style="height:28px;padding:0 10px;font-size:11.5px;" onclick="setFilter('${esc(key)}')">${esc(label)}</button>
-  `).join("");
-}
+function renderDevices() {
+  const container = document.getElementById("deviceSections");
+  if (!dashboard) return;
 
-function setFilter(f) {
-  activeFilter = f;
-  renderFilters();
-  renderDevices();
-}
-
-function getFilteredDevices() {
   const q = document.getElementById("searchInput").value.trim().toLowerCase();
-  return buildUnifiedDevices().filter(d => {
+  const list = dashboard.devices.filter(d => {
     if (activeFilter === "online" && !d.online) return false;
-    if (activeFilter === "wifi_blocked" && !d.wifiBlocked) return false;
-    if (activeFilter === "net_blocked" && !d.internetBlocked) return false;
-    if (activeFilter.startsWith("ssid:") && d.ssid !== activeFilter.slice(5)) return false;
+    if (activeFilter === "wifi" && !d.wifiBlocked) return false;
+    if (activeFilter === "internet" && !d.internetBlocked) return false;
     if (q) {
-      const hay = `${d.nickname} ${d.hostname} ${d.ip} ${d.mac} ${d.ssid}`.toLowerCase();
+      const hay = `${d.displayName} ${d.rawHostname} ${d.model} ${d.ip} ${d.mac} ${d.ssid}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
-}
 
-function renderDevices() {
-  const list = getFilteredDevices();
-  document.getElementById("deviceCountLabel").textContent = `${list.length} device(s)`;
-  const tbody = document.getElementById("devicesBody");
-  if (!routerState) return;
   if (!list.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="empty">No matching devices.</td></tr>';
+    container.innerHTML = '<div class="glass-card empty-box">No devices match this filter.</div>';
     return;
   }
 
-  tbody.innerHTML = list.map(d => {
-    const title = d.nickname || d.hostname || d.mac;
-    const subParts = [];
-    if (d.nickname && d.hostname && d.nickname !== d.hostname) subParts.push(d.hostname);
-    if (d.uptime > 0) subParts.push(`Up ${formatUptime(d.uptime)}`);
-    const checked = selectedMacs.has(d.mac) ? "checked" : "";
-    const rowCls = (d.wifiBlocked || d.internetBlocked) ? "row-blocked" : "";
+  const cameras = list.filter(d => d.category === "camera");
+  const onlineOthers = list.filter(d => d.online && d.category !== "camera");
+  const offlineBlocked = list.filter(d => !d.online && d.category !== "camera");
 
-    return `
-      <tr class="${rowCls}">
-        <td><input type="checkbox" ${checked} onchange="toggleSelect('${d.mac}', this.checked)"></td>
-        <td>
-          <div class="dev-name">
-            <span class="status-dot ${d.online ? "ok" : ""}" style="margin-right:6px;"></span>
-            ${esc(title)}
-            ${d.isSelf ? '<span class="tag self">THIS PC</span>' : ""}
-            ${!d.online ? '<span class="tag offline">OFFLINE</span>' : ""}
-            <button class="icon-btn" title="Rename device" onclick="openNickModal('${d.mac}')">Edit</button>
-          </div>
-          ${subParts.length ? `<div class="dev-sub">${esc(subParts.join(" · "))}</div>` : ""}
-        </td>
-        <td>
-          <div class="mono">${esc(d.ip || "—")}</div>
-          <div class="dev-sub">
-            ${d.ssid ? `<span class="tag ssid" style="margin-left:0;">${esc(d.ssid)}</span>` : esc(d.connType.toUpperCase())}
-          </div>
-        </td>
-        <td class="mono">${esc(d.mac)}</td>
-        <td>
-          <button class="toggle-btn ${d.wifiBlocked ? "wifi-blocked" : ""}" onclick="toggleSingleWifi('${d.mac}', ${!d.wifiBlocked}, ${d.isSelf})">
-            ${d.wifiBlocked ? "Blocked (WiFi)" : "Block WiFi"}
+  let html = "";
+
+  if (cameras.length) {
+    const allWifiBlocked = cameras.every(c => c.wifiBlocked);
+    const allNetBlocked = cameras.every(c => c.internetBlocked);
+    html += `
+      <div class="section-head">
+        <div class="section-label">Cameras (${cameras.length})</div>
+        <div class="row">
+          <button class="btn-ghost ${allWifiBlocked ? "" : "danger"}" style="height:26px;font-size:11px;" onclick="toggleAllCamerasWifi(${!allWifiBlocked})">
+            ${allWifiBlocked ? "Unblock All WiFi" : "Block All WiFi"}
           </button>
-        </td>
-        <td>
-          <button class="toggle-btn ${d.internetBlocked ? "net-blocked" : ""}" onclick="toggleSingleInternet('${d.mac}', '${esc(title)}', ${!d.internetBlocked}, ${d.isSelf})">
-            ${d.internetBlocked ? "Blocked (Internet)" : "Block Internet"}
+          <button class="btn-ghost ${allNetBlocked ? "" : "warn"}" style="height:26px;font-size:11px;" onclick="toggleAllCamerasNet(${!allNetBlocked})">
+            ${allNetBlocked ? "Unblock All Internet" : "Block All Internet"}
           </button>
-        </td>
-      </tr>
+        </div>
+      </div>
+      <div class="card-stack">${cameras.map(renderDeviceCard).join("")}</div>
     `;
-  }).join("");
+  }
+
+  if (onlineOthers.length) {
+    html += `
+      <div class="section-head">
+        <div class="section-label">Online Devices</div>
+        <span class="section-count">${onlineOthers.length}</span>
+      </div>
+      <div class="card-stack">${onlineOthers.map(renderDeviceCard).join("")}</div>
+    `;
+  }
+
+  if (offlineBlocked.length) {
+    html += `
+      <div class="section-head">
+        <div class="section-label faint">Blocked / Offline</div>
+        <span class="section-count">${offlineBlocked.length}</span>
+      </div>
+      <div class="card-stack">${offlineBlocked.map(renderDeviceCard).join("")}</div>
+    `;
+  }
+
+  container.innerHTML = html;
+}
+
+function renderDeviceCard(d) {
+  const cls = d.wifiBlocked ? "is-wifi-blocked" : (d.internetBlocked ? "is-net-blocked" : "");
+  const metaParts = [];
+  if (d.ip) metaParts.push(d.ip);
+  metaParts.push(d.mac);
+  if (d.uptime > 0) metaParts.push(`Up ${fmtUptime(d.uptime)}`);
+
+  const tags = [];
+  if (d.isSelf) tags.push('<span class="tag accent">THIS PC</span>');
+  if (d.ssid) tags.push(`<span class="tag">${esc(d.ssid)}</span>`);
+  if (d.model && d.model.toLowerCase() !== d.displayName.toLowerCase()) {
+    tags.push(`<span class="tag">${esc(d.model)}</span>`);
+  }
+  if (!d.online) tags.push('<span class="tag">OFFLINE</span>');
+
+  return `
+    <div class="glass-card device-card ${cls}">
+      <div class="dev-left">
+        <div class="dev-icon ${d.online ? "" : "offline"}">${catIcon(d.category)}</div>
+        <div class="dev-info">
+          <div class="dev-title-row">
+            <span class="dev-title">${esc(d.displayName)}</span>
+            ${tags.join("")}
+          </div>
+          <div class="dev-meta">${esc(metaParts.join(" · "))}</div>
+        </div>
+      </div>
+
+      <div class="dev-controls">
+        <button class="access-btn ${d.wifiBlocked ? "wifi-off" : ""}" onclick="toggleWifi('${d.mac}', ${!d.wifiBlocked}, ${d.isSelf})" title="Kick completely off WiFi (8 slots)">
+          <span class="access-k">WiFi Access</span>
+          <span class="access-v"><span class="dot"></span>${d.wifiBlocked ? "Blocked" : "Allowed"}</span>
+        </button>
+
+        <button class="access-btn ${d.internetBlocked ? "net-off" : ""}" onclick="toggleInternet('${d.mac}', '${esc(d.displayName)}', ${!d.internetBlocked}, ${d.isSelf})" title="Block outbound Internet while keeping LAN (64 slots)">
+          <span class="access-k">Internet</span>
+          <span class="access-v"><span class="dot"></span>${d.internetBlocked ? "Blocked" : "Allowed"}</span>
+        </button>
+
+        <button class="edit-icon-btn" title="Rename device" onclick="openNickModal('${d.mac}', '${esc(d.customName || d.displayName)}')">
+          <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
+        </button>
+      </div>
+    </div>
+  `;
 }
 
 function renderBlacklists() {
-  if (!routerState) return;
-  const wifiList = routerState.wifiBlacklist || [];
-  document.getElementById("blWifiCount").textContent = `${wifiList.length} / ${routerState.wifiMaxSlots}`;
-  document.getElementById("blWifiMode").textContent = routerState.wifiMode;
-  const wifiRows = document.getElementById("wifiBlacklistRows");
-  if (!wifiList.length) {
-    wifiRows.innerHTML = '<div class="empty">No MAC addresses blocked from WiFi Access.</div>';
-  } else {
-    wifiRows.innerHTML = wifiList.map(mac => {
-      const nick = (appConfig.deviceNames && appConfig.deviceNames[mac]) || "";
-      return `
-        <div class="rule-item">
-          <div>
-            <div class="mono" style="color:var(--danger);font-weight:600;">${esc(mac)}</div>
-            <div class="dev-sub">${esc(nick || "Unlabeled device")} <button class="icon-btn" onclick="openNickModal('${mac}')">Edit</button></div>
-          </div>
-          <button class="btn" style="height:27px;font-size:11.5px;" onclick="toggleSingleWifi('${mac}', false, false)">Unblock</button>
+  if (!dashboard) return;
+  const r = dashboard.router;
+  const devByMac = new Map(dashboard.devices.map(d => [d.mac, d]));
+
+  document.getElementById("blWifiSub").textContent = `${r.wifiBlacklist.length} of ${r.wifiMaxSlots} slots used`;
+  document.getElementById("blWifiMode").textContent = r.wifiMode === "deny" ? "ACTIVE" : "OFF";
+  document.getElementById("blWifiMode").className = r.wifiMode === "deny" ? "tag danger" : "tag";
+
+  const wList = document.getElementById("blWifiList");
+  wList.innerHTML = r.wifiBlacklist.length ? r.wifiBlacklist.map(mac => {
+    const dev = devByMac.get(mac);
+    return `
+      <div class="bl-row">
+        <div>
+          <div style="font-weight:700;font-size:13.5px;">${esc(dev ? dev.displayName : mac)}</div>
+          <div class="dev-meta">${esc(mac)}</div>
         </div>
-      `;
-    }).join("");
-  }
+        <button class="btn-ghost" onclick="toggleWifi('${mac}', false, false)">Unblock</button>
+      </div>
+    `;
+  }).join("") : '<div class="empty-box">No devices blocked from WiFi.</div>';
 
-  const netList = routerState.internetBlacklist || [];
-  document.getElementById("blNetCount").textContent = `${netList.length} / ${routerState.internetMaxSlots}`;
-  document.getElementById("blNetMode").textContent = routerState.internetMode;
-  const netRows = document.getElementById("netBlacklistRows");
-  if (!netList.length) {
-    netRows.innerHTML = '<div class="empty">No MAC addresses blocked from Internet Access.</div>';
-  } else {
-    netRows.innerHTML = netList.map(e => {
-      const nick = (appConfig.deviceNames && appConfig.deviceNames[e.mac]) || e.hostname;
-      return `
-        <div class="rule-item">
-          <div>
-            <div class="mono" style="color:var(--warn);font-weight:600;">${esc(e.mac)}</div>
-            <div class="dev-sub">${esc(nick || "Unlabeled device")} (slot #${e.id})</div>
-          </div>
-          <button class="btn" style="height:27px;font-size:11.5px;" onclick="toggleSingleInternet('${e.mac}', '${esc(nick)}', false, false)">Unblock</button>
+  const activeNet = r.internetBlacklist.filter(e => e.enabled);
+  document.getElementById("blNetSub").textContent = `${activeNet.length} of ${r.internetMaxSlots} slots used`;
+  document.getElementById("blNetMode").textContent = r.internetMode === "blacklist" ? "ACTIVE" : "OFF";
+  document.getElementById("blNetMode").className = r.internetMode === "blacklist" ? "tag warn" : "tag";
+
+  const nList = document.getElementById("blNetList");
+  nList.innerHTML = activeNet.length ? activeNet.map(e => {
+    const dev = devByMac.get(e.mac);
+    return `
+      <div class="bl-row">
+        <div>
+          <div style="font-weight:700;font-size:13.5px;">${esc(dev ? dev.displayName : e.hostname)}</div>
+          <div class="dev-meta">${esc(e.mac)} · slot #${e.id}</div>
         </div>
-      `;
-    }).join("");
-  }
+        <button class="btn-ghost" onclick="toggleInternet('${e.mac}', '${esc(e.hostname)}', false, false)">Unblock</button>
+      </div>
+    `;
+  }).join("") : '<div class="empty-box">No devices blocked from Internet.</div>';
 }
 
-function toggleSelect(mac, checked) {
-  if (checked) selectedMacs.add(mac); else selectedMacs.delete(mac);
-  updateBulkButtons();
-}
-
-function toggleSelectAll(checked) {
-  const list = getFilteredDevices();
-  if (checked) list.forEach(d => selectedMacs.add(d.mac));
-  else list.forEach(d => selectedMacs.delete(d.mac));
-  renderDevices();
-  updateBulkButtons();
-}
-
-function updateBulkButtons() {
-  const n = selectedMacs.size;
-  const dis = n === 0 || !routerState;
-  ["bulkWifiBlock", "bulkWifiUnblock", "bulkNetBlock", "bulkNetUnblock"].forEach(id => {
-    document.getElementById(id).disabled = dis;
-  });
-  const badge = document.getElementById("selectedBadge");
-  badge.style.display = n > 0 ? "inline-block" : "none";
-  badge.textContent = `${n} selected`;
-}
-
-function confirmSelfAction(msg) {
-  return new Promise(resolve => {
-    confirmResolve = resolve;
+function confirmSelf(msg) {
+  return new Promise(res => {
+    confirmResolve = res;
     document.getElementById("confirmText").textContent = msg;
     document.getElementById("confirmModal").style.display = "flex";
   });
 }
 
-function closeConfirmModal(ok) {
+function closeConfirm(ok) {
   document.getElementById("confirmModal").style.display = "none";
-  if (confirmResolve) {
-    const r = confirmResolve;
-    confirmResolve = null;
-    r(ok);
-  }
+  if (confirmResolve) { const r = confirmResolve; confirmResolve = null; r(ok); }
 }
 
-async function toggleSingleWifi(mac, block, isSelf) {
+async function toggleWifi(mac, block, isSelf) {
   if (block && isSelf) {
-    const ok = await confirmSelfAction("You are about to block THIS PC from WiFi Access. You will lose connection to the router until unblocked from another device.");
-    if (!ok) return;
+    if (!(await confirmSelf("Blocking THIS PC from WiFi Access will immediately disconnect you from the router."))) return;
   }
-  await applyWifiChanges([{ mac, block }], block ? `Blocked ${mac} from WiFi Access` : `Unblocked ${mac} from WiFi Access`);
+  await runWifi([{ mac, block }], block ? "Blocked from WiFi Access" : "Allowed on WiFi Access");
 }
 
-async function toggleSingleInternet(mac, hostname, block, isSelf) {
+async function toggleInternet(mac, hostname, block, isSelf) {
   if (block && isSelf) {
-    const ok = await confirmSelfAction("You are about to block THIS PC from Internet Access (local router access will stay active).");
-    if (!ok) return;
+    if (!(await confirmSelf("Blocking THIS PC from Internet Access will cut your WAN connection (local LAN stays up)."))) return;
   }
-  await applyInternetChanges([{ mac, hostname, block }], block ? `Blocked ${mac} from Internet Access` : `Unblocked ${mac} from Internet Access`);
+  await runInternet([{ mac, hostname, block }], block ? "Blocked from Internet Access" : "Allowed on Internet Access");
 }
 
-async function bulkWifi(block) {
-  const devs = buildUnifiedDevices().filter(d => selectedMacs.has(d.mac));
-  if (!devs.length) return;
-  if (block && devs.some(d => d.isSelf)) {
-    const ok = await confirmSelfAction("Your selection includes THIS PC. Blocking WiFi will disconnect this computer immediately.");
-    if (!ok) return;
-  }
-  await applyWifiChanges(devs.map(d => ({ mac: d.mac, block })), `${block ? "Blocked" : "Unblocked"} ${devs.length} device(s) on WiFi Access`);
+async function toggleAllCamerasWifi(block) {
+  if (!dashboard) return;
+  const cams = dashboard.devices.filter(d => d.category === "camera");
+  if (!cams.length) return;
+  await runWifi(cams.map(c => ({ mac: c.mac, block })), block ? "Blocked all cameras from WiFi" : "Unblocked all cameras on WiFi");
 }
 
-async function bulkInternet(block) {
-  const devs = buildUnifiedDevices().filter(d => selectedMacs.has(d.mac));
-  if (!devs.length) return;
-  if (block && devs.some(d => d.isSelf)) {
-    const ok = await confirmSelfAction("Your selection includes THIS PC. Blocking Internet will cut WAN access for this computer.");
-    if (!ok) return;
-  }
-  await applyInternetChanges(
-    devs.map(d => ({ mac: d.mac, hostname: d.nickname || d.hostname, block })),
-    `${block ? "Blocked" : "Unblocked"} ${devs.length} device(s) on Internet Access`
-  );
+async function toggleAllCamerasNet(block) {
+  if (!dashboard) return;
+  const cams = dashboard.devices.filter(d => d.category === "camera");
+  if (!cams.length) return;
+  await runInternet(cams.map(c => ({ mac: c.mac, hostname: c.displayName, block })), block ? "Blocked all cameras from Internet" : "Unblocked all cameras on Internet");
 }
 
-async function applyWifiChanges(changes, okMsg) {
+async function runWifi(changes, okMsg) {
   if (busy) return;
   busy = true;
   try {
-    routerState = await invoke("dito_set_wifi_blocks", { changes });
-    updateAllViews();
+    dashboard = await invoke("dito_set_wifi_blocks", { changes });
+    updateAll();
     showToast(okMsg);
   } catch (e) {
     showToast(String(e), true);
@@ -903,12 +871,12 @@ async function applyWifiChanges(changes, okMsg) {
   }
 }
 
-async function applyInternetChanges(changes, okMsg) {
+async function runInternet(changes, okMsg) {
   if (busy) return;
   busy = true;
   try {
-    routerState = await invoke("dito_set_internet_blocks", { changes });
-    updateAllViews();
+    dashboard = await invoke("dito_set_internet_blocks", { changes });
+    updateAll();
     showToast(okMsg);
   } catch (e) {
     showToast(String(e), true);
@@ -921,27 +889,23 @@ async function addManualWifi() {
   const inp = document.getElementById("manualWifiMac");
   const mac = inp.value.trim();
   if (!mac) return;
-  await applyWifiChanges([{ mac, block: true }], `Added ${mac} to WiFi Access Blacklist`);
+  await runWifi([{ mac, block: true }], `Blocked ${mac} from WiFi`);
   inp.value = "";
 }
 
 async function addManualInternet() {
-  const macInp = document.getElementById("manualNetMac");
-  const nameInp = document.getElementById("manualNetName");
-  const mac = macInp.value.trim();
-  if (!mac) return;
-  await applyInternetChanges(
-    [{ mac, hostname: nameInp.value.trim() || mac, block: true }],
-    `Added ${mac} to Internet Access Blacklist`
-  );
-  macInp.value = "";
-  nameInp.value = "";
+  const m = document.getElementById("manualNetMac");
+  const n = document.getElementById("manualNetName");
+  if (!m.value.trim()) return;
+  await runInternet([{ mac: m.value.trim(), hostname: n.value.trim() || m.value.trim(), block: true }], `Blocked ${m.value.trim()} from Internet`);
+  m.value = "";
+  n.value = "";
 }
 
-function openNickModal(mac) {
-  nickTargetMac = mac.toUpperCase();
-  document.getElementById("nickMac").textContent = nickTargetMac;
-  document.getElementById("nickInput").value = (appConfig.deviceNames && appConfig.deviceNames[nickTargetMac]) || "";
+function openNickModal(mac, current) {
+  nickTargetMac = mac;
+  document.getElementById("nickMac").textContent = mac;
+  document.getElementById("nickInput").value = current || "";
   document.getElementById("nickModal").style.display = "flex";
   document.getElementById("nickInput").focus();
 }
@@ -953,11 +917,10 @@ function closeNickModal() {
 async function saveNickModal() {
   const nickname = document.getElementById("nickInput").value.trim();
   try {
-    appConfig = await invoke("set_device_nickname", { mac: nickTargetMac, nickname });
+    dashboard = await invoke("set_device_nickname", { mac: nickTargetMac, nickname });
     closeNickModal();
-    renderDevices();
-    renderBlacklists();
-    showToast("Saved device nickname");
+    updateAll();
+    showToast("Saved device name");
   } catch (e) {
     showToast(String(e), true);
   }
@@ -966,22 +929,20 @@ async function saveNickModal() {
 async function bootstrap() {
   try {
     const info = await invoke("get_bootstrap");
-    appConfig = info.config;
-    localIp = info.localIp || "";
-    document.getElementById("routerUrl").value = appConfig.routerUrl || "http://192.168.8.1";
-    document.getElementById("routerUser").value = appConfig.username || "admin";
-    document.getElementById("routerPass").value = appConfig.password || "";
-    document.getElementById("rememberCreds").checked = Boolean(appConfig.rememberCredentials);
-
-    if (appConfig.rememberCredentials && appConfig.password) {
+    const c = info.config;
+    document.getElementById("routerUrl").value = c.routerUrl || "http://192.168.8.1";
+    document.getElementById("routerUser").value = c.username || "admin";
+    document.getElementById("routerPass").value = c.password || "";
+    document.getElementById("rememberCreds").checked = Boolean(c.rememberCredentials);
+    if (c.rememberCredentials && c.password) {
       await doConnect(null);
     } else {
       switchView("login");
     }
-  } catch (e) {
+  } catch (_) {
     switchView("login");
   }
-  resetAutoTimer();
+  resetTimer();
 }
 
 bootstrap();
