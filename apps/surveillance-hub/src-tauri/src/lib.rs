@@ -371,7 +371,8 @@ async fn handle_cam_mjpeg(
             if worker.snapshot_metrics().privacy_mode {
                 break;
             }
-            if let Some(jpg) = watch_rx.borrow().clone() {
+            let latest = watch_rx.borrow().clone();
+            if let Some(jpg) = latest {
                 let mut part = Vec::with_capacity(jpg.len() + 96);
                 part.extend_from_slice(
                     format!(
